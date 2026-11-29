@@ -1,5 +1,23 @@
 # Changelog
 
+## [3.0.0](https://github.com/onecli/onecli-cli/compare/v2.11.0...v3.0.0) (2026-11-29)
+
+
+### Features
+
+* **run:** universal --enforce — OneCLI-owned OS sandbox wraps any agent ([#105](https://github.com/onecli/onecli-cli/issues/105)) ([a27b6de](https://github.com/onecli/onecli-cli/commit/a27b6de60bf5e479c71b2fc0db823ed16a38648c))
+
+
+### Bug Fixes
+
+* **agent:** agent.env names the api that minted the credential ([152008f](https://github.com/onecli/onecli-cli/commit/152008f18a7b25621e920f63894ec48430a9cc12))
+* **run:** stop registering the noisy gateway hook for Codex ([#110](https://github.com/onecli/onecli-cli/issues/110)) ([86415d3](https://github.com/onecli/onecli-cli/commit/86415d347ef949297f3fa633cc15d55ad4cca03e))
+
+
+### Miscellaneous Chores
+
+* release 3.0.0 ([#128](https://github.com/onecli/onecli-cli/issues/128)) ([4da9e9f](https://github.com/onecli/onecli-cli/commit/4da9e9f827c08d788d1111db3ea78d444a26efed))
+
 ## [2.11.0](https://github.com/onecli/onecli-cli/compare/v2.10.0...v2.11.0) (2026-07-30)
 
 
