@@ -197,7 +197,7 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 			Gateway: self.Gateway, Credential: c.Credential,
 		}
 	}
-	res, err := saveAgent(dir, caPath, agent, c.NoProfile)
+	res, err := saveAgent(dir, caPath, client.BaseURL(), agent, c.NoProfile)
 	if err != nil {
 		return err
 	}
@@ -308,7 +308,7 @@ func (c *SignupCmd) Run(out *output.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, err := saveAgent(dir, caPath, agent, c.NoProfile)
+	res, err := saveAgent(dir, caPath, client.BaseURL(), agent, c.NoProfile)
 	if err != nil {
 		return err
 	}

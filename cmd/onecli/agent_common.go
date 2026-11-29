@@ -83,9 +83,27 @@ func writeAgentError(out *output.Writer, err error) (exit int, ok bool) {
 	return e.exit, true
 }
 
-// newAgentAPI makes the /v2 client for the resolved API host.
+// newAgentAPI makes the /v2 client for the api this agent belongs to.
 var newAgentAPI = func() *agentapi.Client {
-	return agentapi.New(config.APIHost())
+	return agentapi.New(agentAPIHost())
+}
+
+// agentAPIHost is where an agent's calls go: ONECLI_API_HOST, then the api
+// agent.env names (the one that minted its credential), then the config
+// file and the hosted default. The credential is read from agent.env even
+// in a shell that never read the file (cron, a service, docker exec), so
+// its api is read from there too: a self-hosted agent's credential is
+// never sent to the hosted api. To connect this place somewhere else, run
+// disconnect first or set ONECLI_API_HOST.
+func agentAPIHost() string {
+	if os.Getenv(agentenv.APIHostVar) == "" {
+		if dir, err := agentenv.Dir(); err == nil {
+			if host := agentenv.APIHost(dir); host != "" {
+				return host
+			}
+		}
+	}
+	return config.APIHost()
 }
 
 // agentCredential resolves the agent's own credential and the folder of
@@ -158,12 +176,14 @@ type connectedResult struct {
 }
 
 // saveAgent writes agent.env for a and the profile line. It never writes
-// a connect token or a poll token: only the agent's own credential.
-func saveAgent(dir, caPath string, a agentapi.Agent, noProfile bool) (connectedResult, error) {
+// a connect token or a poll token: only the agent's own credential, and
+// apiHost, the api that minted it.
+func saveAgent(dir, caPath, apiHost string, a agentapi.Agent, noProfile bool) (connectedResult, error) {
 	s := agentenv.Settings{
 		AgentID:    a.ID,
 		VaultID:    a.VaultID,
 		Credential: a.Credential,
+		APIHost:    apiHost,
 		Scheme:     a.Gateway.Scheme,
 		Address:    a.Gateway.Address,
 		CAFile:     caPath,

@@ -10,6 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +31,8 @@ const (
 	CABundleFileName = "ca-bundle.pem"
 	// CredentialVar names the agent's credential in the environment.
 	CredentialVar = "ONECLI_AGENT_CREDENTIAL"
+	// APIHostVar names the api the CLI and the SDK call.
+	APIHostVar = "ONECLI_API_HOST"
 	// HomeVar names the folder for agent.env.
 	HomeVar = "ONECLI_HOME"
 	// ProfileVar names the shell profile that reads agent.env.
@@ -44,6 +48,7 @@ var (
 	addressRE = regexp.MustCompile(`^[A-Za-z0-9.:-]+$`)
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
 	dirRE     = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	apiHostRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$`)
 	lineRE    = regexp.MustCompile(`^export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'$`)
 )
 
@@ -59,6 +64,23 @@ func ValidCredential(s string) bool {
 // ValidConnectToken reports whether s looks like a connect token.
 func ValidConnectToken(s string) bool {
 	return len(s) > len(ConnectTokenPrefix) && strings.HasPrefix(s, ConnectTokenPrefix) && Plain(s)
+}
+
+// ValidAPIHost reports whether s is a plain http or https URL, safe inside
+// single quotes: no user part, query or fragment.
+func ValidAPIHost(s string) bool { return apiHostRE.MatchString(s) }
+
+// APIHost is the api agent.env in dir names, the one that minted its
+// credential, or "" when there is none or it is not plainly safe.
+func APIHost(dir string) string {
+	vals, err := Read(filepath.Join(dir, FileName))
+	if err != nil {
+		return ""
+	}
+	if v := vals[APIHostVar]; ValidAPIHost(v) {
+		return v
+	}
+	return ""
 }
 
 // Dir returns the folder for agent.env: ONECLI_HOME, then /etc/onecli for
@@ -90,6 +112,10 @@ type Settings struct {
 	AgentID    string
 	VaultID    string
 	Credential string
+	// APIHost is the api that minted the credential. The CLI and the SDK
+	// default to the hosted one, so without it an agent of any other
+	// install calls the wrong server. Empty writes no line.
+	APIHost    string
 	Scheme     string
 	Address    string
 	CAFile     string
@@ -100,6 +126,9 @@ type Settings struct {
 func (s Settings) Check() error {
 	if !ValidCredential(s.Credential) {
 		return errors.New("the server's answer had no agent credential that is safe to write")
+	}
+	if s.APIHost != "" && !ValidAPIHost(s.APIHost) {
+		return errors.New("the api's address is not a plain http or https URL")
 	}
 	if s.Scheme != "http" && s.Scheme != "https" {
 		return errors.New("the server's answer had a gateway scheme that is not http or https")
@@ -124,22 +153,60 @@ func (s Settings) ProxyURL() string {
 	return s.Scheme + "://x:" + s.Credential + "@" + s.Address
 }
 
+// NoProxy is the NO_PROXY list. The agent's own calls to a self-hosted api
+// go straight to it, not through the gateway, which refuses private
+// addresses: a private IPv4 address or a single-label name is added. A
+// public api host leaves the list as it was. The same rule as the connect
+// script.
+func (s Settings) NoProxy() string {
+	const base = "localhost,127.0.0.1"
+	u, err := url.Parse(s.APIHost)
+	if err != nil {
+		return base
+	}
+	host := u.Hostname()
+	if host == "" || host == "localhost" || host == "127.0.0.1" {
+		return base
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		// IPv6 literals stay out, as in the script: NO_PROXY spellings for
+		// them differ between clients.
+		if ip4 := ip.To4(); ip4 != nil && (ip4.IsPrivate() || ip4.IsLoopback() ||
+			ip4.IsLinkLocalUnicast() || sharedAddressSpace.Contains(ip4)) {
+			return base + "," + host
+		}
+		return base
+	}
+	if !strings.Contains(host, ".") || host == "host.docker.internal" {
+		return base + "," + host
+	}
+	return base
+}
+
+// sharedAddressSpace is 100.64.0.0/10 (RFC 6598), the carrier-grade NAT
+// range Tailscale hands out; net.IP.IsPrivate leaves it out.
+var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
+
 // Pairs returns the exported variables in file order.
 func (s Settings) Pairs() [][2]string {
 	proxy := s.ProxyURL()
+	noProxy := s.NoProxy()
 	var out [][2]string
 	if s.AgentID != "" {
 		out = append(out, [2]string{"ONECLI_AGENT_ID", s.AgentID})
 		out = append(out, [2]string{"ONECLI_VAULT_ID", s.VaultID})
 	}
+	out = append(out, [2]string{CredentialVar, s.Credential})
+	if s.APIHost != "" {
+		out = append(out, [2]string{APIHostVar, s.APIHost})
+	}
 	out = append(out,
-		[2]string{CredentialVar, s.Credential},
 		[2]string{"HTTPS_PROXY", proxy},
 		[2]string{"HTTP_PROXY", proxy},
 		[2]string{"https_proxy", proxy},
 		[2]string{"http_proxy", proxy},
-		[2]string{"NO_PROXY", "localhost,127.0.0.1"},
-		[2]string{"no_proxy", "localhost,127.0.0.1"},
+		[2]string{"NO_PROXY", noProxy},
+		[2]string{"no_proxy", noProxy},
 		[2]string{"NODE_EXTRA_CA_CERTS", s.CAFile},
 		[2]string{"NODE_USE_ENV_PROXY", "1"},
 		[2]string{"SSL_CERT_FILE", s.BundleFile},
