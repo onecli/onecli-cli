@@ -37,6 +37,11 @@ Windows). Either way you MUST also show it to the user as a bare URL on its
 own line (no angle brackets, no markdown link syntax), in case the browser
 did not open, so they can click to connect.
 
+If you check first (for example `onecli items` shows nothing for the app),
+do not stop to ask the user how to proceed: make the real request anyway,
+or run `onecli request <app>`, and handle the link the same way (open it in
+the browser if you can, and always show it).
+
 ## Making Requests
 
 Call the real API URL. The gateway intercepts the request and injects

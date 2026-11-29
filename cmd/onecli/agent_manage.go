@@ -153,6 +153,10 @@ type RequestCmd struct {
 
 var serviceRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
 
+// appIDRE is an app id from the registry (gmail, google-calendar): no dot,
+// so never a host. Only an app id gets the app's connect step.
+var appIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
 type requestResult struct {
 	Service string `json:"service"`
 	VaultID string `json:"vault_id"`
@@ -182,13 +186,27 @@ func (c *RequestCmd) Run(out *output.Writer) error {
 	}
 	// The vault's own page is /o/<org>/v/<vault>, and an agent cannot read
 	// its organization. /w/<vault> opens the same vault for a person who can
-	// use it.
+	// use it. For an app, the link opens that app's connect step, the same
+	// link the gateway gives in app_not_connected, so the account connected
+	// through it is switched on for this agent.
 	path := "/w/" + url.PathEscape(self.Vault.ID)
+	if appIDRE.MatchString(service) {
+		q := url.Values{}
+		q.Set("connect", service)
+		q.Set("source", "agent")
+		if self.Name != "" {
+			q.Set("agent_name", self.Name)
+		}
+		if self.ID != "" {
+			q.Set("agent_id", self.ID)
+		}
+		path += "/connections?" + q.Encode()
+	}
 	res := requestResult{
 		Service: service,
 		VaultID: self.Vault.ID,
 		Path:    path,
-		Message: fmt.Sprintf("Ask your person to add an item for %s to the vault %s. Do not ask for a key.", service, self.Vault.Name),
+		Message: fmt.Sprintf("Ask your person to add an item for %s to the vault %s. Open the url in their browser if you can (open on macOS, xdg-open on Linux, start on Windows), and always show it to them too, in case the browser did not open. Do not ask for a key.", service, self.Vault.Name),
 	}
 	if origin, err := client.AppOrigin(ctx); err == nil {
 		res.URL = origin + path
