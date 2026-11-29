@@ -227,7 +227,7 @@ Keys:
 | Variable | Description |
 |----------|-------------|
 | `ONECLI_API_KEY` | API key (overrides stored key) |
-| `ONECLI_API_HOST` | API base URL (default: `https://api.onecli.sh`) |
+| `ONECLI_API_HOST` | API base URL (default: `https://api.onecli.sh`). `connect` writes the api it reached into agent.env, and an agent's commands use that one when this is unset |
 | `ONECLI_PROJECT` | Project slug (overrides the `project` config key) |
 | `ONECLI_AGENT` | Agent identifier for `onecli run` (overrides the `agent` config key) |
 | `ONECLI_ENV` | `dev` or `production` |

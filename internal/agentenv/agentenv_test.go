@@ -415,3 +415,87 @@ func TestWriteCABundleRefusesANonCertificate(t *testing.T) {
 		t.Fatal("wrote a bundle from a non-certificate")
 	}
 }
+
+func TestAPIHostIsWrittenAfterTheCredential(t *testing.T) {
+	s := good()
+	s.APIHost = "https://onecli.example.com"
+	var keys []string
+	for _, kv := range s.Pairs() {
+		keys = append(keys, kv[0])
+		if kv[0] == APIHostVar && kv[1] != s.APIHost {
+			t.Fatalf("%s = %q", APIHostVar, kv[1])
+		}
+	}
+	if keys[2] != CredentialVar || keys[3] != APIHostVar {
+		t.Fatalf("order = %v, want the api host right after the credential", keys)
+	}
+
+	s.APIHost = ""
+	for _, kv := range s.Pairs() {
+		if kv[0] == APIHostVar {
+			t.Fatal("an empty api host must write no line")
+		}
+	}
+}
+
+func TestCheckRefusesAnUnsafeAPIHost(t *testing.T) {
+	for _, h := range []string{
+		"ftp://a.example.com",
+		"https://a.example.com/x'y",
+		"https://a.example.com/$(id)",
+		"https://user@a.example.com",
+		"https://a.example.com?x=1",
+		"https://a example.com",
+		"a.example.com",
+	} {
+		s := good()
+		s.APIHost = h
+		if s.Check() == nil {
+			t.Errorf("Check accepted api host %q", h)
+		}
+	}
+	for _, h := range []string{
+		"https://api.onecli.sh",
+		"http://10.0.0.5:10254",
+		"http://onecli:10254/",
+		"http://[fd00::1]:10254",
+		"https://example.com/onecli",
+	} {
+		s := good()
+		s.APIHost = h
+		if err := s.Check(); err != nil {
+			t.Errorf("Check refused api host %q: %v", h, err)
+		}
+	}
+}
+
+// The same cases as the connect script's NO_PROXY test, so both write the
+// same file for the same api.
+func TestNoProxyAddsOnlyAPrivateAPIHost(t *testing.T) {
+	cases := map[string]string{
+		"":                                  "localhost,127.0.0.1",
+		"https://api.onecli.sh":             "localhost,127.0.0.1",
+		"https://onecli.example.com":        "localhost,127.0.0.1",
+		"http://8.8.8.8:10254":              "localhost,127.0.0.1",
+		"http://localhost:10254":            "localhost,127.0.0.1",
+		"http://127.0.0.1:10254":            "localhost,127.0.0.1",
+		"http://[fd00::1]:10254":            "localhost,127.0.0.1",
+		"http://10.0.0.5:10254":             "localhost,127.0.0.1,10.0.0.5",
+		"http://192.168.1.20":               "localhost,127.0.0.1,192.168.1.20",
+		"http://172.16.0.1:10254":           "localhost,127.0.0.1,172.16.0.1",
+		"http://172.32.0.1:10254":           "localhost,127.0.0.1",
+		"http://169.254.1.1":                "localhost,127.0.0.1,169.254.1.1",
+		"http://100.64.0.1:10254":           "localhost,127.0.0.1,100.64.0.1",
+		"http://100.128.0.1:10254":          "localhost,127.0.0.1",
+		"http://127.0.0.2:10254":            "localhost,127.0.0.1,127.0.0.2",
+		"http://onecli:10254":               "localhost,127.0.0.1,onecli",
+		"http://host.docker.internal:10254": "localhost,127.0.0.1,host.docker.internal",
+	}
+	for host, want := range cases {
+		s := good()
+		s.APIHost = host
+		if got := s.NoProxy(); got != want {
+			t.Errorf("NoProxy(%q) = %q, want %q", host, got, want)
+		}
+	}
+}

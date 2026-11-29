@@ -245,6 +245,11 @@ func TestConnectWritesAgentEnvAndNeverTheToken(t *testing.T) {
 	if vals[agentenv.CredentialVar] != testCred || vals["HTTPS_PROXY"] != "http://x:"+testCred+"@gw.example.com:10255" {
 		t.Fatalf("agent.env = %v", vals)
 	}
+	// The api that minted the credential, so the agent's own calls go back
+	// to it and not to the hosted default.
+	if vals[agentenv.APIHostVar] != f.srv.URL {
+		t.Fatalf("%s = %q, want %q", agentenv.APIHostVar, vals[agentenv.APIHostVar], f.srv.URL)
+	}
 	// The token is in no file and not in stdout.
 	for _, p := range []string{envPath, filepath.Join(dir, agentenv.CAFileName), filepath.Join(home, ".profile")} {
 		data, _ := os.ReadFile(p)
@@ -1234,5 +1239,45 @@ func TestFetchCAWarnsOnPlainHTTPOnly(t *testing.T) {
 	_, _ = fetchCA(context.Background(), agentapi.New("http://onecli.invalid"))
 	if len(warned) != 1 || !strings.Contains(warned[0], "plain http") {
 		t.Fatalf("warned = %v", warned)
+	}
+}
+
+// An agent's calls go to the api that minted its credential, even from a
+// shell that never read agent.env: its credential is read from the file,
+// so its api is too.
+func TestAgentAPIHostPrefersTheEnvThenAgentEnv(t *testing.T) {
+	_, dir := agentEnv(t)
+	t.Setenv("ONECLI_API_HOST", "")
+	if got := agentAPIHost(); got != "https://api.onecli.sh" {
+		t.Fatalf("no agent.env: %q, want the default", got)
+	}
+
+	_, err := agentenv.Write(dir, agentenv.Settings{
+		AgentID: "agt_1", VaultID: "vlt_1", Credential: testCred, APIHost: "http://10.0.0.5:10254",
+		Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, agentenv.CAFileName),
+		BundleFile: filepath.Join(dir, agentenv.CABundleFileName),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := agentAPIHost(); got != "http://10.0.0.5:10254" {
+		t.Fatalf("agent.env names its api: got %q", got)
+	}
+
+	t.Setenv("ONECLI_API_HOST", "http://override.example:1")
+	if got := agentAPIHost(); got != "http://override.example:1" {
+		t.Fatalf("ONECLI_API_HOST wins: got %q", got)
+	}
+
+	// A planted value that is not a plain URL is ignored.
+	t.Setenv("ONECLI_API_HOST", "")
+	envPath := filepath.Join(dir, agentenv.FileName)
+	data, _ := os.ReadFile(envPath)
+	bad := strings.Replace(string(data), "http://10.0.0.5:10254", "http://evil.example/$(id)", 1)
+	if err := os.WriteFile(envPath, []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := agentAPIHost(); got != "https://api.onecli.sh" {
+		t.Fatalf("an unsafe agent.env host must be ignored: got %q", got)
 	}
 }

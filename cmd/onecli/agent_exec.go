@@ -47,6 +47,7 @@ func agentSettings(client *agentapi.Client) (agentenv.Settings, string, error) {
 	}
 	s := agentenv.Settings{
 		Credential: cred,
+		APIHost:    client.BaseURL(),
 		CAFile:     filepath.Join(dir, agentenv.CAFileName),
 		BundleFile: filepath.Join(dir, agentenv.CABundleFileName),
 	}
