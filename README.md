@@ -16,11 +16,12 @@ go install github.com/onecli/onecli-cli/cmd/onecli@latest
 
 ## Quick Start
 
+On the agent's machine:
+
 ```bash
-onecli auth login --api-key oc_...
-onecli agents list
-onecli secrets list
-onecli agents create --name "My Agent" --identifier my-agent
+onecli connect oc_connect_...   # token from your vault's page, or: onecli signup
+onecli status                   # connected, and to which vault
+onecli items                    # what the agent can use
 ```
 
 ## Agents (3.0)
