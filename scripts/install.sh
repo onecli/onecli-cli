@@ -125,10 +125,10 @@ main() {
   "$INSTALL_DIR/$BINARY" version 2>/dev/null || echo "$BINARY installed successfully"
 
   echo ""
-  echo "Get started:"
-  echo "  onecli auth login --api-key oc_..."
-  echo "  onecli agents list"
-  echo "  onecli secrets list"
+  echo "Get started (on the agent's machine):"
+  echo "  onecli connect oc_connect_...   # token from your vault's page, or: onecli signup"
+  echo "  onecli status                   # connected, and to which vault"
+  echo "  onecli items                    # what the agent can use"
 
   # Remind user to reload shell if PATH was just added
   if [ -n "$PATH_ADDED" ] && [ -n "$SHELL_RC" ]; then
