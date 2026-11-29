@@ -31,9 +31,11 @@ You have direct HTTP access to external APIs. OAuth apps (Gmail, GitHub,
 Google Calendar, Google Drive, etc.) and API key services are all available
 through the gateway. Just make the request directly; the gateway injects
 credentials if the app is connected. If not, it returns an error with a
-`connect_url` — you MUST extract it and show it to the user as a bare URL
-on its own line (no angle brackets, no markdown link syntax) so they can
-click to connect.
+`connect_url`. When you can, open it in the user's browser yourself
+(`open <url>` on macOS, `xdg-open <url>` on Linux, `start "" "<url>"` on
+Windows). Either way you MUST also show it to the user as a bare URL on its
+own line (no angle brackets, no markdown link syntax), in case the browser
+did not open, so they can click to connect.
 
 ## Making Requests
 
@@ -79,8 +81,9 @@ configured:
    Set file permissions to `0600`.
 4. **Retry the operation.** The HTTP request goes through the proxy, which
    replaces placeholder auth with real credentials.
-5. **If the proxy returns `app_not_connected`**, show the user the connect
-   URL from the error response. Once they connect, retry.
+5. **If the proxy returns `app_not_connected`**, open the connect URL from
+   the error response in the user's browser if you can, and show it to the
+   user as well. Once they connect, retry.
 
 ### Common stub formats
 
@@ -128,8 +131,10 @@ https://onecli.sh/docs/guides/credential-stubs/general-app
 
 If you get a 401, 403, or a gateway error (e.g., `app_not_connected`):
 
-**Step 1 — Show the user a connect link.** Use the `connect_url` from the
-error response:
+**Step 1 — Open and show the connect link.** Use the `connect_url` from the
+error response. Open it in the user's browser if you can (`open` on macOS,
+`xdg-open` on Linux, `start` on Windows), and always show it too, in case
+the browser did not open:
 
 > To connect [service], open this link:
 > [connect_url from the error response]
