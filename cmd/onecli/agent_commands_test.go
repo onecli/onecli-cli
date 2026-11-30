@@ -708,8 +708,9 @@ func TestRequest(t *testing.T) {
 		service, want string
 		ok            bool
 	}{
-		{"github", "https://app.example.com/w/vlt_1", true},
-		{"GitHub", "https://app.example.com/w/vlt_1", true},
+		{"github", "https://app.example.com/w/vlt_1/connections?agent_id=agt_1&agent_name=linux-ab12&connect=github&source=agent", true},
+		{"GitHub", "https://app.example.com/w/vlt_1/connections?agent_id=agt_1&agent_name=linux-ab12&connect=github&source=agent", true},
+		{"google-calendar", "https://app.example.com/w/vlt_1/connections?agent_id=agt_1&agent_name=linux-ab12&connect=google-calendar&source=agent", true},
 		{"api.example.com", "https://app.example.com/w/vlt_1", true},
 		{"../x", "", false},
 		{"a b", "", false},
@@ -730,7 +731,8 @@ func TestRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			res := decodeOut(t, stdout)
-			if res["url"] != tc.want || res["vault_id"] != "vlt_1" || !strings.Contains(res["message"].(string), strings.ToLower(tc.service)) {
+			msg := res["message"].(string)
+			if res["url"] != tc.want || res["vault_id"] != "vlt_1" || !strings.Contains(msg, strings.ToLower(tc.service)) || !strings.Contains(msg, "browser") {
 				t.Fatalf("request = %v, want url %s", res, tc.want)
 			}
 		})
@@ -749,7 +751,7 @@ func TestRequestRefusesAnOddOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := decodeOut(t, stdout)
-	if _, has := res["url"]; has || res["path"] != "/w/vlt_1" || res["note"] == nil {
+	if _, has := res["url"]; has || !strings.HasPrefix(res["path"].(string), "/w/vlt_1/connections?") || res["note"] == nil {
 		t.Fatalf("an odd origin must give the path alone: %v", res)
 	}
 }
