@@ -4,7 +4,7 @@
 
 ```bash
 # Authenticate first: sign in in a browser (recommended)
-onecli auth login --browser
+onecli login
 # or store a key you already have
 onecli auth login --api-key oc_...
 
@@ -17,7 +17,7 @@ onecli auth status
 On the agent's own machine, with no API key:
 
 ```bash
-onecli connect oc_connect_...   # token from the vault's page; or `onecli signup` to ask your person
+onecli connect oc_connect_...   # token from the vault's page; or `onecli connect` with no token to ask your person
 onecli status                   # connected, and to which vault
 onecli items                    # what this agent can use (never a value)
 onecli check GET https://api.github.com/user   # what would happen to a call
@@ -31,7 +31,7 @@ On Windows these stop with "Connecting an agent on Windows is not supported yet.
 
 ## Invariants
 
-1. **Always authenticate first**: run `onecli auth login` before any other command. The agent commands above (`connect`, `status`, `items`, `check`, `exec` and the rest) use the agent's own credential instead
+1. **Always authenticate first**: run `onecli login` before any other command. The agent commands above (`connect`, `status`, `items`, `check`, `exec` and the rest) use the agent's own credential instead
 2. **Always `list` before acting**: get IDs from list commands, then pass explicit IDs
 3. **Use `--fields` on list commands**: request only the fields you need
 4. **Use `--dry-run` before mutating**: preview changes before applying them
@@ -164,7 +164,7 @@ onecli auth api-key                              # your keys (never their values
 onecli auth regenerate-api-key --revoke <id>     # cut off a key, e.g. a leaked one
 ```
 
-To get a new key, run `onecli auth login --browser`: the server makes a key
+To get a new key, run `onecli login`: the server makes a key
 for this terminal and lands it on your default workspace, so every command
 works. A key made under Settings > API keys names no workspace: after
 `onecli auth login --api-key <key>`, also run

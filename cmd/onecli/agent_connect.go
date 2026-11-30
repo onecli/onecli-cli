@@ -11,9 +11,12 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/alecthomas/kong"
 	"github.com/onecli/onecli-cli/internal/agentapi"
 	"github.com/onecli/onecli-cli/internal/agentenv"
+	"github.com/onecli/onecli-cli/internal/config"
 	"github.com/onecli/onecli-cli/pkg/exitcode"
 	"github.com/onecli/onecli-cli/pkg/output"
 	"github.com/onecli/onecli-cli/pkg/validate"
@@ -25,15 +28,20 @@ var stdin io.Reader = os.Stdin
 // ConnectCmd is `onecli connect <connect-token>`: the connect script's
 // trade, in Go. The token is sent once and never written to disk.
 type ConnectCmd struct {
-	Token      string `arg:"" optional:"" name:"connect-token" help:"The vault's connect token (oc_connect_...). Use - to read it from standard input."`
-	Credential string `optional:"" name:"credential" help:"Write agent.env for an agent credential you already hold, with no trade. Use - to read it from standard input. A value given here shows in ps and shell history: deprecated."`
-	FromEnv    bool   `optional:"" name:"from-env" help:"Like --credential, with the credential taken from ONECLI_AGENT_CREDENTIAL."`
-	Name       string `optional:"" name:"name" help:"The agent's name. Unset: the server picks one."`
-	Replace    bool   `optional:"" name:"replace" help:"This place holds an agent on another vault: disconnect it and connect here."`
-	NoProfile  bool   `optional:"" name:"no-profile" help:"Do not add the line that reads agent.env to your shell profile."`
-	DryRun     bool   `optional:"" name:"dry-run" help:"Show what would be sent and written, without doing it."`
-	Fields     string `optional:"" help:"Comma-separated list of fields to include in output."`
-	Quiet      string `optional:"" name:"quiet" help:"Output only the specified field."`
+	Token         string        `arg:"" optional:"" name:"connect-token" help:"The vault's connect token (oc_connect_...). Use - to read it from standard input."`
+	Credential    string        `optional:"" name:"credential" help:"Write agent.env for an agent credential you already hold, with no trade. Use - to read it from standard input. A value given here shows in ps and shell history: deprecated."`
+	FromEnv       bool          `optional:"" name:"from-env" help:"Like --credential, with the credential taken from ONECLI_AGENT_CREDENTIAL."`
+	Name          string        `optional:"" name:"name" help:"The agent's name. Unset: the server picks one."`
+	Replace       bool          `optional:"" name:"replace" help:"This place holds an agent on another vault: disconnect it and connect here."`
+	NoProfile     bool          `optional:"" name:"no-profile" help:"Do not add the line that reads agent.env to your shell profile."`
+	DryRun        bool          `optional:"" name:"dry-run" help:"Show what would be sent and written, without doing it."`
+	Fields        string        `optional:"" help:"Comma-separated list of fields to include in output."`
+	Quiet         string        `optional:"" name:"quiet" help:"Output only the specified field."`
+	Vault         string        `name:"vault" help:"Connect to this vault using your stored API key."`
+	Provider      string        `name:"provider" help:"Provider label (1 to 32 lowercase letters, digits, dots, underscores or hyphens). Needs a connect token or --vault."`
+	Timeout       time.Duration `name:"timeout" default:"15m" help:"How long to wait for approval when no token or vault is given."`
+	tokenSet      bool
+	credentialSet bool
 }
 
 func validationErr(msg string) error {
@@ -46,14 +54,19 @@ func checkAgentName(name string) error {
 	if name == "" {
 		return nil
 	}
+	if strings.TrimSpace(name) == "" {
+		return validationErr("invalid name: must not contain only whitespace")
+	}
 	if len([]rune(name)) > 64 {
 		return validationErr("invalid name: at most 64 characters")
 	}
 	if strings.ContainsAny(name, "\"\\\t\n\r") {
 		return validationErr("invalid name: it cannot hold a quote, a backslash or a control character")
 	}
-	if err := validate.NoControlChars(name); err != nil {
-		return validationErr("invalid name: " + err.Error())
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return validationErr("invalid name: no control characters")
+		}
 	}
 	return nil
 }
@@ -97,6 +110,21 @@ func (c *ConnectCmd) resolveCredential(out *output.Writer, tokenFromStdin bool) 
 	return "", nil
 }
 
+func (c *ConnectCmd) AfterApply(ctx *kong.Context) error {
+	for _, p := range ctx.Path {
+		if p.Flag != nil && (p.Flag.Name == "vault" || p.Flag.Name == "name" || p.Flag.Name == "provider") && p.Flag.Target.String() == "" {
+			return validationErr("--" + p.Flag.Name + " must not be empty")
+		}
+		if p.Positional != nil && p.Positional.Name == "connect-token" {
+			c.tokenSet = true
+		}
+		if p.Flag != nil && p.Flag.Name == "credential" {
+			c.credentialSet = true
+		}
+	}
+	return nil
+}
+
 func (c *ConnectCmd) Run(out *output.Writer) error {
 	if err := checkPlatform(); err != nil {
 		return err
@@ -108,6 +136,23 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 			return err
 		}
 	}
+	if (c.tokenSet || c.Token == "-") && token == "" {
+		return validationErr("that is not a connect token")
+	}
+	if c.credentialSet && c.Credential == "" {
+		return validationErr("that is not an agent credential")
+	}
+	if c.Vault != "" {
+		if err := checkManagerID(c.Vault); err != nil {
+			return err
+		}
+		if token != "" || c.Credential != "" || c.FromEnv {
+			return validationErr("give --vault, a connect token or an agent credential, not more than one")
+		}
+	}
+	if err := checkProvider(c.Provider); err != nil {
+		return err
+	}
 	if token != "" && (c.Credential != "" || c.FromEnv) {
 		return validationErr("give a connect token or --credential, not both")
 	}
@@ -116,10 +161,22 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 		return err
 	}
 	c.Credential = cred
-	if token == "" && c.Credential == "" {
-		return &agentError{code: exitcode.CodeError, exit: exitcode.Error,
-			msg:    "a connect token is needed",
-			action: "copy the connect command from the vault's page, or run 'onecli signup'"}
+	if token == "" && c.Vault == "" {
+		if c.Provider != "" {
+			return validationErr("--provider needs a connect token or --vault")
+		}
+		if c.Replace {
+			return validationErr("--replace needs a connect token or --vault")
+		}
+	}
+	if token == "" && c.Credential == "" && c.Vault == "" {
+		if c.credentialSet || c.FromEnv {
+			return validationErr("that is not an agent credential")
+		}
+		if c.Timeout <= 0 {
+			return validationErr("--timeout must be positive")
+		}
+		return (&SignupCmd{Name: c.Name, Timeout: c.Timeout, NoProfile: c.NoProfile, DryRun: c.DryRun, Fields: c.Fields, Quiet: c.Quiet}).Run(out)
 	}
 	// The value is never echoed: it may be a mistyped secret.
 	if token != "" && !agentenv.ValidConnectToken(token) {
@@ -136,7 +193,17 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 		return err
 	}
 	client := newAgentAPI()
-	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name}
+	if c.Vault != "" {
+		client = agentapi.New(config.APIHost())
+	}
+	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name, Provider: c.Provider, VaultID: c.Vault}
+	bearer := token
+	if c.Vault != "" {
+		bearer, err = managerKey()
+		if err != nil {
+			return err
+		}
+	}
 
 	if c.DryRun {
 		payload := map[string]any{
@@ -144,7 +211,7 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 			"agent_env": dir + "/" + agentenv.FileName,
 			"ca_file":   dir + "/" + agentenv.CAFileName,
 		}
-		if token != "" {
+		if token != "" || c.Vault != "" {
 			payload["request"] = map[string]any{"method": "POST", "path": "/v2/agents", "body": in,
 				"sends_held_credential": agentenv.HeldCredential(dir) != ""}
 			return out.WriteDryRun("Would trade the connect token once for an agent credential and write agent.env (mode 0600)", payload)
@@ -165,11 +232,14 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 	}
 
 	var agent agentapi.Agent
-	if token != "" {
+	if token != "" || c.Vault != "" {
 		held := agentenv.HeldCredential(dir)
 		// The token is sent once, here, and kept nowhere after.
-		a, created, err := client.Connect(ctx, token, held, in)
+		a, created, err := client.Connect(ctx, bearer, held, in)
 		if err != nil {
+			if c.Vault != "" {
+				return managerFail(err)
+			}
 			return connectFail(err)
 		}
 		if !created {
@@ -331,7 +401,7 @@ func pollUntilDone(ctx context.Context, client *agentapi.Client, s agentapi.Sign
 	for {
 		if waited >= limit {
 			return agentapi.Agent{}, &agentError{code: "EXPIRED", exit: exitcode.Error,
-				msg: "stopped waiting: the sign-up was not approved in time", action: "run 'onecli signup' again"}
+				msg: "stopped waiting: the sign-up was not approved in time", action: "run 'onecli connect' again"}
 		}
 		sleep(interval)
 		waited += interval
@@ -357,7 +427,7 @@ func pollUntilDone(ctx context.Context, client *agentapi.Client, s agentapi.Sign
 				msg: "your person did not approve the sign-up", action: "start a new one only if your person wants to connect you"}
 		case "expired_token":
 			return agentapi.Agent{}, &agentError{code: "EXPIRED", exit: exitcode.Error,
-				msg: "the sign-up is over", action: "run 'onecli signup' again"}
+				msg: "the sign-up is over", action: "run 'onecli connect' again"}
 		}
 		if e.StatusCode == http.StatusTooManyRequests {
 			if ra := time.Duration(e.RetryAfter) * time.Second; ra > interval {

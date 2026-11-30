@@ -26,12 +26,13 @@ type cliAuthClient interface {
 // page, then poll until the person confirms it, it expires, or time runs
 // out. It returns the key the server hands out once.
 type browserLogin struct {
-	client   cliAuthClient
-	open     func(url string) error // nil: only print the link
-	notify   func(msg string)       // where the link and code are shown (stderr)
-	interval time.Duration
-	timeout  time.Duration
-	sleep    func(time.Duration)
+	client    cliAuthClient
+	open      func(url string) error // nil: only print the link
+	notify    func(msg string)       // where the link and code are shown (stderr)
+	interval  time.Duration
+	timeout   time.Duration
+	sleep     func(time.Duration)
+	expiresAt string
 }
 
 func (b *browserLogin) run(ctx context.Context) (string, error) {
@@ -62,12 +63,13 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 			if err := validate.APIKey(p.APIKey); err != nil {
 				return "", fmt.Errorf("server sent a bad key: %w", err)
 			}
+			b.expiresAt = p.ExpiresAt
 			return p.APIKey, nil
 		case "expired":
 			return "", &agentError{
 				code:   exitcode.CodeAuthRequired,
 				msg:    "the sign-in link expired or was already used",
-				action: "run `onecli auth login --browser` again",
+				action: "run `onecli login` again",
 				exit:   exitcode.AuthRequired,
 			}
 		case "pending":
@@ -78,7 +80,7 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 			return "", &agentError{
 				code:   exitcode.CodeAuthRequired,
 				msg:    "timed out waiting for the browser sign-in",
-				action: "run `onecli auth login --browser` again and confirm in the browser",
+				action: "run `onecli login` again and confirm in the browser",
 				exit:   exitcode.AuthRequired,
 			}
 		}
@@ -112,7 +114,7 @@ var openBrowser = func(url string) error {
 }
 
 // loginWithBrowser runs the browser login and stores the key it gets.
-func (c *AuthLoginCmd) loginWithBrowser(out *output.Writer) error {
+func (c *AuthLoginCmd) loginWithBrowser(out *output.Writer) (AuthLoginResponse, error) {
 	host := config.APIHost()
 	b := &browserLogin{
 		client:   api.New(host, ""),
@@ -126,28 +128,28 @@ func (c *AuthLoginCmd) loginWithBrowser(out *output.Writer) error {
 	}
 	key, err := b.run(newContext())
 	if err != nil {
-		return err
+		return AuthLoginResponse{}, err
 	}
-	return storeVerifiedKey(out, host, key)
+	return storeVerifiedKey(host, key, b.expiresAt)
 }
 
 // storeVerifiedKey checks key against the API, then stores it.
-func storeVerifiedKey(out *output.Writer, host, apiKey string) error {
+func storeVerifiedKey(host, apiKey, expiresAt string) (AuthLoginResponse, error) {
 	client := api.New(host, apiKey)
 	user, err := client.GetUser(newContext())
 	if err != nil {
 		var apiErr *api.APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == 401 {
-			return errors.New("invalid API key: the server rejected this key")
+			return AuthLoginResponse{}, errors.New("invalid API key: the server rejected this key")
 		}
-		return fmt.Errorf("could not verify API key: %w", err)
+		return AuthLoginResponse{}, fmt.Errorf("could not verify API key: %w", err)
 	}
 	credDir, err := config.CredentialsDir()
 	if err != nil {
-		return err
+		return AuthLoginResponse{}, err
 	}
 	if err := auth.NewStore(nil, credDir).Save(apiKey); err != nil {
-		return err
+		return AuthLoginResponse{}, err
 	}
-	return out.Write(AuthLoginResponse{Status: "ok", Email: user.Email, Name: user.Name})
+	return AuthLoginResponse{Status: "ok", Email: user.Email, Name: user.Name, ExpiresAt: expiresAt}, nil
 }

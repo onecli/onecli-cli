@@ -34,16 +34,33 @@ type ArgInfo struct {
 }
 
 func (cmd *HelpCmd) Run(out *output.Writer) error {
-	return out.Write(HelpResponse{
+	res := HelpResponse{
 		Name:        "onecli",
 		Version:     version,
 		Description: "CLI for managing OneCLI agents, secrets, rules, projects, and configuration.",
 		Commands: []CommandInfo{
+			{Name: "login", Description: "Sign in to manage vaults and agents.", Args: []ArgInfo{
+				{Name: "--no-open", Description: "Print the sign-in link without opening a browser."},
+				{Name: "--timeout", Description: "How long to wait (default 5m)."},
+				{Name: "--api-key", Description: "Store an existing API key, or - to read it from standard input."},
+				{Name: "--dry-run", Description: "Preview without requests or credential writes."},
+				{Name: "--fields", Description: "Comma-separated fields to include."},
+				{Name: "--quiet", Description: "Output only the specified field."},
+			}},
+			{Name: "manager vaults list", Description: "List every vault you can use."},
+			{Name: "manager agents list", Description: "List agents, optionally on one vault or made by you.", Args: []ArgInfo{{Name: "--vault", Description: "Only agents on this vault."}, {Name: "--mine", Description: "Only agents made by your key, directly or through its tokens."}}},
+			{Name: "manager agents disconnect", Description: "Disconnect an agent by id.", Args: []ArgInfo{{Name: "--id", Required: true, Description: "Agent id."}, {Name: "--dry-run", Description: "Preview without disconnecting."}}},
+			{Name: "manager tokens create", Description: "Create a one-use connect token.", Args: []ArgInfo{{Name: "--vault", Required: true, Description: "Vault id."}, {Name: "--name", Description: "Name fixed on the token."}, {Name: "--provider", Description: "Provider label fixed on the token."}, {Name: "--expires-in", Description: "Whole minutes from 1m to 60m (default 15m)."}, {Name: "--dry-run", Description: "Preview without making a token."}}},
+			{Name: "manager tokens list", Description: "List live one-use connect tokens.", Args: []ArgInfo{{Name: "--vault", Required: true, Description: "Vault id."}}},
+			{Name: "manager tokens revoke", Description: "Revoke a live one-use connect token.", Args: []ArgInfo{{Name: "--vault", Required: true, Description: "Vault id."}, {Name: "--id", Required: true, Description: "Token id."}, {Name: "--dry-run", Description: "Preview without revoking."}}},
 			{Name: "status", Description: "Show whether this agent is connected, and to which vault.", Args: []ArgInfo{
 				{Name: "--fields", Description: "Comma-separated fields to include."},
 				{Name: "--quiet", Description: "Output only the specified field."},
 			}},
-			{Name: "connect <connect-token>", Description: "Connect this agent to a vault with a connect token. Writes agent.env.", Args: []ArgInfo{
+			{Name: "connect <connect-token>", Description: "Connect this agent with approval, a connect token or --vault. Writes agent.env.", Args: []ArgInfo{
+				{Name: "--vault", Description: "Connect using your stored API key and this vault id."},
+				{Name: "--provider", Description: "Provider label, 1 to 32 lowercase letters, digits, dots, underscores or hyphens. Needs a connect token or --vault."},
+				{Name: "--timeout", Description: "Approval timeout with no token or vault (default 15m)."},
 				{Name: "<connect-token>", Description: "The vault's connect token (oc_connect_...), or - to read it from standard input."},
 				{Name: "--credential -", Description: "Write agent.env for an agent credential you already hold, read from standard input, with no trade. A value given on the command line still works but is deprecated: it shows in ps and shell history."},
 				{Name: "--from-env", Description: "Like --credential, with the credential taken from ONECLI_AGENT_CREDENTIAL."},
@@ -51,12 +68,6 @@ func (cmd *HelpCmd) Run(out *output.Writer) error {
 				{Name: "--replace", Description: "Move an agent on another vault to this one."},
 				{Name: "--no-profile", Description: "Do not add the line that reads agent.env to your shell profile."},
 				{Name: "--dry-run", Description: "Show what would be sent and written."},
-			}},
-			{Name: "signup", Description: "Ask your person to connect this agent: prints a link and a code, then waits.", Args: []ArgInfo{
-				{Name: "--name", Description: "The agent's name."},
-				{Name: "--timeout", Description: "Stop waiting after this long (default 15m)."},
-				{Name: "--no-profile", Description: "Do not add the line that reads agent.env to your shell profile."},
-				{Name: "--dry-run", Description: "Show what would be sent."},
 			}},
 			{Name: "attach <agent>", Description: "Put the OneCLI skill and proxy settings into this agent's own config.", Args: []ArgInfo{
 				{Name: "<agent>", Description: "claude, cursor, codex, hermes, opencode or openclaw. Unset: every one found."},
@@ -509,7 +520,13 @@ func (cmd *HelpCmd) Run(out *output.Writer) error {
 			{Name: "version", Description: "Print version information."},
 		},
 		Hint: "run 'onecli <command> --help' to see available subcommands and flags",
-	})
+	}
+	for i := range res.Commands {
+		if strings.HasPrefix(res.Commands[i].Name, "manager ") {
+			res.Commands[i].Args = append(res.Commands[i].Args, ArgInfo{Name: "--fields", Description: "Comma-separated snake_case fields, such as id,created_at,vault_id."}, ArgInfo{Name: "--quiet", Description: "Output only the specified snake_case field."})
+		}
+	}
+	return out.Write(res)
 }
 
 // subcommandHelpResponse is the JSON output for subcommand-level --help.

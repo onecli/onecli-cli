@@ -19,20 +19,24 @@ go install github.com/onecli/onecli-cli/cmd/onecli@latest
 On the agent's machine:
 
 ```bash
-onecli connect oc_connect_...   # token from your vault's page, or: onecli signup
-onecli status                   # connected, and to which vault
-onecli items                    # what the agent can use
+onecli login
+onecli manager vaults list --fields id,name,personal
+onecli connect --vault <vault-id>
+# Or make a token to connect another agent:
+onecli manager tokens create --vault <vault-id> --name helper
+onecli items
 ```
 
 ## Agents (3.0)
 
 Against a OneCLI 3.0 server, an agent connects itself to a vault and runs
-as itself. These commands run on the agent's machine and need no API key.
+as itself. Run these commands on the agent's machine. Token and approval
+connections need no API key. `--vault` and `manager` use the key from `onecli login`.
 
 Connect an agent:
 
 ```bash
-onecli connect oc_connect_...        # token from the vault's page, or: onecli signup
+onecli connect oc_connect_...        # or run onecli connect for browser approval
 onecli status                        # connected, and to which vault
 onecli items                         # what the agent can use
 onecli exec -- curl https://api.github.com/user
@@ -41,7 +45,8 @@ onecli disconnect                    # when you are done
 
 ```
 onecli connect <connect-token>                         Connect this agent to a vault. Writes agent.env (mode 0600)
-onecli signup                                          Print a link and a code for your person, then wait for approval
+onecli connect                                         Print a link and a code, then wait for approval
+onecli connect --vault <id>                             Connect using your stored API key
 onecli attach [agent]                                  Put the OneCLI skill and proxy settings into an agent's own config
 onecli disconnect [--local-only]                       Remove this agent and delete agent.env
 onecli status                                          Whether this agent is connected, and to which vault
@@ -51,13 +56,34 @@ onecli request <service>                               Ask your person to add an
 onecli exec -- <command> [args...]                     Run one command with the proxy and the OneCLI certificate
 ```
 
-`onecli connect -` reads the token from standard input. `connect`, `signup`,
+`onecli connect -` reads the token from standard input. `--provider` and
+`--replace` need a connect token or `--vault`, not approval-only connect. `connect`, `signup`,
 `attach`, `disconnect` and `exec` take `--dry-run`.
 
 **Windows:** `connect`, `signup`, `exec` and `run` stop with "Connecting an
 agent on Windows is not supported yet. Use WSL." The CA bundle they write
 needs the system root certificates as a PEM file, and Windows keeps them in
 its own store. Run onecli inside WSL instead.
+
+## Manager
+
+Sign in with `onecli login`, then manage vaults and agents:
+
+```bash
+onecli manager vaults list
+onecli manager agents list --vault <id> --mine
+onecli manager agents disconnect --id <id>
+onecli manager tokens create --vault <id> --name helper --provider boat --expires-in 15m
+onecli manager tokens list --vault <id>
+onecli manager tokens revoke --vault <id> --id <token-id>
+```
+
+Tokens connect one agent and expire after 15 minutes by default (1 to 60 minutes).
+Creation shows `connect_token`, `connect_command` and `install_command` once. Do not
+log or share them. All manager commands take `--fields` and `--quiet`. Writes
+take `--dry-run`. Output fields use snake_case, including `vault_id`, `created_at`,
+`item_count`, `agent_count` and `created_by.key_name`. Unknown creators are null.
+`onecli vaults list` still lists external vault connections.
 
 ## Commands
 
@@ -177,7 +203,7 @@ onecli org settings get|set                            Organization settings
 
 ```
 onecli auth login [--api-key oc_...]                   Store API key
-onecli auth login --browser                            Sign in in a browser; the server makes a key for this terminal
+onecli login                                          Sign in in a browser, or store a key with --api-key <key> (or - for stdin)
 onecli auth logout                                     Remove stored API key
 onecli auth status                                     Check current auth state
 onecli auth api-key                                    List your API keys (never their values)
@@ -191,7 +217,7 @@ Authentication is only required when the server enforces it. In local mode, comm
 Against a OneCLI 3.0 server, two commands change:
 
 - `onecli auth api-key` lists your keys from `/v2/keys` as `{"keys": [...]}` and never shows a key's value. It no longer prints `{"apiKey": "..."}`.
-- `onecli auth regenerate-api-key` with no flag refuses, because a 3.0 server makes keys only for a signed-in person. Use `onecli auth login --browser` for a new key, and `--revoke <id>` to cut one off.
+- `onecli auth regenerate-api-key` with no flag refuses, because a 3.0 server makes keys only for a signed-in person. Use `onecli login` for a new key, and `--revoke <id>` to cut one off.
 
 Against a server before 3.0, both commands behave as in 2.x.
 
