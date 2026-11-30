@@ -59,9 +59,10 @@ type AuthLoginCmd struct {
 
 // AuthLoginResponse is the JSON output of a successful login.
 type AuthLoginResponse struct {
-	Status string `json:"status"`
-	Email  string `json:"email,omitempty"`
-	Name   string `json:"name,omitempty"`
+	Status    string `json:"status"`
+	Email     string `json:"email,omitempty"`
+	Name      string `json:"name,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
 }
 
 func (c *AuthLoginCmd) Run(out *output.Writer) error {
@@ -72,7 +73,11 @@ func (c *AuthLoginCmd) Run(out *output.Writer) error {
 		if c.Timeout <= 0 {
 			return errors.New("--timeout must be positive")
 		}
-		return c.loginWithBrowser(out)
+		res, err := c.loginWithBrowser(out)
+		if err != nil {
+			return err
+		}
+		return out.Write(res)
 	}
 	if c.NoOpen {
 		return errors.New("--no-open needs --browser")
@@ -97,7 +102,11 @@ func (c *AuthLoginCmd) Run(out *output.Writer) error {
 		return err
 	}
 
-	return storeVerifiedKey(out, config.APIHost(), apiKey)
+	res, err := storeVerifiedKey(config.APIHost(), apiKey, "")
+	if err != nil {
+		return err
+	}
+	return out.Write(res)
 }
 
 // AuthLogoutCmd is `onecli auth logout`.

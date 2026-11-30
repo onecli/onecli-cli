@@ -16,7 +16,7 @@ import (
 // The browser login comes first: its key lands on your default workspace,
 // so every command works. A key from Settings > API keys names no
 // workspace, so it needs a project setting, and `onecli run` refuses it.
-const makeKeyAction = "run `onecli auth login --browser` (a key for this terminal, works with every command). " +
+const makeKeyAction = "run `onecli login` (a key for this terminal, works with every command). " +
 	"Or make a key in Settings > API keys, `onecli auth login --api-key <key>` and `onecli config set project <workspace>`; " +
 	"that key cannot use `onecli run`"
 

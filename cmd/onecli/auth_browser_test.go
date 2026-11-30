@@ -100,7 +100,7 @@ func TestBrowserLogin(t *testing.T) {
 			key, err := b.run(context.Background())
 			switch {
 			case tt.wantCode != "":
-				wantErrAction(t, err, tt.wantCode, exitcode.AuthRequired, "auth login --browser")
+				wantErrAction(t, err, tt.wantCode, exitcode.AuthRequired, "onecli login")
 			case tt.wantErr != "":
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tt.wantErr)

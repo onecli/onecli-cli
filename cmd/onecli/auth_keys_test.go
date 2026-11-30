@@ -332,7 +332,7 @@ func TestShowKeysOutputHasOneHint(t *testing.T) {
 // warns that a Settings-page key needs a project and cannot use run: a
 // page key names no workspace (checked live against a 3.0 API).
 func TestMakeKeyActionOrder(t *testing.T) {
-	b := strings.Index(makeKeyAction, "onecli auth login --browser")
+	b := strings.Index(makeKeyAction, "onecli login")
 	p := strings.Index(makeKeyAction, "Settings > API keys")
 	if b < 0 || p < 0 || b > p {
 		t.Fatalf("browser login must come first: %q", makeKeyAction)

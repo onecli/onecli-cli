@@ -21,6 +21,7 @@ type CLIAuthPoll struct {
 	Status      string  `json:"status"`
 	APIKey      string  `json:"api_key,omitempty"`
 	WorkspaceID *string `json:"workspace_id,omitempty"`
+	ExpiresAt   string  `json:"expires_at,omitempty"`
 }
 
 // StartCLIAuth opens a browser login session. It needs no credentials.

@@ -4,7 +4,7 @@
 
 ```bash
 # Authenticate first: sign in in a browser (recommended)
-onecli auth login --browser
+onecli login
 # or store a key you already have
 onecli auth login --api-key oc_...
 
@@ -164,7 +164,7 @@ onecli auth api-key                              # your keys (never their values
 onecli auth regenerate-api-key --revoke <id>     # cut off a key, e.g. a leaked one
 ```
 
-To get a new key, run `onecli auth login --browser`: the server makes a key
+To get a new key, run `onecli login`: the server makes a key
 for this terminal and lands it on your default workspace, so every command
 works. A key made under Settings > API keys names no workspace: after
 `onecli auth login --api-key <key>`, also run

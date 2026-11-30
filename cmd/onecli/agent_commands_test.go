@@ -304,7 +304,7 @@ func TestConnectRefusals(t *testing.T) {
 		noCall  bool
 		action  string
 	}{
-		{name: "no token", cmd: ConnectCmd{}, code: exitcode.CodeError, exit: exitcode.Error, noCall: true},
+		{name: "explicit empty token", cmd: ConnectCmd{tokenSet: true}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "not a token", cmd: ConnectCmd{Token: "oc_key_abc"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "token with a quote", cmd: ConnectCmd{Token: "oc_connect_a'b"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "both token and credential", cmd: ConnectCmd{Token: testToken, Credential: testCred}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},

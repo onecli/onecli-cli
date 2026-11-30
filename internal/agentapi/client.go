@@ -219,13 +219,16 @@ type Agent struct {
 	ExpiresAt  *string `json:"expiresAt"`
 	Gateway    Gateway `json:"gateway"`
 	Credential string  `json:"credential,omitempty"`
+	Provider   *string `json:"provider"`
 }
 
 // ConnectInput is the body of the connect trade.
 type ConnectInput struct {
-	Runtime string `json:"runtime"`
-	Replace bool   `json:"replace"`
-	Name    string `json:"name,omitempty"`
+	Runtime  string `json:"runtime"`
+	Replace  bool   `json:"replace"`
+	Name     string `json:"name,omitempty"`
+	VaultID  string `json:"vaultId,omitempty"`
+	Provider string `json:"provider,omitempty"`
 }
 
 // Connect trades a connect token for an agent: POST /v2/agents. held is the
@@ -293,6 +296,7 @@ type Self struct {
 	Runtime   *string `json:"runtime"`
 	ExpiresAt *string `json:"expiresAt"`
 	Gateway   Gateway `json:"gateway"`
+	Provider  *string `json:"provider"`
 }
 
 // IDName is an id and a name.

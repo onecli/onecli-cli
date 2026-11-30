@@ -22,6 +22,8 @@ var version = "dev"
 
 // CLI is the root command. Subcommands are added as fields.
 type CLI struct {
+	Login    LoginCmd    `cmd:"" help:"Sign in to manage vaults and agents."`
+	Manager  ManagerCmd  `cmd:"" help:"Manage vaults, agents and one-use connect tokens with your API key."`
 	Run      RunCmd      `cmd:"" help:"Run a command with OneCLI gateway access."`
 	Version  VersionCmd  `cmd:"" help:"Print version information."`
 	Help     HelpCmd     `cmd:"" help:"Show available commands."`
@@ -41,8 +43,8 @@ type CLI struct {
 
 	// The agent's own commands: connect to one vault, then use it.
 	Status     StatusCmd     `cmd:"" help:"Show whether this agent is connected, and to which vault."`
-	Connect    ConnectCmd    `cmd:"" help:"Connect this agent to a vault with a connect token. Writes agent.env."`
-	Signup     SignupCmd     `cmd:"" help:"Ask your person to connect this agent: prints a link and a code, then waits."`
+	Connect    ConnectCmd    `cmd:"" help:"Connect this agent with approval, a connect token or --vault. Writes agent.env."`
+	Signup     SignupCmd     `cmd:"" hidden:"" help:"Ask your person to connect this agent: prints a link and a code, then waits."`
 	Attach     AttachCmd     `cmd:"" help:"Put the OneCLI skill and proxy settings into this agent's own config."`
 	Disconnect DisconnectCmd `cmd:"" help:"Remove this agent and delete agent.env."`
 	Items      ItemsCmd      `cmd:"" help:"List what this agent can use: its vault's items, never a value."`
@@ -88,8 +90,8 @@ func main() {
 
 	kCtx, err := k.Parse(os.Args[1:])
 	if err != nil {
-		_ = out.Error(exitcode.CodeError, err.Error())
-		os.Exit(exitcode.Error)
+		handleError(out, err)
+		return
 	}
 
 	cmd := kCtx.Command()
@@ -126,7 +128,7 @@ func handleError(out *output.Writer, err error) {
 		}
 		switch apiErr.StatusCode {
 		case 401:
-			_ = out.ErrorWithAction(exitcode.CodeAuthRequired, apiErr.Message, "onecli auth login")
+			_ = out.ErrorWithAction(exitcode.CodeAuthRequired, apiErr.Message, "onecli login")
 			os.Exit(exitcode.AuthRequired)
 		case 403:
 			_ = out.Error(exitcode.CodeForbidden, apiErr.Message)
