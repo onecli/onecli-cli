@@ -38,6 +38,7 @@ type ConnectCmd struct {
 	Fields        string        `optional:"" help:"Comma-separated list of fields to include in output."`
 	Quiet         string        `optional:"" name:"quiet" help:"Output only the specified field."`
 	Vault         string        `name:"vault" help:"Connect to this vault using your stored API key."`
+	Kind          string        `name:"kind" help:"Which agent you are: claude, codex, cursor, hermes, opencode, openclaw. Unset: guessed from your environment. Needs a connect token or --vault."`
 	Provider      string        `name:"provider" help:"Provider label (1 to 32 lowercase letters, digits, dots, underscores or hyphens). Needs a connect token or --vault."`
 	Timeout       time.Duration `name:"timeout" default:"15m" help:"How long to wait for approval when no token or vault is given."`
 	tokenSet      bool
@@ -153,6 +154,9 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 	if err := checkProvider(c.Provider); err != nil {
 		return err
 	}
+	if c.Kind != "" && !providerRE.MatchString(c.Kind) {
+		return validationErr("invalid kind: use 1 to 32 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+	}
 	if token != "" && (c.Credential != "" || c.FromEnv) {
 		return validationErr("give a connect token or --credential, not both")
 	}
@@ -164,6 +168,9 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 	if token == "" && c.Vault == "" {
 		if c.Provider != "" {
 			return validationErr("--provider needs a connect token or --vault")
+		}
+		if c.Kind != "" {
+			return validationErr("--kind needs a connect token or --vault")
 		}
 		if c.Replace {
 			return validationErr("--replace needs a connect token or --vault")
@@ -196,7 +203,11 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 	if c.Vault != "" {
 		client = agentapi.New(config.APIHost())
 	}
-	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name, Provider: c.Provider, VaultID: c.Vault}
+	kind := c.Kind
+	if kind == "" {
+		kind = detectKind(os.Environ())
+	}
+	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name, Provider: c.Provider, VaultID: c.Vault, Kind: kind}
 	bearer := token
 	if c.Vault != "" {
 		bearer, err = managerKey()

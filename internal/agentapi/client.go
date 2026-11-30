@@ -220,6 +220,7 @@ type Agent struct {
 	Gateway    Gateway `json:"gateway"`
 	Credential string  `json:"credential,omitempty"`
 	Provider   *string `json:"provider"`
+	Kind       *string `json:"kind"`
 }
 
 // ConnectInput is the body of the connect trade.
@@ -229,6 +230,26 @@ type ConnectInput struct {
 	Name     string `json:"name,omitempty"`
 	VaultID  string `json:"vaultId,omitempty"`
 	Provider string `json:"provider,omitempty"`
+	// Kind is which agent this is ("claude", "codex"). A label only.
+	Kind string `json:"kind,omitempty"`
+}
+
+// olderRuntime is the runtime a server from before 3.2 knows: it takes
+// docker and linux only.
+func olderRuntime(runtime string) string {
+	if runtime == "docker" {
+		return runtime
+	}
+	return "linux"
+}
+
+// refusedBody reports whether the server refused the request's body. A
+// server from before 3.2 answers so for a runtime or a field it does not
+// know, before anything is traded.
+func refusedBody(err error) bool {
+	var apiErr *Error
+	return errors.As(err, &apiErr) &&
+		(apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity)
 }
 
 // Connect trades a connect token for an agent: POST /v2/agents. held is the
@@ -242,6 +263,16 @@ func (c *Client) Connect(ctx context.Context, token, held string, in ConnectInpu
 	status, body, err := c.do(ctx, request{
 		method: http.MethodPost, path: "/v2/agents", bearer: token, headers: headers, body: in,
 	})
+	// An older server refuses the newer labels. They are labels only, so
+	// the trade is sent once more without them. A refused body trades
+	// nothing: the connect token is still whole.
+	older := in
+	older.Kind, older.Runtime = "", olderRuntime(in.Runtime)
+	if err != nil && older != in && refusedBody(err) {
+		status, body, err = c.do(ctx, request{
+			method: http.MethodPost, path: "/v2/agents", bearer: token, headers: headers, body: older,
+		})
+	}
 	if err != nil {
 		return Agent{}, false, err
 	}
@@ -268,6 +299,11 @@ type SignupInput struct {
 // StartSignup starts a sign-up: POST /v2/agent-signups, no credential.
 func (c *Client) StartSignup(ctx context.Context, in SignupInput) (Signup, error) {
 	status, body, err := c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-signups", body: in})
+	older := in
+	older.Runtime = olderRuntime(in.Runtime)
+	if err != nil && older != in && in.Runtime != "" && refusedBody(err) {
+		status, body, err = c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-signups", body: older})
+	}
 	if err != nil {
 		return Signup{}, err
 	}

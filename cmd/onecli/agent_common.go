@@ -126,8 +126,53 @@ func agentCredentialFrom() (string, string, agentenv.Source, error) {
 	return cred, dir, src, nil
 }
 
-// detectRuntime tells docker from plain linux, as the connect script does.
+// agentKindSigns are the environment variables an agent sets in the shells
+// it runs commands in, in the order they are checked. A name ending in "_"
+// matches any variable that starts with it.
+var agentKindSigns = []struct {
+	kind  string
+	signs []string
+}{
+	{"claude", []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}},
+	{"cursor", []string{"CURSOR_AGENT", "CURSOR_TRACE_ID"}},
+	{"opencode", []string{"OPENCODE"}},
+	{"openclaw", []string{"OPENCLAW_"}},
+	{"hermes", []string{"HERMES_"}},
+	{"codex", []string{"CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM"}},
+}
+
+// detectKind guesses which agent runs this command from its environment.
+// "" when nothing says: the server then keeps the kind unknown. A label
+// only, it never decides access.
+func detectKind(environ []string) string {
+	names := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && value != "" {
+			names = append(names, name)
+		}
+	}
+	for _, k := range agentKindSigns {
+		for _, sign := range k.signs {
+			for _, name := range names {
+				if name == sign || (strings.HasSuffix(sign, "_") && strings.HasPrefix(name, sign)) {
+					return k.kind
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// detectRuntime says what this runs on: docker inside a container, else
+// the machine's system (macos, windows, linux).
 func detectRuntime() string {
+	switch goos {
+	case "darwin":
+		return "macos"
+	case "windows":
+		return "windows"
+	}
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return "docker"
 	}
