@@ -206,7 +206,7 @@ func (c *RequestCmd) Run(out *output.Writer) error {
 		Service: service,
 		VaultID: self.Vault.ID,
 		Path:    path,
-		Message: fmt.Sprintf("Ask your person to add an item for %s to the vault %s. Open the url in their browser if you can (open on macOS, xdg-open on Linux, start on Windows), and always show it to them too, in case the browser did not open. Do not ask for a key.", service, self.Vault.Name),
+		Message: fmt.Sprintf("Ask your person to add an item for %s to the vault %s. Open the url in their browser if you can, in double quotes since it holds & (open \"<url>\" on macOS, xdg-open \"<url>\" on Linux, start \"\" \"<url>\" on Windows), and always show it to them too, in case the browser did not open. Do not ask for a key.", service, self.Vault.Name),
 	}
 	if origin, err := client.AppOrigin(ctx); err == nil {
 		res.URL = origin + path

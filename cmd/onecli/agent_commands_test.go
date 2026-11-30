@@ -735,6 +735,10 @@ func TestRequest(t *testing.T) {
 			if res["url"] != tc.want || res["vault_id"] != "vlt_1" || !strings.Contains(msg, strings.ToLower(tc.service)) || !strings.Contains(msg, "browser") {
 				t.Fatalf("request = %v, want url %s", res, tc.want)
 			}
+			// The url holds &: unquoted, a shell cuts it there.
+			if !strings.Contains(msg, `open "<url>"`) {
+				t.Fatalf("the message must quote the url: %s", msg)
+			}
 		})
 	}
 }
