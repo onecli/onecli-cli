@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0](https://github.com/onecli/onecli-cli/compare/v3.0.1...v3.1.0) (2026-11-30)
+
+
+### Features
+
+* onecli login, connect --vault and the manager commands ([#133](https://github.com/onecli/onecli-cli/issues/133)) ([30c5ffc](https://github.com/onecli/onecli-cli/commit/30c5ffca9c960768c30de777b4b0cca656f51a78))
+
 ## [3.0.1](https://github.com/onecli/onecli-cli/compare/v3.0.0...v3.0.1) (2026-11-30)
 
 
