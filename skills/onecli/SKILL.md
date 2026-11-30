@@ -17,7 +17,7 @@ onecli auth status
 On the agent's own machine, with no API key:
 
 ```bash
-onecli connect oc_connect_...   # token from the vault's page; or `onecli signup` to ask your person
+onecli connect oc_connect_...   # token from the vault's page; or `onecli connect` with no token to ask your person
 onecli status                   # connected, and to which vault
 onecli items                    # what this agent can use (never a value)
 onecli check GET https://api.github.com/user   # what would happen to a call
@@ -31,7 +31,7 @@ On Windows these stop with "Connecting an agent on Windows is not supported yet.
 
 ## Invariants
 
-1. **Always authenticate first**: run `onecli auth login` before any other command. The agent commands above (`connect`, `status`, `items`, `check`, `exec` and the rest) use the agent's own credential instead
+1. **Always authenticate first**: run `onecli login` before any other command. The agent commands above (`connect`, `status`, `items`, `check`, `exec` and the rest) use the agent's own credential instead
 2. **Always `list` before acting**: get IDs from list commands, then pass explicit IDs
 3. **Use `--fields` on list commands**: request only the fields you need
 4. **Use `--dry-run` before mutating**: preview changes before applying them

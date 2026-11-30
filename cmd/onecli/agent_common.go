@@ -33,7 +33,7 @@ const codeUnavailable = "UNAVAILABLE"
 // codeRateLimited marks a 429.
 const codeRateLimited = "RATE_LIMITED"
 
-const actionConnect = "connect first: 'onecli connect <connect-token>' or 'onecli signup'"
+const actionConnect = "connect first: 'onecli connect <connect-token>', or 'onecli connect' to ask your person to approve"
 
 func notConnected(msg string) error {
 	return &agentError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: msg, action: actionConnect}

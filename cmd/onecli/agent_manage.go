@@ -37,7 +37,7 @@ type disconnectResult struct {
 	Next            string   `json:"next,omitempty"`
 }
 
-const disconnectByPerson = "a person disconnects this agent on the vault's Agents tab, or run 'onecli auth login' and then 'onecli disconnect' again"
+const disconnectByPerson = "a person disconnects this agent on the vault's Agents tab, or run 'onecli login' and then 'onecli disconnect' again"
 
 // loadPersonKey returns a person's stored API key, or "". Tests replace it.
 var loadPersonKey = loadStoredAPIKey

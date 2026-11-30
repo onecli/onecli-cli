@@ -401,7 +401,7 @@ func pollUntilDone(ctx context.Context, client *agentapi.Client, s agentapi.Sign
 	for {
 		if waited >= limit {
 			return agentapi.Agent{}, &agentError{code: "EXPIRED", exit: exitcode.Error,
-				msg: "stopped waiting: the sign-up was not approved in time", action: "run 'onecli signup' again"}
+				msg: "stopped waiting: the sign-up was not approved in time", action: "run 'onecli connect' again"}
 		}
 		sleep(interval)
 		waited += interval
@@ -427,7 +427,7 @@ func pollUntilDone(ctx context.Context, client *agentapi.Client, s agentapi.Sign
 				msg: "your person did not approve the sign-up", action: "start a new one only if your person wants to connect you"}
 		case "expired_token":
 			return agentapi.Agent{}, &agentError{code: "EXPIRED", exit: exitcode.Error,
-				msg: "the sign-up is over", action: "run 'onecli signup' again"}
+				msg: "the sign-up is over", action: "run 'onecli connect' again"}
 		}
 		if e.StatusCode == http.StatusTooManyRequests {
 			if ra := time.Duration(e.RetryAfter) * time.Second; ra > interval {
