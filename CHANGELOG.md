@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.0.1](https://github.com/onecli/onecli-cli/compare/v3.0.0...v3.0.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **skill:** open the connect link in the browser and still show it ([#130](https://github.com/onecli/onecli-cli/issues/130)) ([615f3f1](https://github.com/onecli/onecli-cli/commit/615f3f113ab1cfb7eb60ea2e132b39b4814ee6f2))
+* **skill:** quote the connect link when opening it, and drop the claim step ([#132](https://github.com/onecli/onecli-cli/issues/132)) ([9606c96](https://github.com/onecli/onecli-cli/commit/9606c96d3e6638c1800b5c367816ca331e266ce9))
+
 ## [3.0.0](https://github.com/onecli/onecli-cli/compare/v2.11.0...v3.0.0) (2026-11-29)
 
 
