@@ -103,7 +103,7 @@ func TestSameAnswersAs3x(t *testing.T) {
 	}
 }
 
-// withoutProse drops what 3.2 and 3.3 may word differently: the hint 3.x
+// withoutProse drops what 3.2 and 3.3 may word differently: the hint 3.2
 // added to some answers (it named the API host as if it were the
 // dashboard), and the text of advice. Every other key and value must match.
 func withoutProse(out []byte) []byte {
