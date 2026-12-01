@@ -126,10 +126,10 @@ func (p *Printer) Stderr(line string) {
 // Warn writes one warning line to stderr.
 func (p *Printer) Warn(msg string) {
 	if p.errorsAsJSON() {
-		p.Stderr("onecli: warning: " + msg)
+		p.Stderr("onecli: warning: " + Clean(msg))
 		return
 	}
-	p.Stderr(p.streams.ErrStyle().Warning(msg))
+	p.Stderr(p.streams.ErrStyle().Warning(Clean(msg)))
 }
 
 // ErrorResponse is the JSON shape of an error, written to stderr.
@@ -150,9 +150,9 @@ func (p *Printer) Error(code, msg, action string) {
 		}
 	}
 	st := p.streams.ErrStyle()
-	p.Stderr(st.Failure(msg))
+	p.Stderr(st.Failure(Clean(msg)))
 	if action != "" {
-		p.Stderr("  " + st.Dim("Next:") + " " + action)
+		p.Stderr("  " + st.Dim("Next:") + " " + Clean(action))
 	}
 }
 
@@ -274,6 +274,9 @@ func (p *Printer) Values(v any, key string) error {
 		found = true
 		switch x := val.(type) {
 		case string:
+			if p.streams.StdoutIsTerminal() {
+				x = Clean(x)
+			}
 			b.WriteString(x)
 		case nil:
 			b.WriteString("null")

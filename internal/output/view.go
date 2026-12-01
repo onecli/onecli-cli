@@ -149,6 +149,10 @@ func (m messageView[T]) text(p *Printer, v any) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("a message view of %T cannot show %T", *new(T), v)
 	}
+	t, err := cleaned(t)
+	if err != nil {
+		return "", err
+	}
 	return m.fn(t, p.streams.OutStyle()), nil
 }
 
@@ -167,7 +171,7 @@ func (p *Printer) cell(v any, c Column) string {
 		if c.Time {
 			return Ago(x, p.now())
 		}
-		return x
+		return Clean(x)
 	case bool:
 		if x {
 			return "yes"

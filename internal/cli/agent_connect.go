@@ -463,8 +463,8 @@ func (o *signupOptions) run(ctx context.Context) error {
 	}
 	if f.Streams.StderrIsTerminal() && !f.Printer().ForcedJSON() {
 		st := f.Streams.ErrStyle()
-		f.Printer().Stderr("Ask your person to open this link, sign in, type the code " + st.Bold(waiting.UserCode) +
-			", pick a vault and approve:\n  " + st.Cyan(waiting.VerificationURL) + "\nWaiting for approval...")
+		f.Printer().Stderr("Ask your person to open this link, sign in, type the code " + st.Bold(output.Clean(waiting.UserCode)) +
+			", pick a vault and approve:\n  " + st.Cyan(output.Clean(waiting.VerificationURL)) + "\nWaiting for approval...")
 	} else if line, err := json.Marshal(waiting); err == nil {
 		f.Printer().Stderr(string(line))
 	}

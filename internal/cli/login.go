@@ -202,7 +202,8 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	if s.Code == "" {
 		return "", errors.New("the server sent no sign-in code")
 	}
-	b.notify(fmt.Sprintf("Open this link, sign in and confirm the code %s: %s", shortCode(s.Code), s.AuthURL))
+	b.notify(fmt.Sprintf("Open this link, sign in and confirm the code %s: %s",
+		output.Clean(shortCode(s.Code)), output.Clean(s.AuthURL)))
 	if b.open != nil {
 		if err := b.open(s.AuthURL); err != nil {
 			b.notify("Could not open a browser; open the link above yourself.")
@@ -327,8 +328,8 @@ var whoamiView = output.Detail(
 
 func newWhoamiCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
-		Use:     "whoami",
-		Short:   "Show who you are signed in as",
+		Use:   "whoami",
+		Short: "Show who you are signed in as",
 		Example: `  onecli whoami
   onecli whoami --fields email`,
 		Args: exactArgs(),

@@ -68,8 +68,8 @@ func TestAPIClientSkipsTheGatewayProxyOnly(t *testing.T) {
 					_ = os.WriteFile(f, []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), 0o600)
 					t.Setenv("SSL_CERT_FILE", f)
 				}
-				c := newWithPrefix(srv.URL, "oc_key_secret", "/v1")
-				if _, err := c.ListKeys(context.Background()); err != nil {
+				c := New(srv.URL, "oc_key_secret")
+				if _, err := c.Keys(context.Background()); err != nil {
 					t.Fatal(err)
 				}
 				if keySeen != "Bearer oc_key_secret" {
