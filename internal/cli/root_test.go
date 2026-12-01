@@ -140,6 +140,32 @@ func TestUsageErrors(t *testing.T) {
 	h.fails(exitcode.CodeUsage, exitcode.Error, "vaults", "get", "--json")
 }
 
+// A flag parser repeats a bad value and a bad flag as typed: a value that
+// may be a secret never reaches the error, but the flag's name does.
+func TestFlagErrorsHideValues(t *testing.T) {
+	cases := [][]string{
+		{"tokens", "create", "--vault", "v", "--expires-in", canary},
+		{"tokens", "create", "--vault", "v", "--expires-in=" + canary},
+		{"connect", "--timeout", canary},
+		{"vaults", "list", "--json=" + canary},
+		{"agents", "list", "--mine=" + canary},
+		{"vaults", "list", "-" + canary},
+		{"vaults", "list", "---" + canary},
+	}
+	for _, args := range cases {
+		h := newHarness(t)
+		e := h.fails(exitcode.CodeUsage, exitcode.Error, args...)
+		h.mustNotContain(canary)
+		if !strings.Contains(e.Error, "(not shown)") {
+			t.Errorf("%v: error = %q", args, e.Error)
+		}
+	}
+	h := newHarness(t)
+	if e := h.fails(exitcode.CodeUsage, exitcode.Error, "tokens", "create", "--vault", "v", "--expires-in", "soon"); !strings.Contains(e.Error, `"soon" for "--expires-in"`) {
+		t.Errorf("a plain value and the flag's name should stay: %q", e.Error)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	h := newHarness(t)
 	h.ok("version")

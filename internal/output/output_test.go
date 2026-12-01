@@ -380,6 +380,9 @@ func TestClean(t *testing.T) {
 	if got := Clean("a\x1b[31mb\tc\nd\u2066e"); got != "a [31mb c d e" {
 		t.Errorf("got %q", got)
 	}
+	if got := Clean("a\u2028b\u2029c\u0085d"); got != "a b c d" {
+		t.Errorf("line separators: got %q", got)
+	}
 	if got := Clean("Vault ünïcode ✓"); got != "Vault ünïcode ✓" {
 		t.Errorf("plain text changed: %q", got)
 	}

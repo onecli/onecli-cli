@@ -40,6 +40,8 @@ type Factory struct {
 	printer *output.Printer
 	// outputSet is true once --json and --fields were read.
 	outputSet bool
+	// args is the command line, so a flag error can hide what it repeats.
+	args []string
 }
 
 // NewFactory returns the factory of a real run.

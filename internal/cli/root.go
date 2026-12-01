@@ -45,6 +45,7 @@ func Main(version string, args []string) int {
 
 // Run executes one command line with f and returns the exit code.
 func Run(ctx context.Context, f *Factory, args []string) int {
+	f.args = args
 	root := NewRootCmd(f)
 	root.SetArgs(args)
 	cmd, err := root.ExecuteContextC(ctx)
@@ -80,7 +81,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 	root.SetErr(f.Streams.Err)
 	root.SetVersionTemplate("onecli {{.Version}}\n")
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		return usageErr(cmd, err.Error())
+		return usageErr(cmd, hideArgs(err.Error(), f.args))
 	})
 	root.PersistentFlags().BoolP("help", "h", false, "Show help for a command")
 	root.PersistentFlags().Bool("json", false, "Print JSON (the default when the output is not a terminal)")
@@ -226,4 +227,36 @@ func shownWord(arg string) string {
 		return `"` + arg + `"`
 	}
 	return "(not shown)"
+}
+
+// flagNameRE is a flag as typed: --name or -n.
+var flagNameRE = regexp.MustCompile(`^--?[a-z][a-z0-9-]*$`)
+
+// quotedRE is a quoted word in a flag parser's error.
+var quotedRE = regexp.MustCompile(`"[^"]*"`)
+
+// hideArgs takes out of a flag parser's error any value that may be a
+// secret: the parser repeats a bad value (`invalid argument "..." for
+// "--timeout"`) and a bad flag as it was typed. Flag names and plain words
+// stay, so the error still says what was wrong.
+func hideArgs(msg string, args []string) string {
+	msg = quotedRE.ReplaceAllStringFunc(msg, func(q string) string {
+		word := q[1 : len(q)-1]
+		if plainWordRE.MatchString(word) || flagNameRE.MatchString(word) {
+			return q
+		}
+		return "(not shown)"
+	})
+	for _, arg := range args {
+		if len(arg) < 2 || plainWordRE.MatchString(arg) || flagNameRE.MatchString(arg) {
+			continue
+		}
+		if name, _, ok := strings.Cut(arg, "="); ok && flagNameRE.MatchString(name) {
+			// --flag=value: the name may stay, the value may not.
+			msg = strings.ReplaceAll(msg, arg, name+"=(not shown)")
+			continue
+		}
+		msg = strings.ReplaceAll(msg, arg, "(not shown)")
+	}
+	return msg
 }

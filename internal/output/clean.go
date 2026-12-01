@@ -24,7 +24,9 @@ func Clean(s string) string {
 }
 
 func unsafeRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)
+	// Line and paragraph separators end a line in some terminals.
+	return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) ||
+		unicode.In(r, unicode.Zl, unicode.Zp)
 }
 
 // cleaned returns a copy of v with every string in it cleaned, by way of
