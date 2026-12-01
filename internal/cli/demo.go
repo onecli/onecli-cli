@@ -239,16 +239,14 @@ func (f *Factory) printDemoRun(r demoRunOut) error {
 }
 
 func newDemoEndCmd(f *Factory) *cobra.Command {
-	var yes, dryRun bool
+	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "end",
 		Short: "End your demo sandbox",
-		Long: `End your demo sandbox: the box is deleted and its agent disconnected. You
-cannot start another one.
-
-It asks first. Where no one can be asked, it needs --yes.`,
+		Long: `End your demo sandbox at once: the box is deleted and its agent
+disconnected. You cannot start another one.`,
 		Example: `  onecli demo end
-  onecli demo end --yes`,
+  onecli demo end --dry-run`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, err := f.ownerClient()
@@ -259,16 +257,12 @@ It asks first. Where no one can be asked, it needs --yes.`,
 				return f.Printer().DryRun("Would end your demo sandbox",
 					map[string]any{"method": http.MethodDelete, "path": "/v2/demo-sandbox"})
 			}
-			if err := f.confirm(yes, "End your demo sandbox? The box is deleted, and you cannot start another one."); err != nil {
-				return err
-			}
 			if err := client.EndDemoSandbox(cmd.Context()); err != nil {
 				return demoFail(err, demoRead)
 			}
 			return f.Printer().Print(demoEndedOut{Deleted: true}, demoEndedView)
 		},
 	}
-	addYesFlag(cmd, &yes)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }

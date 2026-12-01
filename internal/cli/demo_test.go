@@ -125,15 +125,16 @@ func TestDemoRunAtATerminal(t *testing.T) {
 	}
 }
 
+// demo end ends at once, at a terminal or not: nothing is asked.
 func TestDemoEnd(t *testing.T) {
 	h := ownerHarness(t)
-	h.ok("demo", "end", "--yes")
+	h.ok("demo", "end")
 	if got := h.object(); !reflect.DeepEqual(got, map[string]any{"deleted": true}) || len(h.api.callsTo("DELETE /v2/demo-sandbox")) != 1 {
 		t.Fatalf("got %v", got)
 	}
-	h.terminal().ok("demo", "end", "--yes")
-	if !strings.Contains(h.stdout.String(), "Ended your demo sandbox") {
-		t.Fatalf("stdout = %s", h.stdout)
+	h.terminal().ok("demo", "end")
+	if !strings.Contains(h.stdout.String(), "Ended your demo sandbox") || h.stderr.Len() != 0 || len(h.api.callsTo("DELETE /v2/demo-sandbox")) != 2 {
+		t.Fatalf("stdout %s, stderr %s", h.stdout, h.stderr)
 	}
 }
 
@@ -221,7 +222,6 @@ func TestDemoRefusals(t *testing.T) {
 				h.api.on("GET /v2/demo-sandbox", handler)
 			case "end":
 				h.api.on("DELETE /v2/demo-sandbox", handler)
-				args = append(args, "--yes")
 			}
 			e := h.fails(tc.wantCode, tc.wantExit, args...)
 			for _, want := range tc.wantAction {

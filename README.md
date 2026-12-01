@@ -118,9 +118,9 @@ Errors go to stderr: `✗ message` and the next step at a terminal,
 130 interrupted. `exec` and `run` exit with the command's own code.
 
 Every command that changes something takes `--dry-run`. Deleting a vault
-or an item, disconnecting an agent, revoking an API key and ending your
-demo sandbox ask first; where no one can answer (a script, CI, an agent,
-`--json`) they need `--yes`.
+or an item, disconnecting an agent and revoking an API key ask first;
+where no one can answer (a script, CI, an agent, `--json`) they need
+`--yes`.
 
 ## Demo sandbox (preview)
 
@@ -151,7 +151,8 @@ prints nothing on stdout, and on stderr an error whose code says why:
 `DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
 `DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
 sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
-minutes, 30 `run` calls a minute).
+minutes, 30 `run` calls a minute). `demo end` ends the sandbox at once;
+`start` and `end` take `--dry-run`.
 
 ## What changed in 3.4
 
@@ -169,7 +170,6 @@ minutes, 30 `run` calls a minute).
   says what replaced it. For a 2.x server, install CLI 3.2 with
   `ONECLI_VERSION=3.2.0`.
 - `--quiet <key>` still works; `--fields <key>` is the JSON way.
-- `onecli demo end` asks first; where no one can answer it needs `--yes`.
 - The Go module is `github.com/onecli/onecli-cli/v3`, so `go install` gets
   the latest 3.x.
 
