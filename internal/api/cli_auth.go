@@ -27,7 +27,7 @@ type CLIAuthPoll struct {
 // StartCLIAuth opens a browser login session. It needs no credentials.
 func (c *Client) StartCLIAuth(ctx context.Context) (*CLIAuthSession, error) {
 	var s CLIAuthSession
-	if err := c.do(ctx, http.MethodPost, "/v1/auth/cli/session", nil, &s); err != nil {
+	if err := c.do(ctx, request{method: http.MethodPost, path: "/v1/auth/cli/session"}, &s); err != nil {
 		return nil, fmt.Errorf("starting browser login: %w", err)
 	}
 	return &s, nil
@@ -37,7 +37,7 @@ func (c *Client) StartCLIAuth(ctx context.Context) (*CLIAuthSession, error) {
 func (c *Client) PollCLIAuth(ctx context.Context, code string) (*CLIAuthPoll, error) {
 	var p CLIAuthPoll
 	path := "/v1/auth/cli/poll?code=" + url.QueryEscape(code)
-	if err := c.do(ctx, http.MethodGet, path, nil, &p); err != nil {
+	if err := c.do(ctx, request{method: http.MethodGet, path: path}, &p); err != nil {
 		return nil, fmt.Errorf("checking browser login: %w", err)
 	}
 	return &p, nil

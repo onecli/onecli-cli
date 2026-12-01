@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/onecli/onecli-cli/internal/config"
+	"github.com/onecli/onecli-cli/v4/internal/config"
 )
 
 // ErrAPIKeyNotFound is returned when no API key is stored.

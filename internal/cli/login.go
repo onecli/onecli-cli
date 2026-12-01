@@ -1,0 +1,353 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os/exec"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/onecli/onecli-cli/v4/internal/api"
+	"github.com/onecli/onecli-cli/v4/internal/auth"
+	"github.com/onecli/onecli-cli/v4/internal/config"
+	"github.com/onecli/onecli-cli/v4/internal/exitcode"
+	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/spf13/cobra"
+)
+
+// loginResult is what a sign-in prints, as in 3.x.
+type loginResult struct {
+	Status    string `json:"status"`
+	Email     string `json:"email,omitempty"`
+	Name      string `json:"name,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+}
+
+var loginView = output.Message(func(r loginResult, st output.Style) string {
+	who := r.Email
+	if r.Name != "" {
+		who = r.Name + " (" + r.Email + ")"
+	}
+	text := st.Success("Signed in as "+who) + "\n"
+	if r.ExpiresAt != "" {
+		text += st.Dim("The key for this terminal expires "+r.ExpiresAt+".") + "\n"
+	}
+	return text
+})
+
+// statusOK is the answer of a command that has nothing else to say.
+type statusOK struct {
+	Status string `json:"status"`
+}
+
+// loginTimeout is how long a browser sign-in is waited for by default.
+const loginTimeout = 5 * time.Minute
+
+// loginOptions are `onecli login`.
+type loginOptions struct {
+	f *Factory
+
+	APIKey  string
+	keySet  bool
+	NoOpen  bool
+	Timeout time.Duration
+	DryRun  bool
+	Quiet   string
+}
+
+func newLoginCmd(f *Factory) *cobra.Command {
+	o := &loginOptions{f: f}
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Sign in with your browser",
+		Long: `Sign in to manage your vaults, items, agents and keys. It opens the
+dashboard in your browser; once you confirm there, the server makes an API
+key for this terminal and hands it over once. The key is stored in your
+keychain, or a 0600 file where there is none.
+
+With --api-key, it stores a key you already have instead. Give - to read
+it from standard input, so it is not in your shell history.`,
+		Example: `  onecli login
+  onecli login --no-open
+  printf '%s' "$ONECLI_KEY" | onecli login --api-key -`,
+		Args: exactArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			o.keySet = cmd.Flags().Changed("api-key")
+			return o.run(cmd.Context())
+		},
+	}
+	fl := cmd.Flags()
+	fl.StringVar(&o.APIKey, "api-key", "", "Store this API `key` instead; - reads it from standard input")
+	fl.BoolVar(&o.NoOpen, "no-open", false, "Print the sign-in link without opening a browser")
+	fl.DurationVar(&o.Timeout, "timeout", loginTimeout, "How long to wait for the browser sign-in")
+	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would happen, without signing in")
+	addQuietFlag(cmd, &o.Quiet)
+	return cmd
+}
+
+func (o *loginOptions) run(ctx context.Context) error {
+	f := o.f
+	key := o.APIKey
+	if o.keySet {
+		if o.NoOpen {
+			return validationErr("--no-open cannot be used with --api-key")
+		}
+		switch key {
+		case "-":
+			var err error
+			if key, err = f.readKey(); err != nil {
+				return err
+			}
+		case "":
+		default:
+			f.Printer().Warn("a key given on the command line shows in ps and your shell history. Use: --api-key - (reads standard input).")
+		}
+		if validate.APIKey(key) != nil {
+			return validationErr("invalid API key: a OneCLI key starts with oc_")
+		}
+	} else if o.Timeout <= 0 {
+		return validationErr("--timeout must be positive")
+	}
+	host := f.APIHost()
+	if o.DryRun {
+		return f.Printer().DryRun("Would sign in and store a verified API key", map[string]any{"browser": key == "", "api": host})
+	}
+	var res loginResult
+	var err error
+	if key != "" {
+		res, err = storeVerifiedKey(ctx, host, key, "")
+	} else {
+		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout)
+	}
+	if err != nil {
+		return err
+	}
+	return f.print(res, loginView, o.Quiet)
+}
+
+// loginWithBrowser runs the browser sign-in and stores the key it gets.
+func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, timeout time.Duration) (loginResult, error) {
+	b := &browserLogin{
+		client:   api.New(host, ""),
+		notify:   f.Printer().Stderr,
+		interval: 2 * time.Second,
+		timeout:  timeout,
+		sleep:    f.Sleep,
+	}
+	if open {
+		b.open = f.OpenBrowser
+	}
+	key, err := b.run(ctx)
+	if err != nil {
+		return loginResult{}, err
+	}
+	return storeVerifiedKey(ctx, host, key, b.expiresAt)
+}
+
+// storeVerifiedKey checks key against the API, then stores it.
+func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginResult, error) {
+	me, err := api.New(host, key).WhoAmI(ctx)
+	if err != nil {
+		if api.IsStatus(err, http.StatusUnauthorized) {
+			return loginResult{}, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+				msg: "the server did not accept this key", action: makeKeyAction}
+		}
+		return loginResult{}, fmt.Errorf("could not check the API key: %w", err)
+	}
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		return loginResult{}, err
+	}
+	if err := auth.NewStore(nil, dir).Save(key); err != nil {
+		return loginResult{}, err
+	}
+	res := loginResult{Status: "ok", Email: me.User.Email, ExpiresAt: expiresAt}
+	if me.User.Name != nil {
+		res.Name = *me.User.Name
+	}
+	return res, nil
+}
+
+// cliAuthClient is the part of the API client the browser sign-in uses.
+type cliAuthClient interface {
+	StartCLIAuth(ctx context.Context) (*api.CLIAuthSession, error)
+	PollCLIAuth(ctx context.Context, code string) (*api.CLIAuthPoll, error)
+}
+
+// browserLogin is one browser sign-in: start a session, show or open its
+// page, then poll until the person confirms it, it expires, or time runs
+// out. It returns the key the server hands out once.
+type browserLogin struct {
+	client    cliAuthClient
+	open      func(url string) error // nil: only print the link
+	notify    func(msg string)       // where the link and code are shown (stderr)
+	interval  time.Duration
+	timeout   time.Duration
+	sleep     func(time.Duration)
+	expiresAt string
+}
+
+func (b *browserLogin) run(ctx context.Context) (string, error) {
+	s, err := b.client.StartCLIAuth(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := validate.URL(s.AuthURL); err != nil {
+		return "", fmt.Errorf("the server sent a bad sign-in link: %w", err)
+	}
+	if s.Code == "" {
+		return "", errors.New("the server sent no sign-in code")
+	}
+	b.notify(fmt.Sprintf("Open this link, sign in and confirm the code %s: %s", shortCode(s.Code), s.AuthURL))
+	if b.open != nil {
+		if err := b.open(s.AuthURL); err != nil {
+			b.notify("Could not open a browser; open the link above yourself.")
+		}
+	}
+	var waited time.Duration
+	for {
+		p, err := b.client.PollCLIAuth(ctx, s.Code)
+		if err != nil {
+			return "", err
+		}
+		switch p.Status {
+		case "ok":
+			if err := validate.APIKey(p.APIKey); err != nil {
+				return "", fmt.Errorf("the server sent a bad key: %w", err)
+			}
+			b.expiresAt = p.ExpiresAt
+			return p.APIKey, nil
+		case "expired":
+			return "", &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+				msg: "the sign-in link expired or was already used", action: "run 'onecli login' again"}
+		case "pending":
+		default:
+			return "", fmt.Errorf("unexpected sign-in status %q", p.Status)
+		}
+		if waited >= b.timeout {
+			return "", &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+				msg: "timed out waiting for the browser sign-in", action: "run 'onecli login' again and confirm in the browser"}
+		}
+		b.sleep(b.interval)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		waited += b.interval
+	}
+}
+
+// shortCode is the part of the code shown to the person, to match with the
+// page. The full code stays in the link.
+func shortCode(code string) string {
+	if len(code) <= 8 {
+		return code
+	}
+	return code[:8]
+}
+
+// openBrowser opens url in the system browser. The URL was checked to be
+// http(s) and is passed as one argument, never through a shell.
+func openBrowser(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	return cmd.Start()
+}
+
+func newLogoutCmd(f *Factory) *cobra.Command {
+	return &cobra.Command{
+		Use:   "logout",
+		Short: "Remove the stored key",
+		Long: `Remove the API key stored on this machine. The key itself stays valid
+until it expires: to turn it off for good, run 'onecli keys revoke <key>'
+first.`,
+		Example: `  onecli logout`,
+		Args:    exactArgs(),
+		RunE:    func(*cobra.Command, []string) error { return f.logout() },
+	}
+}
+
+// logout deletes the stored key. None stored is not an error.
+func (f *Factory) logout() error {
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		return err
+	}
+	if err := auth.NewStore(nil, dir).Delete(); err != nil && !errors.Is(err, auth.ErrAPIKeyNotFound) {
+		return err
+	}
+	return f.Printer().Print(statusOK{Status: "ok"}, output.Message(func(_ statusOK, st output.Style) string {
+		return st.Success("Signed out: the key stored on this machine was removed") + "\n"
+	}))
+}
+
+// readKey reads an API key: without echo from a terminal, else one line of
+// standard input, so nothing after it is taken from a pipe.
+func (f *Factory) readKey() (string, error) {
+	if f.Streams.StdinIsTerminal() {
+		key, err := f.Streams.ReadSecret("API key (input is hidden): ")
+		return strings.TrimSpace(key), err
+	}
+	return f.Streams.ReadLine()
+}
+
+// whoamiResult is the signed-in person and their organization.
+type whoamiResult struct {
+	ID           string  `json:"id"`
+	Email        string  `json:"email"`
+	Name         *string `json:"name"`
+	Organization *orgOut `json:"organization"`
+	API          string  `json:"api"`
+}
+
+type orgOut struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+	Role string `json:"role"`
+}
+
+var whoamiView = output.Detail(
+	output.Column{Title: "Email", Key: "email"},
+	output.Column{Title: "Name", Key: "name"},
+	output.Column{Title: "Organization", Key: "organization.name"},
+	output.Column{Title: "Role", Key: "organization.role"},
+	output.Column{Title: "API", Key: "api"},
+)
+
+func newWhoamiCmd(f *Factory) *cobra.Command {
+	return &cobra.Command{
+		Use:     "whoami",
+		Short:   "Show who you are signed in as",
+		Example: `  onecli whoami
+  onecli whoami --fields email`,
+		Args: exactArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, err := f.ownerClient()
+			if err != nil {
+				return err
+			}
+			me, err := client.WhoAmI(cmd.Context())
+			if err != nil {
+				return ownerFail(err)
+			}
+			res := whoamiResult{ID: me.User.ID, Email: me.User.Email, Name: me.User.Name, API: client.BaseURL()}
+			for _, o := range me.Organizations {
+				if (me.ActiveOrgID != nil && o.ID == *me.ActiveOrgID) || len(me.Organizations) == 1 {
+					res.Organization = &orgOut{ID: o.ID, Name: o.Name, Slug: o.Slug, Role: o.Role}
+				}
+			}
+			return f.Printer().Print(res, whoamiView)
+		},
+	}
+}
