@@ -203,7 +203,8 @@ func TestAddItemSendsTheValueOnlyInTheBody(t *testing.T) {
 func TestNewItemNeverPrintsItsValue(t *testing.T) {
 	in := NewItem{Kind: "api_key", Name: "Stripe", Value: canary, HostPattern: "api.stripe.com"}
 	shown := []string{
-		fmt.Sprint(in), fmt.Sprintf("%v", in), fmt.Sprintf("%+v", in), fmt.Sprintf("%#v", in), fmt.Sprintf("%s", in),
+		// Every verb is tried on purpose, %s included.
+		fmt.Sprint(in), fmt.Sprintf("%v", in), fmt.Sprintf("%+v", in), fmt.Sprintf("%#v", in), fmt.Sprintf("%s", in), //nolint:staticcheck
 		fmt.Sprint(&in), fmt.Sprintf("%+v", &in), fmt.Sprintf("%#v", &in),
 	}
 	if data, err := json.Marshal(in.Redacted()); err == nil {

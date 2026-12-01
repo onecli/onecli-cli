@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"strings"
 
@@ -122,9 +121,6 @@ func resolveVaultID(ctx context.Context, client *api.Client, ref string) (string
 }
 
 func quote(s string) string { return "\"" + s + "\"" }
-
-// errNoChange is a command given nothing to change.
-var errNoChange = errors.New("nothing to change")
 
 // The JSON the owner commands print: snake_case, like every command, and
 // never a secret. The `manager` aliases print exactly the 3.x shapes, so
