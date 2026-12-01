@@ -36,10 +36,13 @@ func newExecCmd(f *Factory) *cobra.Command {
 	o := &execOptions{f: f}
 	cmd := &cobra.Command{
 		Use:   "exec [flags] -- <command> [args...]",
-		Short: "Run one command through the gateway",
+		Short: "Run one command through the gateway (an agent runs this)",
 		Long: `Run one command with this agent's proxy settings and the OneCLI
 certificate set for it only: its calls go through the gateway, which adds
 the credential. Nothing else in your shell changes.
+
+A connected agent runs it for one tool, such as curl, gh or npm. To start
+a whole agent session through the gateway, a person uses 'onecli run'.
 
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user

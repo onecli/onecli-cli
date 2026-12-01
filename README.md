@@ -54,8 +54,8 @@ onecli status                    Show this agent's connection
 onecli items                     List what this agent can use
 onecli check <method> <url>      Ask what a call would do, without sending it
 onecli request <service>         Ask your person for an item this agent lacks
-onecli exec -- <command>         Run one command through the gateway
-onecli run -- <command>          Start a coding agent through the gateway
+onecli exec -- <command>         Run one command through the gateway (an agent runs this)
+onecli run -- <command>          Start an agent through the gateway (a person runs this)
 onecli attach [<agent>]          Add the OneCLI skill and proxy settings to an agent
 onecli disconnect                Disconnect this agent
 ```

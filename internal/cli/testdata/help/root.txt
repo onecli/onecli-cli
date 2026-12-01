@@ -11,8 +11,8 @@ Agent commands (run them where the agent runs):
   items       List what this agent can use
   check       Ask what a call would do, without sending it
   request     Ask your person for an item this agent lacks
-  exec        Run one command through the gateway
-  run         Start a coding agent through the gateway
+  exec        Run one command through the gateway (an agent runs this)
+  run         Start an agent through the gateway (a person runs this)
   attach      Add the OneCLI skill and proxy settings to an agent
   disconnect  Disconnect this agent
 

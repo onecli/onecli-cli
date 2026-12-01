@@ -59,11 +59,14 @@ func newRunCmd(f *Factory) *cobra.Command {
 	c := &runOptions{f: f}
 	cmd := &cobra.Command{
 		Use:   "run [flags] -- <command> [args...]",
-		Short: "Start a coding agent through the gateway",
+		Short: "Start an agent through the gateway (a person runs this)",
 		Long: `Start a coding agent (claude, codex, cursor, hermes, opencode, openclaw, or
 any command) with its calls going through the OneCLI gateway. It sets the
 proxy and the OneCLI certificate, installs the OneCLI skill for agents it
 knows, then replaces itself with the agent.
+
+A person runs it once, to start an agent session. Inside the session, the
+agent uses 'onecli exec' to send one command through the gateway.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
 gateway, so no call can skip it. Check that sandbox with
