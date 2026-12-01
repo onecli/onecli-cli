@@ -128,12 +128,23 @@ type Item struct {
 // the request body once and must never be printed, logged or echoed.
 // String and GoString hide it from any %v.
 type NewItem struct {
-	Kind        string `json:"kind"`
-	Name        string `json:"name,omitempty"`
-	Value       string `json:"value"`
-	HostPattern string `json:"hostPattern,omitempty"`
-	PathPattern string `json:"pathPattern,omitempty"`
-	Provider    string `json:"provider,omitempty"`
+	Kind        string     `json:"kind"`
+	Name        string     `json:"name,omitempty"`
+	Value       string     `json:"value"`
+	HostPattern string     `json:"hostPattern,omitempty"`
+	PathPattern string     `json:"pathPattern,omitempty"`
+	Injection   *Injection `json:"injectionConfig,omitempty"`
+	Provider    string     `json:"provider,omitempty"`
+}
+
+// Injection is how the gateway puts an API key into a call: in a header
+// (with ValueFormat around it), a URL parameter, or the URL path. One of
+// HeaderName, ParamName and PathTemplate is set.
+type Injection struct {
+	HeaderName   string `json:"headerName,omitempty"`
+	ValueFormat  string `json:"valueFormat,omitempty"`
+	ParamName    string `json:"paramName,omitempty"`
+	PathTemplate string `json:"pathTemplate,omitempty"`
 }
 
 // Hidden stands for a secret value wherever one would be shown.

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v4/internal/exitcode"
+	"github.com/onecli/onecli-cli/v4/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -74,9 +75,15 @@ func TestEveryCommandHasHelp(t *testing.T) {
 				if sub.Example == "" && !sub.HasSubCommands() {
 					t.Error("no example")
 				}
-				for _, line := range strings.Split(sub.Long+"\n"+sub.Example, "\n") {
-					if len([]rune(line)) > 80 {
-						t.Errorf("line over 80 columns: %q", line)
+				// Every line of the help, flags too, but the usage line,
+				// which names the command's whole form.
+				lines := strings.Split(renderHelp(sub, output.Style{}), "\n")
+				for i, line := range lines {
+					if i > 0 && lines[i-1] == "Usage:" {
+						continue
+					}
+					if len([]rune(line)) > helpWidth {
+						t.Errorf("line over %d columns: %q", helpWidth, line)
 					}
 				}
 			})

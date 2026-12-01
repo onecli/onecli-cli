@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v4/internal/api"
@@ -129,12 +130,15 @@ func newItemsGetCmd(f *Factory) *cobra.Command {
 type addItemOptions struct {
 	f *Factory
 
-	Vault    string
-	Name     string
-	Host     string
-	Path     string
-	Provider string
-	DryRun   bool
+	Vault        string
+	Name         string
+	Host         string
+	Path         string
+	Header       string
+	Param        string
+	PathTemplate string
+	Provider     string
+	DryRun       bool
 }
 
 // llmProviders are the providers an LLM key can be for.
@@ -142,6 +146,16 @@ var llmProviders = []string{"anthropic", "openai"}
 
 // maxValueBytes is the longest value the API takes.
 const maxValueBytes = 10000
+
+// How an API key is sent when no flag says otherwise, as in the dashboard.
+const (
+	bearerHeader = "Authorization"
+	bearerFormat = "Bearer {value}"
+	valueMark    = "{value}"
+)
+
+// headerNameRE is a header name: an HTTP token.
+var headerNameRE = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 func newItemsAddCmd(f *Factory) *cobra.Command {
 	o := &addItemOptions{f: f}
@@ -158,6 +172,11 @@ without echo in a terminal. It is sent once and never shown again.
   An API key:   --host (the host it is for) and --name
   An LLM key:   --provider anthropic or openai (--name is optional)
 
+An API key is sent as "Authorization: Bearer <key>" unless you say:
+  --header X-Api-Key        in this header, as it is
+  --param key               as this URL parameter
+  --path-template /bot{value}  in the URL path, where {value} is
+
 Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
 		Example: `  # Asks for the value without echo
   onecli vaults items add --vault Production --name Stripe --host api.stripe.com
@@ -167,6 +186,12 @@ Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
     --host api.stripe.com < stripe.key
   op read op://dev/stripe/key | onecli vaults items add --vault Production \
     --name Stripe --host api.stripe.com
+
+  # A key sent in its own header, or as a URL parameter
+  onecli vaults items add --vault Production --name Resend \
+    --host api.resend.com --header X-Api-Key < resend.key
+  onecli vaults items add --vault Production --name Maps \
+    --host maps.googleapis.com --param key < maps.key
 
   # An Anthropic key for coding agents
   onecli vaults items add --vault Production --provider anthropic < claude.key`,
@@ -178,10 +203,14 @@ Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
 	fl.StringVar(&o.Name, "name", "", "The key's `name`")
 	fl.StringVar(&o.Host, "host", "", "The `host` the key is for, for example api.stripe.com (an API key)")
 	fl.StringVar(&o.Path, "path", "", "Only calls under this `path`, for example /v1/* (an API key)")
+	fl.StringVar(&o.Header, "header", "", "Send the key in this `header`, as it is, not as a bearer token")
+	fl.StringVar(&o.Param, "param", "", "Send the key as this URL `parameter`")
+	fl.StringVar(&o.PathTemplate, "path-template", "", "Send the key in the URL `path`, where {value} is: /bot{value}")
 	fl.StringVar(&o.Provider, "provider", "", "The LLM `provider`: anthropic or openai (an LLM key)")
 	cmd.MarkFlagsMutuallyExclusive("host", "provider")
 	cmd.MarkFlagsOneRequired("host", "provider")
-	cmd.MarkFlagsMutuallyExclusive("path", "provider")
+	cmd.MarkFlagsMutuallyExclusive("header", "param", "path-template", "provider")
+	cmd.MarkFlagsMutuallyExclusive("path", "path-template", "provider")
 	addDryRunFlag(cmd, &o.DryRun)
 	_ = cmd.RegisterFlagCompletionFunc("provider", cobra.FixedCompletions(llmProviders, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
@@ -212,11 +241,42 @@ func (o *addItemOptions) newItem() (api.NewItem, error) {
 	if len(o.Path) > 1000 || strings.ContainsAny(o.Path, " \t") {
 		return api.NewItem{}, validationErr("invalid path: give a path like /v1/*")
 	}
-	return api.NewItem{Kind: "api_key", Name: o.Name, HostPattern: o.Host, PathPattern: o.Path}, nil
+	sentAs, err := o.injection()
+	if err != nil {
+		return api.NewItem{}, err
+	}
+	return api.NewItem{Kind: "api_key", Name: o.Name, HostPattern: o.Host, PathPattern: o.Path, Injection: sentAs}, nil
+}
+
+// injection is how an API key is sent, checked as the dashboard checks it.
+func (o *addItemOptions) injection() (*api.Injection, error) {
+	switch {
+	case o.Header != "":
+		if !headerNameRE.MatchString(o.Header) {
+			return nil, validationErr("invalid header: a header name has letters, numbers and dashes, and no spaces")
+		}
+		return &api.Injection{HeaderName: o.Header}, nil
+	case o.Param != "":
+		if strings.ContainsAny(o.Param, " \t\r\n=&#") {
+			return nil, validationErr("invalid parameter: a parameter name has no spaces, =, & or #")
+		}
+		return &api.Injection{ParamName: o.Param}, nil
+	case o.PathTemplate != "":
+		t := o.PathTemplate
+		if !strings.HasPrefix(t, "/") || strings.ContainsAny(t, " \t\r\n") || strings.Count(t, valueMark) != 1 || len(t) > 1000 {
+			return nil, validationErr("invalid path template: a path that starts with / and holds " + valueMark + " once, like /bot" + valueMark)
+		}
+		return &api.Injection{PathTemplate: t}, nil
+	default:
+		return &api.Injection{HeaderName: bearerHeader, ValueFormat: bearerFormat}, nil
+	}
 }
 
 func (o *addItemOptions) run(cmd *cobra.Command) error {
 	f := o.f
+	if err := refuseEmpty(cmd, "name", "host", "path", "header", "param", "path-template", "provider"); err != nil {
+		return err
+	}
 	in, err := o.newItem()
 	if err != nil {
 		return err

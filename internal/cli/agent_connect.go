@@ -232,7 +232,11 @@ func (o *connectOptions) run(ctx context.Context) error {
 		if token != "" || o.Vault != "" {
 			payload["request"] = map[string]any{"method": "POST", "path": "/v2/agents", "body": in,
 				"sends_held_credential": agentenv.HeldCredential(dir) != ""}
-			return f.Printer().DryRun("Would trade the connect token once for an agent credential and write agent.env (mode 0600)", payload)
+			what := "Would trade the connect token once for an agent credential and write agent.env (mode 0600)"
+			if o.Vault != "" {
+				what = "Would make an agent on the vault with your API key and write agent.env (mode 0600)"
+			}
+			return f.Printer().DryRun(what, payload)
 		}
 		payload["request"] = map[string]any{"method": "GET", "path": "/v2/agents/me"}
 		return f.Printer().DryRun("Would check the credential and write agent.env (mode 0600)", payload)

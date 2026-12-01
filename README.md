@@ -71,7 +71,8 @@ onecli tokens create | list | revoke
 onecli keys list | get | revoke
 ```
 
-A `<vault>` is its id, or its exact name or slug.
+A `<vault>` is its id, or its exact name or slug. A name in another case
+is offered as a hint, never used.
 
 **Other:** `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
 `onecli completion bash|zsh|fish|powershell`, and the help topics
@@ -89,6 +90,11 @@ op read op://dev/stripe/key | onecli vaults items add --vault Production \
   --name Stripe --host api.stripe.com
 onecli vaults items add --vault Production --provider anthropic < claude.key
 ```
+
+An API key is sent as `Authorization: Bearer <key>`, as in the dashboard.
+For an API that wants it elsewhere, add `--header X-Api-Key` (that header,
+as it is), `--param key` (a URL parameter) or `--path-template /bot{value}`
+(in the URL path).
 
 Apps (GitHub, Gmail and the rest) are connected on the vault's page in the
 dashboard.

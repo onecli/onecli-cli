@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -83,6 +84,11 @@ func TestVaultsGetFindsAVaultByIDNameOrSlug(t *testing.T) {
 		t.Fatalf("an ambiguous name must list the ids: %+v", e)
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "vaults", "get", "Nope")
+	// A name in another case is offered, never used.
+	e = h.fails(exitcode.CodeNotFound, exitcode.NotFound, "vaults", "get", "PRODUCTION")
+	if !strings.Contains(e.Action, `did you mean "Production"`) {
+		t.Fatalf("action = %q", e.Action)
+	}
 	h.fails(exitcode.CodeValidation, exitcode.Error, "vaults", "get", "")
 }
 
@@ -222,7 +228,17 @@ func TestItemsAddKeepsTheValueSecret(t *testing.T) {
 	}{
 		{name: "an API key from standard input", setup: func(h *harness) { h.in = canary + "\n" },
 			args: []string{"--name", "Stripe", "--host", "api.stripe.com", "--path", "/v1/*"},
-			want: map[string]any{"kind": "api_key", "name": "Stripe", "hostPattern": "api.stripe.com", "pathPattern": "/v1/*", "value": canary}},
+			want: map[string]any{"kind": "api_key", "name": "Stripe", "hostPattern": "api.stripe.com", "pathPattern": "/v1/*", "value": canary,
+				"injectionConfig": map[string]any{"headerName": "Authorization", "valueFormat": "Bearer {value}"}}},
+		{name: "an API key in its own header", setup: func(h *harness) { h.in = canary },
+			args: []string{"--name", "Resend", "--host", "api.resend.com", "--header", "X-Api-Key"},
+			want: map[string]any{"kind": "api_key", "value": canary, "injectionConfig": map[string]any{"headerName": "X-Api-Key"}}},
+		{name: "an API key as a URL parameter", setup: func(h *harness) { h.in = canary },
+			args: []string{"--name", "Maps", "--host", "maps.googleapis.com", "--param", "key"},
+			want: map[string]any{"kind": "api_key", "value": canary, "injectionConfig": map[string]any{"paramName": "key"}}},
+		{name: "an API key in the URL path", setup: func(h *harness) { h.in = canary },
+			args: []string{"--name", "Bot", "--host", "api.telegram.org", "--path-template", "/bot{value}"},
+			want: map[string]any{"kind": "api_key", "value": canary, "injectionConfig": map[string]any{"pathTemplate": "/bot{value}"}}},
 		{name: "an LLM key at a hidden prompt", setup: func(h *harness) { h.terminal().secret = canary },
 			args: []string{"--provider", "anthropic"},
 			want: map[string]any{"kind": "llm_key", "provider": "anthropic", "value": canary}},
@@ -238,9 +254,12 @@ func TestItemsAddKeepsTheValueSecret(t *testing.T) {
 				t.Fatalf("adds = %+v", adds)
 			}
 			for k, v := range tc.want {
-				if adds[0].Body[k] != v {
+				if !reflect.DeepEqual(adds[0].Body[k], v) {
 					t.Fatalf("body[%s] = %v, want %v", k, adds[0].Body[k], v)
 				}
+			}
+			if tc.args[0] == "--provider" && adds[0].Body["injectionConfig"] != nil {
+				t.Fatalf("an LLM key was sent an injection: %v", adds[0].Body)
 			}
 			for _, c := range h.api.allCalls() {
 				if c.Path != "/v2/vaults/vlt_1/items" && (strings.Contains(c.Raw, canary) || strings.Contains(c.Query, canary)) {
@@ -270,6 +289,15 @@ func TestItemsAddRefusals(t *testing.T) {
 		{"an API key with no name", canary, []string{"--host", "h.com"}, exitcode.CodeValidation},
 		{"a host with a scheme", canary, []string{"--name", "S", "--host", "https://h.com"}, exitcode.CodeValidation},
 		{"an unknown provider", canary, []string{"--provider", "gemini"}, exitcode.CodeValidation},
+		{"a header with a space", canary, []string{"--name", "S", "--host", "h.com", "--header", "X Api"}, exitcode.CodeValidation},
+		{"an empty header", canary, []string{"--name", "S", "--host", "h.com", "--header", ""}, exitcode.CodeValidation},
+		{"a parameter with =", canary, []string{"--name", "S", "--host", "h.com", "--param", "k=v"}, exitcode.CodeValidation},
+		{"a template without {value}", canary, []string{"--name", "S", "--host", "h.com", "--path-template", "/bot"}, exitcode.CodeValidation},
+		{"a template with {value} twice", canary, []string{"--name", "S", "--host", "h.com", "--path-template", "/{value}/{value}"}, exitcode.CodeValidation},
+		{"a template not under /", canary, []string{"--name", "S", "--host", "h.com", "--path-template", "bot{value}"}, exitcode.CodeValidation},
+		{"a header and a parameter", canary, []string{"--name", "S", "--host", "h.com", "--header", "X", "--param", "k"}, exitcode.CodeUsage},
+		{"a template and a path", canary, []string{"--name", "S", "--host", "h.com", "--path-template", "/b{value}", "--path", "/v1"}, exitcode.CodeUsage},
+		{"a header on an LLM key", canary, []string{"--provider", "openai", "--header", "X"}, exitcode.CodeUsage},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

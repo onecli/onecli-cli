@@ -125,8 +125,11 @@ func writeAligned(b *strings.Builder, rows [][2]string, st output.Style) {
 	}
 }
 
+// helpWidth is the width help is wrapped to: it fits any terminal.
+const helpWidth = 80
+
 func flagUsages(flags *pflag.FlagSet) string {
-	return strings.TrimRight(flags.FlagUsages(), " \n") + "\n"
+	return strings.TrimRight(flags.FlagUsagesWrapped(helpWidth), " \n") + "\n"
 }
 
 func padRight(s string, width int) string {

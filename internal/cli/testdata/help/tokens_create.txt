@@ -13,16 +13,21 @@ Examples:
   onecli tokens create --vault Production --fields connect_command
 
 Flags:
-      --dry-run               Show the request that would be sent, without making a token
-      --expires-in duration   How long the token lasts: whole minutes, 1m to 60m (default 15m0s)
+      --dry-run               Show the request that would be sent, without
+                              making a token
+      --expires-in duration   How long the token lasts: whole minutes, 1m
+                              to 60m (default 15m0s)
       --name name             The name the agent connecting with it gets
       --provider label        A provider label fixed on the token
-      --vault vault           The vault the agent connects to (id, name or slug)
+      --vault vault           The vault the agent connects to (id, name or
+                              slug)
 
 Global flags:
-      --fields keys   Print only these JSON keys, comma-separated (implies --json)
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
   -h, --help          Show help for a command
-      --json          Print JSON (the default when the output is not a terminal)
+      --json          Print JSON (the default when the output is not a
+                      terminal)
 
 Learn more:
   https://onecli.sh/docs/cli/onecli-cli

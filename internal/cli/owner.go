@@ -60,8 +60,17 @@ func resolveVault(ctx context.Context, client *api.Client, ref string) (api.Vaul
 	case 1:
 		return found[0], nil
 	case 0:
+		action := "see your vaults: onecli vaults list"
+		// A name is matched exactly, never guessed: one that differs only
+		// in case is offered, not used.
+		for _, v := range vaults {
+			if strings.EqualFold(v.Name, ref) {
+				action = "did you mean " + quote(v.Name) + "? Names match exactly: onecli vaults list"
+				break
+			}
+		}
 		return api.Vault{}, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
-			msg: "no vault is named " + quote(ref), action: "see your vaults: onecli vaults list"}
+			msg: "no vault is named " + quote(ref), action: action}
 	}
 	ids := make([]string, len(found))
 	for i, v := range found {
