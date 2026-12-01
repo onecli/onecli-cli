@@ -83,8 +83,10 @@ func resolveVault(ctx context.Context, client *api.Client, ref string) (api.Vaul
 				break
 			}
 		}
+		// What was typed is not repeated: it may be a secret pasted into
+		// the wrong place.
 		return api.Vault{}, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
-			msg: "no vault is named " + quote(ref), action: action}
+			msg: "no vault has this id, name or slug", action: action}
 	}
 	ids := make([]string, len(found))
 	for i, v := range found {

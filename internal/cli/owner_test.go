@@ -84,6 +84,11 @@ func TestVaultsGetFindsAVaultByIDNameOrSlug(t *testing.T) {
 		t.Fatalf("an ambiguous name must list the ids: %+v", e)
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "vaults", "get", "Nope")
+	// What was typed is not repeated: it may be a secret in the wrong place.
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "vaults", "get", "sk_live_CANARY_7c1e")
+	if strings.Contains(h.stderr.String(), "CANARY") {
+		t.Fatalf("the error repeated the reference: %s", h.stderr)
+	}
 	// A name in another case is offered, never used.
 	e = h.fails(exitcode.CodeNotFound, exitcode.NotFound, "vaults", "get", "PRODUCTION")
 	if !strings.Contains(e.Action, `did you mean "Production"`) {

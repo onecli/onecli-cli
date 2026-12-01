@@ -201,9 +201,25 @@ func TestConfig(t *testing.T) {
 		t.Fatalf("get = %q", h.stdout)
 	}
 	h.inTTY, h.outTTY, h.errTTY = false, false, false
-	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "get", "nope")
+	if e := h.fails(exitcode.CodeValidation, exitcode.Error, "config", "get", "nope"); !strings.Contains(e.Error, `"nope"`) {
+		t.Fatalf("a plain unknown key is named: %q", e.Error)
+	}
 	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "api-host", "not a url")
 	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "agent", "../x")
+
+	// A secret typed in the wrong place is never repeated.
+	const canary = "sk_live_CANARY_7c1e"
+	for _, args := range [][]string{
+		{"config", "get", canary},
+		{"config", "set", canary, "x"},
+		{"config", "set", "api-host", "https://h/?key=" + canary + "%zz"},
+		{"config", "set", "api-host", canary + "://h"},
+	} {
+		h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+		if strings.Contains(h.stderr.String(), canary) {
+			t.Fatalf("an error repeated the secret: %s", h.stderr)
+		}
+	}
 	// Still taken, for setups from before 3.0.
 	h.ok("config", "set", "project", "default")
 }

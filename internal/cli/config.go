@@ -40,11 +40,14 @@ func newConfigCmd(f *Factory) *cobra.Command {
 	return cmd
 }
 
-// configFail explains a key or a value config does not take.
-func configFail(err error) error {
+// configFail explains a key or a value config does not take. The key is
+// repeated only when it is a plain word: a key typed in the wrong place
+// may be a secret.
+func configFail(err error, key string) error {
 	switch {
 	case errors.Is(err, config.ErrUnknownConfigKey):
-		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: err.Error(), action: "see 'onecli config --help' for the keys"}
+		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg: "unknown config key " + shownWord(key), action: "see 'onecli config --help' for the keys"}
 	case errors.Is(err, config.ErrInvalidConfigValue):
 		return validationErr(err.Error())
 	}
@@ -62,7 +65,7 @@ func newConfigGetCmd(f *Factory) *cobra.Command {
 		RunE: func(_ *cobra.Command, args []string) error {
 			v, err := config.GetConfigValue(args[0])
 			if err != nil {
-				return configFail(err)
+				return configFail(err, args[0])
 			}
 			return f.Printer().Print(configValue{Key: args[0], Value: v}, output.Message(func(c configValue, _ output.Style) string {
 				return c.Value + "\n"
@@ -81,7 +84,7 @@ func newConfigSetCmd(f *Factory) *cobra.Command {
 		ValidArgs: configKeys,
 		RunE: func(_ *cobra.Command, args []string) error {
 			if err := config.SetConfigValue(args[0], args[1]); err != nil {
-				return configFail(err)
+				return configFail(err, args[0])
 			}
 			return f.Printer().Print(configSet{Status: "ok", Key: args[0], Value: args[1]}, output.Message(func(c configSet, st output.Style) string {
 				return st.Success("Set "+c.Key+" to "+c.Value) + "\n"

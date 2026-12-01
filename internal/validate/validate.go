@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -50,10 +51,15 @@ func URL(u string) error {
 	}
 	parsed, err := url.Parse(u)
 	if err != nil {
+		// Only the reason: url.Error repeats the whole URL, and a URL can
+		// carry a key in its query.
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = ue.Err
+		}
 		return fmt.Errorf("invalid URL: %w", err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("must use http or https scheme, got %q", parsed.Scheme)
+		return errors.New("must use the http or https scheme")
 	}
 	if parsed.Host == "" {
 		return fmt.Errorf("must have a host")
