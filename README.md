@@ -103,18 +103,20 @@ onecli demo run -- 'echo one && echo two'
 onecli demo end
 ```
 
-`start` returns the live sandbox when you already have one. `status`, `run`
-and `end` answer `NO_DEMO_SANDBOX` when you have none. `run` runs one shell
-command: everything after `--` is joined with spaces, or pass one quoted
-string, at most 4,000 characters and 60 seconds. It prints `exit_code`,
-`stdout`, `stderr` and `truncated`, and **exits with the command's own exit
-code** when the call itself worked. A refused call prints nothing on stdout
-and an error with `code` and `action` on stderr: `DEMO_SANDBOX_LIMIT` (each
-person gets one demo sandbox), `DEMO_SANDBOX_FULL`,
-`DEMO_SANDBOX_NOT_CONFIGURED`, `DEMO_SANDBOX_PROVIDER`,
-`DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo sandbox),
-`VALIDATION_ERROR` and `RATE_LIMITED` (30 `run` calls a minute). `start` and
-`end` take `--dry-run`.
+`start` answers once the sandbox is connected, and returns the live sandbox
+when you already have one. `status`, `run` and `end` answer `NO_DEMO_SANDBOX`
+when you have none. `run` runs one shell command: everything after `--` is
+joined with spaces, or pass one quoted string, at most 4,000 characters. A
+command still running after 45 seconds is stopped and exits 124. `run` prints
+`exit_code`, `stdout`, `stderr` and `truncated`, and **exits with the
+command's own exit code** when the call itself worked. A refused call prints
+nothing on stdout and an error with `code` and `action` on stderr:
+`DEMO_SANDBOX_LIMIT` (each person gets one demo sandbox),
+`DEMO_SANDBOX_STARTING` (one is being made: run `start` again shortly),
+`DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
+`DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
+sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
+minutes, 30 `run` calls a minute). `start` and `end` take `--dry-run`.
 
 ## Commands
 

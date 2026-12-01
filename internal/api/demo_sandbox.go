@@ -7,16 +7,17 @@ import (
 
 const demoSandboxPath = "/v2/demo-sandbox"
 
-// DemoSandbox is the caller's hosted demo sandbox.
+// DemoSandbox is the caller's live hosted demo sandbox, connected as one
+// agent. The API answers no other.
 type DemoSandbox struct {
-	ID        string  `json:"id"`
-	State     string  `json:"state"`
-	AgentID   *string `json:"agentId"`
-	AgentName *string `json:"agentName"`
-	VaultID   string  `json:"vaultId"`
-	Provider  string  `json:"provider"`
-	CreatedAt string  `json:"createdAt"`
-	EndsAt    *string `json:"endsAt"`
+	ID        string `json:"id"`
+	State     string `json:"state"`
+	AgentID   string `json:"agentId"`
+	AgentName string `json:"agentName"`
+	VaultID   string `json:"vaultId"`
+	Provider  string `json:"provider"`
+	CreatedAt string `json:"createdAt"`
+	EndsAt    string `json:"endsAt"`
 }
 
 // DemoSandboxExec is the result of one command run in the demo sandbox.

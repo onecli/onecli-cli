@@ -25,12 +25,14 @@ type DemoCmd struct {
 }
 
 const (
-	// The server may hold create open for about a minute, and exec for 60 s.
-	sandboxCreateTimeout = 120 * time.Second
-	sandboxExecTimeout   = 90 * time.Second
-	sandboxCommandMax    = 4000
+	// The server answers start and run within a minute, the hosted edge's
+	// limit: a command stops after 45 seconds.
+	sandboxCallTimeout = 75 * time.Second
+	sandboxCommandMax  = 4000
 
 	codeSandboxLimit         = "DEMO_SANDBOX_LIMIT"
+	codeSandboxStarting      = "DEMO_SANDBOX_STARTING"
+	codeSandboxNoVault       = "DEMO_SANDBOX_NO_VAULT"
 	codeSandboxFull          = "DEMO_SANDBOX_FULL"
 	codeSandboxNotConfigured = "DEMO_SANDBOX_NOT_CONFIGURED"
 	codeSandboxProvider      = "DEMO_SANDBOX_PROVIDER"
@@ -41,14 +43,14 @@ const (
 )
 
 type demoSandbox struct {
-	SandboxID string  `json:"sandbox_id"`
-	State     string  `json:"state"`
-	AgentID   *string `json:"agent_id"`
-	AgentName *string `json:"agent_name"`
-	VaultID   string  `json:"vault_id"`
-	Provider  string  `json:"provider"`
-	CreatedAt string  `json:"created_at"`
-	EndsAt    *string `json:"ends_at"`
+	SandboxID string `json:"sandbox_id"`
+	State     string `json:"state"`
+	AgentID   string `json:"agent_id"`
+	AgentName string `json:"agent_name"`
+	VaultID   string `json:"vault_id"`
+	Provider  string `json:"provider"`
+	CreatedAt string `json:"created_at"`
+	EndsAt    string `json:"ends_at"`
 }
 
 type demoRunResult struct {
@@ -66,10 +68,19 @@ func demoSandboxOutput(s api.DemoSandbox) demoSandbox {
 	return demoSandbox{SandboxID: s.ID, State: s.State, AgentID: s.AgentID, AgentName: s.AgentName, VaultID: s.VaultID, Provider: s.Provider, CreatedAt: s.CreatedAt, EndsAt: s.EndsAt}
 }
 
+// demoCall is the /v2/demo-sandbox call a refusal answered.
+type demoCall int
+
+const (
+	demoStart demoCall = iota
+	demoRead
+	demoRun
+)
+
 // sandboxFail turns a refusal from /v2/demo-sandbox into an error with a
-// code and a next step. create is true for POST /v2/demo-sandbox, where a
-// 404 can only mean the install has no demo sandboxes.
-func sandboxFail(err error, create bool) error {
+// code and a next step. On start a 404 can only mean the install has no
+// demo sandboxes.
+func sandboxFail(err error, call demoCall) error {
 	var e *api.APIError
 	if !errors.As(err, &e) {
 		return err
@@ -83,23 +94,34 @@ func sandboxFail(err error, create bool) error {
 	case http.StatusForbidden:
 		return fail(exitcode.CodeForbidden, exitcode.Forbidden, e.Message, "")
 	case http.StatusNotFound:
-		if create {
+		if call == demoStart {
 			return fail(codeSandboxNotOffered, exitcode.NotFound, "this OneCLI does not offer a demo sandbox", "tell the person, then "+actionOwnSandbox)
 		}
 		return fail(codeSandboxNone, exitcode.NotFound, "you have no live demo sandbox", "start one with 'onecli demo start'; if that answers "+codeSandboxNotOffered+", this OneCLI does not offer demo sandboxes")
 	case http.StatusConflict:
-		if e.HasIssue("demo_sandbox_limit") {
+		switch {
+		case e.HasIssue("demo_sandbox_limit"):
 			return fail(codeSandboxLimit, exitcode.Conflict, e.Message, "tell the person their free demo sandbox was used up, then offer to "+actionOwnSandbox)
+		case e.HasIssue("demo_sandbox_starting"):
+			return fail(codeSandboxStarting, exitcode.Conflict, e.Message, "wait 10 seconds, then run 'onecli demo start' again: it returns the sandbox once it is connected")
+		case e.HasIssue("demo_sandbox_no_vault"):
+			return fail(codeSandboxNoVault, exitcode.Conflict, e.Message, "tell the person they have no Personal vault here, so no demo sandbox can connect; offer to "+actionOwnSandbox)
 		}
 		return fail(exitcode.CodeConflict, exitcode.Conflict, e.Message, "check 'onecli demo status', then try again")
 	case http.StatusUnprocessableEntity:
 		return fail(exitcode.CodeValidation, exitcode.Error, e.Message, fmt.Sprintf("send one non-empty command of at most %d characters after --", sandboxCommandMax))
 	case http.StatusTooManyRequests:
-		action := "wait a minute, then try again: exec allows 30 calls a minute"
-		if e.RetryAfter > 0 {
-			action = fmt.Sprintf("wait %d seconds, then try again: exec allows 30 calls a minute", e.RetryAfter)
+		wait, limit := "wait a minute", ""
+		switch call {
+		case demoStart:
+			wait, limit = "wait a few minutes", ": start allows 5 calls in 10 minutes"
+		case demoRun:
+			limit = ": run allows 30 commands a minute"
 		}
-		return fail(codeRateLimited, exitcode.Error, e.Message, action)
+		if e.RetryAfter > 0 {
+			wait = fmt.Sprintf("wait %d seconds", e.RetryAfter)
+		}
+		return fail(codeRateLimited, exitcode.Error, e.Message, wait+", then try again"+limit)
 	case http.StatusServiceUnavailable:
 		switch {
 		case e.HasIssue("demo_sandbox_full"):
@@ -128,10 +150,10 @@ func (c *DemoStartCmd) Run(out *output.Writer) error {
 	if c.DryRun {
 		return out.WriteDryRun("Would start your demo sandbox, or return the one already running", map[string]any{"method": "POST", "path": "/v2/demo-sandbox"})
 	}
-	client.SetTimeout(sandboxCreateTimeout)
+	client.SetTimeout(sandboxCallTimeout)
 	sb, err := client.CreateDemoSandbox(newContext())
 	if err != nil {
-		return sandboxFail(err, true)
+		return sandboxFail(err, demoStart)
 	}
 	return writeShaped(out, demoSandboxOutput(sb), c.Fields, c.Quiet)
 }
@@ -148,7 +170,7 @@ func (c *DemoStatusCmd) Run(out *output.Writer) error {
 	}
 	sb, err := client.GetDemoSandbox(newContext())
 	if err != nil {
-		return sandboxFail(err, false)
+		return sandboxFail(err, demoRead)
 	}
 	return writeShaped(out, demoSandboxOutput(sb), c.Fields, c.Quiet)
 }
@@ -160,7 +182,7 @@ func (c *DemoStatusCmd) Run(out *output.Writer) error {
 // is empty and stderr holds the error JSON.
 type DemoRunCmd struct {
 	ManagerOutput `embed:""`
-	Command       []string `arg:"" optional:"" passthrough:"" name:"command" help:"The shell command, after --: several words (joined with spaces) or one quoted string, at most 4,000 characters. The CLI exits with this command's exit code; stdout then holds exit_code, stdout, stderr and truncated. A refused call prints nothing on stdout and an error with code and action on stderr."`
+	Command       []string `arg:"" optional:"" passthrough:"" name:"command" help:"The shell command, after --: several words (joined with spaces) or one quoted string, at most 4,000 characters, stopped after 45 seconds (exit code 124). The CLI exits with this command's exit code; stdout then holds exit_code, stdout, stderr and truncated. A refused call prints nothing on stdout and an error with code and action on stderr."`
 }
 
 // sandboxCommand joins what follows -- into the one command text.
@@ -190,10 +212,10 @@ func (c *DemoRunCmd) Run(out *output.Writer) error {
 	if err != nil {
 		return err
 	}
-	client.SetTimeout(sandboxExecTimeout)
+	client.SetTimeout(sandboxCallTimeout)
 	res, err := client.ExecDemoSandbox(newContext(), command)
 	if err != nil {
-		return sandboxFail(err, false)
+		return sandboxFail(err, demoRun)
 	}
 	result := demoRunResult{ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr, Truncated: res.Truncated}
 	if err := writeShaped(out, result, c.Fields, c.Quiet); err != nil {
@@ -220,7 +242,7 @@ func (c *DemoEndCmd) Run(out *output.Writer) error {
 		return out.WriteDryRun("Would end your demo sandbox", map[string]any{"method": "DELETE", "path": "/v2/demo-sandbox"})
 	}
 	if err := client.DeleteDemoSandbox(newContext()); err != nil {
-		return sandboxFail(err, false)
+		return sandboxFail(err, demoRead)
 	}
 	return writeShaped(out, demoEnded{Deleted: true}, c.Fields, c.Quiet)
 }

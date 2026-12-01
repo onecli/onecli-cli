@@ -70,20 +70,6 @@ func TestDemoStatus(t *testing.T) {
 	}
 }
 
-func TestDemoStatusFailedWithoutAgent(t *testing.T) {
-	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"id":"dsb_1","state":"failed","agentId":null,"agentName":null,"vaultId":"vlt_1","provider":"boat","createdAt":"c","endsAt":"e"}`))
-	})
-	_, stdout, _, err := runOnboarding(t, "demo", "status")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := decodeOut(t, stdout)
-	if v, ok := got["agent_id"]; !ok || v != nil || got["state"] != "failed" {
-		t.Fatalf("got %v", got)
-	}
-}
-
 func TestDemoExec(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -148,7 +134,8 @@ func TestDemoExecShaping(t *testing.T) {
 // The CLI process itself ends with the command's exit code, with the
 // result on stdout and nothing on stderr.
 func TestDemoExecExitCodePassThrough(t *testing.T) {
-	for _, code := range []int{0, 1, 3, 42, 127} {
+	// 124: the server stopped a command that ran past its 45 seconds.
+	for _, code := range []int{0, 1, 3, 42, 124, 127} {
 		managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			writeAgentJSON(w, 200, map[string]any{"exitCode": code, "stdout": "o", "stderr": "e", "truncated": false})
 		})
@@ -261,6 +248,8 @@ func TestDemoRefusals(t *testing.T) {
 	}{
 		{"not offered", "start", 404, "not_found", "", codeSandboxNotOffered, exitcode.NotFound, "this OneCLI does not offer a demo sandbox", []string{"onecli manager tokens create --vault <id>"}},
 		{"limit", "start", 409, "conflict", "demo_sandbox_limit", codeSandboxLimit, exitcode.Conflict, "Server words.", []string{"free demo sandbox was used up", "onecli manager tokens create --vault <id>"}},
+		{"starting", "start", 409, "conflict", "demo_sandbox_starting", codeSandboxStarting, exitcode.Conflict, "Server words.", []string{"wait 10 seconds", "onecli demo start"}},
+		{"no vault", "start", 409, "conflict", "demo_sandbox_no_vault", codeSandboxNoVault, exitcode.Conflict, "Server words.", []string{"no Personal vault", "onecli manager tokens create --vault <id>"}},
 		{"other conflict", "start", 409, "conflict", "", exitcode.CodeConflict, exitcode.Conflict, "Server words.", []string{"demo status"}},
 		{"full", "start", 503, "unavailable", "demo_sandbox_full", codeSandboxFull, exitcode.Error, "Server words.", []string{"try again in a few minutes", "onecli manager tokens create"}},
 		{"not configured", "start", 503, "unavailable", "demo_sandbox_not_configured", codeSandboxNotConfigured, exitcode.Error, "Server words.", []string{"retrying will not help", "onecli manager tokens create"}},
@@ -273,7 +262,8 @@ func TestDemoRefusals(t *testing.T) {
 		{"none live: exec", "run", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli demo start"}},
 		{"none live: delete", "end", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli demo start"}},
 		{"bad command", "run", 422, "validation_failed", "", exitcode.CodeValidation, exitcode.Error, "Server words.", []string{"4000 characters"}},
-		{"rate limit", "run", 429, "rate_limited", "", codeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 calls a minute"}},
+		{"rate limit: run", "run", 429, "rate_limited", "", codeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 commands a minute"}},
+		{"rate limit: start", "start", 429, "rate_limited", "", codeRateLimited, exitcode.Error, "Server words.", []string{"wait a few minutes", "5 calls in 10 minutes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -338,12 +328,11 @@ func TestDemoRequiresLogin(t *testing.T) {
 	}
 }
 
+// The hosted edge cuts an answer at 60 seconds: the CLI waits past that,
+// so the edge's answer is the one the agent sees.
 func TestDemoTimeouts(t *testing.T) {
-	if sandboxCreateTimeout != 120*time.Second {
-		t.Fatalf("create timeout %s", sandboxCreateTimeout)
-	}
-	if sandboxExecTimeout < 75*time.Second {
-		t.Fatalf("exec timeout %s is not comfortably above the server's 60s", sandboxExecTimeout)
+	if sandboxCallTimeout <= 60*time.Second {
+		t.Fatalf("call timeout %s is not above the edge's 60s", sandboxCallTimeout)
 	}
 }
 
