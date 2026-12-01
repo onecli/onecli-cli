@@ -66,8 +66,9 @@ func newLoginCmd(f *Factory) *cobra.Command {
 		Short: "Sign in with your browser",
 		Long: `Sign in to manage your vaults, items, agents and keys. It opens the
 dashboard in your browser; once you confirm there, the server makes an API
-key for this terminal and hands it over once. The key is stored in your
-keychain, or a 0600 file where there is none.
+key for this terminal and hands it over once. The key is stored in
+~/.onecli/credentials/api-key (mode 0600). ONECLI_API_KEY, when set, is
+used instead.
 
 With --api-key, it stores a key you already have instead. Give - to read
 it from standard input, so it is not in your shell history.`,

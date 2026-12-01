@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"regexp"
 	"strings"
 	"syscall"
 
@@ -171,7 +172,7 @@ func noSuchCommand(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
 	}
-	msg := "unknown command \"" + args[0] + "\" for \"" + cmd.CommandPath() + "\""
+	msg := "unknown command " + shownWord(args[0]) + " for \"" + cmd.CommandPath() + "\""
 	action := "see '" + cmd.CommandPath() + " --help'"
 	if cmd.SuggestionsMinimumDistance <= 0 {
 		cmd.SuggestionsMinimumDistance = 2
@@ -198,7 +199,7 @@ func exactArgs(names ...string) cobra.PositionalArgs {
 		case len(got) < len(names):
 			return usageErr(cmd, "missing "+strings.Join(names[len(got):], " ")+": "+cmd.UseLine())
 		case len(got) > len(names):
-			return usageErr(cmd, "unexpected argument \""+got[len(names)]+"\": "+cmd.UseLine())
+			return usageErr(cmd, "unexpected argument "+shownWord(got[len(names)])+": "+cmd.UseLine())
 		}
 		return nil
 	}
@@ -208,8 +209,21 @@ func exactArgs(names ...string) cobra.PositionalArgs {
 func optionalArg(name string) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, got []string) error {
 		if len(got) > 1 {
-			return usageErr(cmd, "unexpected argument \""+got[1]+"\": only one "+name+" is taken")
+			return usageErr(cmd, "unexpected argument "+shownWord(got[1])+": only one "+name+" is taken")
 		}
 		return nil
 	}
+}
+
+// plainWordRE is a word an error may repeat: short and plain, like a
+// command or a name. Tokens and keys are longer, or mixed case.
+var plainWordRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,23}$`)
+
+// shownWord quotes an argument for an error, unless it might be a secret
+// pasted in the wrong place: errors reach logs and agent transcripts.
+func shownWord(arg string) string {
+	if plainWordRE.MatchString(arg) {
+		return `"` + arg + `"`
+	}
+	return "(not shown)"
 }
