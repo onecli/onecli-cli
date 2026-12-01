@@ -1,0 +1,58 @@
+Connect this agent to a vault. It writes agent.env (mode 0600) with the
+agent's own credential and the gateway's address, and a line in your shell
+profile that reads it.
+
+Three ways to connect:
+  with a connect token     copied from the vault's page, used once
+  with --vault             with your stored API key (after onecli login)
+  with neither             prints a link and a code for your person to
+                           approve, then waits
+
+The connect token is sent once and never written to disk.
+
+Usage:
+  onecli connect [<connect-token>] [flags]
+
+Examples:
+  # With a connect token from the vault's page
+  onecli connect oc_connect_...
+
+  # Read the token from standard input, so it is not in shell history
+  printf '%s' "$TOKEN" | onecli connect -
+
+  # Ask your person to approve: prints a link and a code, then waits
+  onecli connect
+
+  # With your own API key, to a vault you can use (its id, name or slug)
+  onecli connect --vault Production
+
+Flags:
+      --credential credential   Write agent.env for an agent credential
+                                you already hold; - reads standard input
+      --dry-run                 Show what would be sent and written,
+                                without doing it
+      --from-env                Like --credential, with the credential
+                                taken from ONECLI_AGENT_CREDENTIAL
+      --kind kind               Which kind of agent you are: claude,
+                                codex, cursor, hermes, opencode, openclaw
+                                (unset: guessed)
+      --name name               The agent's name (unset: the server picks one)
+      --no-profile              Do not add the line that reads agent.env
+                                to your shell profile
+      --provider label          Provider label, with a connect token or --vault
+      --replace                 This place holds an agent on another
+                                vault: disconnect it and connect here
+      --timeout duration        How long to wait for approval when no
+                                token or vault is given (default 15m0s)
+      --vault vault             Connect to this vault (id, name or slug)
+                                with your stored API key
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

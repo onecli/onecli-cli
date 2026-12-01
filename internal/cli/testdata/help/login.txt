@@ -1,0 +1,34 @@
+Sign in to manage your vaults, items, agents and keys. It opens the
+dashboard in your browser; once you confirm there, the server makes an API
+key for this terminal and hands it over once. The key is stored in
+~/.onecli/credentials/api-key (mode 0600). ONECLI_API_KEY, when set, is
+used instead.
+
+With --api-key, it stores a key you already have instead. Give - to read
+it from standard input, so it is not in your shell history.
+
+Usage:
+  onecli login [flags]
+
+Examples:
+  onecli login
+  onecli login --no-open
+  printf '%s' "$ONECLI_KEY" | onecli login --api-key -
+
+Flags:
+      --api-key key        Store this API key instead; - reads it from
+                           standard input
+      --dry-run            Show what would happen, without signing in
+      --no-open            Print the sign-in link without opening a browser
+      --timeout duration   How long to wait for the browser sign-in
+                           (default 5m0s)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

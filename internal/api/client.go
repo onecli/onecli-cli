@@ -1,8 +1,13 @@
+// Package api is the client for a person's calls to the OneCLI API: sign-in,
+// the /v2 owner routes (vaults, items, agents, connect tokens, keys) and
+// the few /v1 routes `onecli run` still reads. An agent's own calls go
+// through package agentapi.
 package api
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -13,53 +18,35 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/internal/agentenv"
-	"github.com/onecli/onecli-cli/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
-// Client is the HTTP client for the OneCLI API.
+// Client calls the OneCLI API with a person's API key, or none.
 type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
-	prefix     string    // resolved API prefix: "/v1" or "/api"
-	prefixOnce sync.Once // ensures prefix detection runs once
-
-	// Project slug/id → resolved project id, cached per process. /v1 servers
-	// scope requests via the X-Project-Id header (ids, not slugs); the legacy
-	// ?projectId= query is kept alongside for old /api servers.
-	projectIDs   map[string]string
-	projectIDsMu sync.Mutex
-
-	connBase     string    // resolved project-connections base path
-	connEnvelope bool      // legacy base wraps list responses in {connections}
-	connOnce     sync.Once // ensures the connections probe runs once
 }
 
-// New creates an API client.
+// New creates a client for baseURL. apiKey may be "" for the calls that
+// need none (starting a browser sign-in).
 func New(baseURL, apiKey string) *Client {
 	return &Client{
-		baseURL:    baseURL,
+		baseURL:    strings.TrimRight(baseURL, "/"),
 		apiKey:     apiKey,
 		httpClient: buildHTTPClient(),
 	}
 }
 
-// newWithPrefix creates a client with a pre-set prefix (for testing).
-func newWithPrefix(baseURL, apiKey, prefix string) *Client {
-	return &Client{
-		baseURL:    baseURL,
-		apiKey:     apiKey,
-		httpClient: buildHTTPClient(),
-		prefix:     prefix,
-	}
-}
+// BaseURL is the API this client calls.
+func (c *Client) BaseURL() string { return c.baseURL }
 
 func buildHTTPClient() *http.Client {
 	// Every call names this client (OneCLI-Client), on whichever transport.
@@ -141,64 +128,42 @@ func isGatewayProxy(u *url.URL) bool {
 	return false
 }
 
-// withProjectQuery appends a projectId query param to path when projectID is non-empty.
-func withProjectQuery(basePath, projectID string) string {
-	if projectID == "" {
-		return basePath
-	}
-	u, err := url.Parse(basePath)
-	if err != nil {
-		return basePath
-	}
-	q := u.Query()
-	q.Set("projectId", projectID)
-	u.RawQuery = q.Encode()
-	return u.String()
-}
-
-// APIError represents an error response from the API.
+// APIError is an error answer from the API.
 type APIError struct {
 	StatusCode int
 	Message    string
-	Type       string // server error type (e.g. "authentication_error"), when present
-	// Code and Issues come from the /v2 error shape: its code, and the issue
-	// of each detail (for example "demo_sandbox_limit").
-	Code   string
+	// Code is the /v2 error code (not_found, conflict, ...), when present.
+	Code string
+	// Issues are the /v2 details' issues (demo_sandbox_limit, ...), which
+	// say why when one code has several reasons.
 	Issues []string
+	// Type is the /v1 error type (authentication_error, ...), when present.
+	Type string
 	// RetryAfter is the Retry-After header in seconds, 0 when absent.
 	RetryAfter int
 }
 
-// SetTimeout replaces the per-request timeout, for calls the server may
-// hold open longer than the default.
-func (c *Client) SetTimeout(d time.Duration) {
-	c.httpClient.Timeout = d
+func (e *APIError) Error() string { return e.Message }
+
+// HasIssue reports whether one of the /v2 details names this issue.
+func (e *APIError) HasIssue(issue string) bool { return slices.Contains(e.Issues, issue) }
+
+// IsStatus reports whether err carries an API answer with this status.
+func IsStatus(err error, status int) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == status
 }
 
-// HasIssue reports whether a /v2 error detail names this issue.
-func (e *APIError) HasIssue(issue string) bool {
-	for _, i := range e.Issues {
-		if i == issue {
-			return true
-		}
-	}
-	return false
-}
-
-func (e *APIError) Error() string {
-	return e.Message
-}
-
-// parseAPIError extracts the server's message from either error shape: the
-// envelope {"error":{"message","type"}} (auth failures, ServiceErrors, 5xx)
-// or the flat {"error":"..."} used by route-level validation, falling back
-// to the HTTP status text.
+// parseAPIError reads the server's message from any of its error shapes:
+// /v2's {"error":{"code","message","details"}}, /v1's
+// {"error":{"message","type"}} and the flat {"error":"..."}, falling back to
+// the HTTP status text.
 func parseAPIError(status int, body []byte) *APIError {
 	var envelope struct {
 		Error struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 			Type    string `json:"type"`
-			Code    string `json:"code"`
 			Details []struct {
 				Issue string `json:"issue"`
 			} `json:"details"`
@@ -208,8 +173,8 @@ func parseAPIError(status int, body []byte) *APIError {
 		e := &APIError{
 			StatusCode: status,
 			Message:    envelope.Error.Message,
-			Type:       envelope.Error.Type,
 			Code:       envelope.Error.Code,
+			Type:       envelope.Error.Type,
 		}
 		for _, d := range envelope.Error.Details {
 			if d.Issue != "" {
@@ -227,186 +192,136 @@ func parseAPIError(status int, body []byte) *APIError {
 	return &APIError{StatusCode: status, Message: http.StatusText(status)}
 }
 
-// networkError translates raw Go network errors into user-friendly messages.
+// networkError says in plain words that the API could not be reached.
 func (c *Client) networkError(err error) error {
 	host := c.baseURL
 	if u, e := url.Parse(c.baseURL); e == nil && u.Host != "" {
 		host = u.Host
 	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
-		return fmt.Errorf("could not connect to gateway at %s — is the OneCLI gateway running?", host)
+		return fmt.Errorf("could not connect to the OneCLI API at %s: is it running?", host)
 	}
 	if os.IsTimeout(err) {
-		return fmt.Errorf("request to gateway at %s timed out", host)
+		return fmt.Errorf("the OneCLI API at %s did not answer in time", host)
 	}
-	return fmt.Errorf("could not reach gateway at %s: %w", host, err)
+	return fmt.Errorf("could not reach the OneCLI API at %s: %w", host, err)
 }
 
-// resolvePrefix probes the server once to determine whether it supports
-// /v1 (new) or /api (legacy). All subsequent requests use the resolved prefix.
-func (c *Client) resolvePrefix(ctx context.Context) {
-	if c.prefix != "" {
-		return
+// request is one API call.
+type request struct {
+	method string
+	path   string
+	body   any
+	// idempotent sends an Idempotency-Key, so the POST can be sent again
+	// after a network error and the server answers as it did the first time.
+	idempotent bool
+	// timeout replaces the client's own, for a call the server may hold
+	// open longer.
+	timeout time.Duration
+}
+
+// do sends a JSON request and decodes a JSON answer into result (nil to
+// ignore it; a 204 has none).
+func (c *Client) do(ctx context.Context, r request, result any) error {
+	data, err := c.send(ctx, r, "application/json")
+	if err != nil || data == nil || result == nil {
+		return err
 	}
-	c.prefixOnce.Do(func() {
-		c.prefix = "/v1"
-		req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/v1/health", nil)
+	if err := json.Unmarshal(data, result); err != nil {
+		return errors.New("unexpected answer from the OneCLI API: not the JSON it should be")
+	}
+	return nil
+}
+
+// getText reads a plain text answer.
+func (c *Client) getText(ctx context.Context, path string) (string, error) {
+	data, err := c.send(ctx, request{method: http.MethodGet, path: path}, "")
+	return string(data), err
+}
+
+// maxAnswerBytes bounds an answer read into memory.
+const maxAnswerBytes = 8 << 20
+
+func (c *Client) send(ctx context.Context, r request, accept string) ([]byte, error) {
+	var payload []byte
+	if r.body != nil {
+		data, err := json.Marshal(r.body)
 		if err != nil {
-			return
+			return nil, fmt.Errorf("encoding the request: %w", err)
 		}
-		if c.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.apiKey)
-		}
-		resp, err := c.httpClient.Do(req)
-		if resp != nil {
-			resp.Body.Close()
-		}
-		if err != nil || resp.StatusCode == http.StatusNotFound {
-			c.prefix = "/api"
-		}
-	})
+		payload = data
+	}
+	key := ""
+	if r.idempotent {
+		key = rand.Text()
+	}
+	data, err := c.sendOnce(ctx, r, accept, payload, key)
+	var netErr *networkFailure
+	if key != "" && errors.As(err, &netErr) && ctx.Err() == nil {
+		// The first try may have reached the server: the same key makes
+		// the second one answer as the first did, never a second create.
+		data, err = c.sendOnce(ctx, r, accept, payload, key)
+	}
+	if errors.As(err, &netErr) {
+		return nil, netErr.err
+	}
+	return data, err
 }
 
-// applyPrefix replaces the /v1 prefix in path with the resolved prefix.
-func (c *Client) applyPrefix(path string) string {
-	if c.prefix == "/api" && strings.HasPrefix(path, "/v1/") {
-		return "/api" + path[3:]
+// networkFailure is a request that got no answer.
+type networkFailure struct{ err error }
+
+func (e *networkFailure) Error() string { return e.err.Error() }
+
+func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload []byte, idempotencyKey string) ([]byte, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
 	}
-	return path
-}
-
-// do executes an HTTP request and decodes the JSON response.
-// For 204 responses, result should be nil.
-func (c *Client) do(ctx context.Context, method, path string, body any, result any) error {
-	return c.doProject(ctx, method, path, "", body, result)
-}
-
-// resolveProjectID maps a project slug or id to the project id via
-// GET /v1/projects, cached per value for the process. Unresolvable values
-// (legacy servers without /v1/projects, unknown slugs, transient failures)
-// pass through as-is so the server rejects a bad selection loudly instead of
-// it being dropped. The lookup runs outside the cache lock — a duplicate
-// concurrent fetch is harmless.
-func (c *Client) resolveProjectID(ctx context.Context, project string) string {
-	c.projectIDsMu.Lock()
-	if c.projectIDs == nil {
-		c.projectIDs = map[string]string{}
-	}
-	if id, ok := c.projectIDs[project]; ok {
-		c.projectIDsMu.Unlock()
-		return id
-	}
-	c.projectIDsMu.Unlock()
-
-	id := project
-	var projects []Project
-	if err := c.do(ctx, http.MethodGet, "/v1/projects", nil, &projects); err == nil {
-		for _, p := range projects {
-			if p.ID == project || p.Slug == project {
-				id = p.ID
-				break
-			}
-		}
-	}
-
-	c.projectIDsMu.Lock()
-	c.projectIDs[project] = id
-	c.projectIDsMu.Unlock()
-	return id
-}
-
-// resolveConnectionsBase probes once for the top-level /v1/connections
-// resource. Older servers (pre connections promotion) 404 it and keep the
-// legacy /v1/apps/connections paths, whose list responses are wrapped in a
-// {connections} envelope. Mirrors the /v1-vs-/api prefix probe.
-func (c *Client) resolveConnectionsBase(ctx context.Context) (base string, envelope bool) {
-	c.connOnce.Do(func() {
-		c.connBase, c.connEnvelope = "/v1/connections", false
-		c.resolvePrefix(ctx)
-		req, err := http.NewRequestWithContext(
-			ctx, http.MethodGet, c.baseURL+c.applyPrefix("/v1/connections"), nil,
-		)
-		if err != nil {
-			return
-		}
-		if c.apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+c.apiKey)
-		}
-		resp, err := c.httpClient.Do(req)
-		if resp != nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-		}
-		if err == nil && resp.StatusCode == http.StatusNotFound {
-			c.connBase, c.connEnvelope = "/v1/apps/connections", true
-		}
-	})
-	return c.connBase, c.connEnvelope
-}
-
-// doProject executes a request scoped to an explicit project (slug or id).
-// The resolved project id is sent as X-Project-Id — how /v1 servers scope
-// requests — and the legacy ?projectId= query is kept alongside for old
-// /api servers. An empty project means "the API key's own project".
-func (c *Client) doProject(ctx context.Context, method, path, project string, body any, result any) error {
-	c.resolvePrefix(ctx)
-	var projectHeader string
-	if project != "" {
-		path = withProjectQuery(path, project)
-		projectHeader = c.resolveProjectID(ctx, project)
-	}
-	path = c.applyPrefix(path)
-	var bodyReader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("marshaling request body: %w", err)
-		}
-		bodyReader = bytes.NewReader(data)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, r.method, c.baseURL+r.path, body)
 	if err != nil {
-		return fmt.Errorf("creating request: %w", err)
+		return nil, fmt.Errorf("creating the request: %w", err)
 	}
-
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
-	if projectHeader != "" {
-		req.Header.Set("X-Project-Id", projectHeader)
-	}
-	if body != nil {
+	if r.body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return c.networkError(err)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
 	}
-	defer resp.Body.Close()
-
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+	hc := c.httpClient
+	if r.timeout > 0 {
+		// A copy shares the transport, and so its connections.
+		longer := *hc
+		longer.Timeout = r.timeout
+		hc = &longer
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, &networkFailure{err: c.networkError(err)}
+	}
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNoContent {
-		return nil
+		return nil, nil
 	}
-
-	respBody, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
-		return fmt.Errorf("reading response body: %w", err)
+		return nil, fmt.Errorf("reading the answer: %w", err)
 	}
-
 	if resp.StatusCode >= 400 {
-		apiErr := parseAPIError(resp.StatusCode, respBody)
+		e := parseAPIError(resp.StatusCode, data)
 		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
-			apiErr.RetryAfter = n
+			e.RetryAfter = n
 		}
-		return apiErr
+		return nil, e
 	}
-
-	if result != nil {
-		if err := json.Unmarshal(respBody, result); err != nil {
-			return fmt.Errorf("unexpected response from server (status %d) — expected JSON", resp.StatusCode)
-		}
-	}
-	return nil
+	return data, nil
 }

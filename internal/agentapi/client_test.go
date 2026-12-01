@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/onecli/onecli-cli/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
 // Every call names the client, including the plain GETs that skip do().

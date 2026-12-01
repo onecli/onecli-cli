@@ -3,12 +3,18 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 const demoSandboxPath = "/v2/demo-sandbox"
 
+// demoSandboxTimeout bounds a start or a run. The server answers both
+// within a minute, the hosted edge's limit (a command is stopped after 45
+// seconds), so the CLI waits past that: the edge's answer is the one shown.
+const demoSandboxTimeout = 75 * time.Second
+
 // DemoSandbox is the caller's live hosted demo sandbox, connected as one
-// agent. The API answers no other.
+// agent. The API answers no other: no route takes an id.
 type DemoSandbox struct {
 	ID        string `json:"id"`
 	State     string `json:"state"`
@@ -20,7 +26,7 @@ type DemoSandbox struct {
 	EndsAt    string `json:"endsAt"`
 }
 
-// DemoSandboxExec is the result of one command run in the demo sandbox.
+// DemoSandboxExec is what one command run in the demo sandbox answered.
 type DemoSandboxExec struct {
 	ExitCode  int    `json:"exitCode"`
 	Stdout    string `json:"stdout"`
@@ -28,28 +34,33 @@ type DemoSandboxExec struct {
 	Truncated bool   `json:"truncated"`
 }
 
-// CreateDemoSandbox makes the caller's demo sandbox, or returns the live one.
-func (c *Client) CreateDemoSandbox(ctx context.Context) (DemoSandbox, error) {
+// StartDemoSandbox makes the caller's demo sandbox, or returns the live
+// one. It is not sent again after a network error: the server may still
+// be making the first.
+func (c *Client) StartDemoSandbox(ctx context.Context) (DemoSandbox, error) {
 	var res DemoSandbox
-	err := c.do(ctx, http.MethodPost, demoSandboxPath, nil, &res)
+	err := c.do(ctx, request{method: http.MethodPost, path: demoSandboxPath, timeout: demoSandboxTimeout}, &res)
 	return res, err
 }
 
-// GetDemoSandbox reads the caller's live demo sandbox.
-func (c *Client) GetDemoSandbox(ctx context.Context) (DemoSandbox, error) {
+// DemoSandbox reads the caller's live demo sandbox.
+func (c *Client) DemoSandbox(ctx context.Context) (DemoSandbox, error) {
 	var res DemoSandbox
-	err := c.do(ctx, http.MethodGet, demoSandboxPath, nil, &res)
+	err := c.do(ctx, request{method: http.MethodGet, path: demoSandboxPath}, &res)
 	return res, err
 }
 
-// DeleteDemoSandbox ends the caller's demo sandbox.
-func (c *Client) DeleteDemoSandbox(ctx context.Context) error {
-	return c.do(ctx, http.MethodDelete, demoSandboxPath, nil, nil)
+// EndDemoSandbox deletes the caller's demo sandbox and disconnects its agent.
+func (c *Client) EndDemoSandbox(ctx context.Context) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: demoSandboxPath}, nil)
 }
 
-// ExecDemoSandbox runs one command in the caller's demo sandbox.
-func (c *Client) ExecDemoSandbox(ctx context.Context, command string) (DemoSandboxExec, error) {
+// RunInDemoSandbox runs one shell command in the caller's demo sandbox.
+// Never sent twice: the server refuses an Idempotency-Key here, and a
+// command may have run even when no answer came back.
+func (c *Client) RunInDemoSandbox(ctx context.Context, command string) (DemoSandboxExec, error) {
 	var res DemoSandboxExec
-	err := c.do(ctx, http.MethodPost, demoSandboxPath+"/exec", map[string]string{"command": command}, &res)
+	err := c.do(ctx, request{method: http.MethodPost, path: demoSandboxPath + "/exec",
+		body: map[string]string{"command": command}, timeout: demoSandboxTimeout}, &res)
 	return res, err
 }

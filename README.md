@@ -1,305 +1,196 @@
 # OneCLI CLI
 
-CLI for [OneCLI](https://onecli.sh) — manage agents, secrets, rules, and configuration from the terminal.
+The command line for [OneCLI](https://onecli.sh): give AI agents your apps
+and keys without handing them the secrets. An agent connects to a vault and
+calls APIs through the OneCLI gateway, which adds the credential on the way
+out. You manage the vaults, keys and agents from the same command.
 
 ## Install
 
 ```bash
-curl -fsSL onecli.sh/cli/install | sh
+curl -fsSL https://onecli.sh/cli/install | sh
 ```
 
-Or download from [GitHub Releases](https://github.com/onecli/onecli-cli/releases), or build from source:
+Pin a version with `ONECLI_VERSION`, for example to stay on 3.2:
 
 ```bash
-go install github.com/onecli/onecli-cli/cmd/onecli@latest
+curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
 ```
 
-## Quick Start
+Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli/releases),
+or build it:
+
+```bash
+go install github.com/onecli/onecli-cli/v3/cmd/onecli@latest
+```
+
+## Quick start
 
 On the agent's machine:
 
 ```bash
-onecli login
-onecli manager vaults list --fields id,name,personal
-onecli connect --vault <vault-id>
-# Or make a token to connect another agent:
-onecli manager tokens create --vault <vault-id> --name helper
-onecli items
-```
-
-## Agents (3.0)
-
-Against a OneCLI 3.0 server, an agent connects itself to a vault and runs
-as itself. Run these commands on the agent's machine. Token and approval
-connections need no API key. `--vault` and `manager` use the key from `onecli login`.
-
-Connect an agent:
-
-```bash
-onecli connect oc_connect_...        # or run onecli connect for browser approval
-onecli status                        # connected, and to which vault
-onecli items                         # what the agent can use
+onecli login                         # sign in once, in your browser
+onecli vaults list                   # your vaults
+onecli connect --vault Production    # connect this machine's agent to one
+onecli items                         # what the agent can use (never a value)
 onecli exec -- curl https://api.github.com/user
-onecli disconnect                    # when you are done
 ```
 
+Or connect an agent without signing in: make a token with
+`onecli tokens create --vault Production` (or on the vault's page), and on
+the agent's machine run `onecli connect oc_connect_...`. With no token,
+`onecli connect` prints a link and a code for you to approve, then waits.
+
+## Commands
+
+Run `onecli --help`, or `onecli <command> --help` for flags and examples.
+
+**Agent commands**, run where the agent runs. They use the agent's own
+credential, from agent.env, never your key:
+
 ```
-onecli connect <connect-token>                         Connect this agent to a vault. Writes agent.env (mode 0600)
-onecli connect                                         Print a link and a code, then wait for approval
-onecli connect --vault <id>                             Connect using your stored API key
-onecli attach [agent]                                  Put the OneCLI skill and proxy settings into an agent's own config
-onecli disconnect [--local-only]                       Remove this agent and delete agent.env
-onecli status                                          Whether this agent is connected, and to which vault
-onecli items                                           The vault's items this agent can use, never a value
-onecli check <method> <url>                            What would happen to one call, without sending it
-onecli request <service>                               Ask your person to add an item. Prints a link for them
-onecli exec -- <command> [args...]                     Run one command with the proxy and the OneCLI certificate
+onecli connect [<token>]         Connect this agent to a vault
+onecli status                    Show this agent's connection
+onecli items                     List what this agent can use
+onecli check <method> <url>      Ask what a call would do, without sending it
+onecli request <service>         Ask your person for an item this agent lacks
+onecli exec -- <command>         Run one command through the gateway (an agent runs this)
+onecli run -- <command>          Start an agent through the gateway (a person runs this)
+onecli attach [<agent>]          Add the OneCLI skill and proxy settings to an agent
+onecli disconnect                Disconnect this agent
 ```
 
-`onecli connect -` reads the token from standard input. `--provider` and
-`--replace` need a connect token or `--vault`, not approval-only connect. `connect`, `signup`,
-`attach`, `disconnect` and `exec` take `--dry-run`.
+**Owner commands**, after `onecli login`:
 
-When `connect` or `signup` makes an agent, it tells the server the system it
-runs on (`macos`, `docker` or `linux`) and which agent it is: `--kind`, or
-guessed from the variables the agent sets for the commands it runs. Both are
-labels for the dashboard. Neither decides access.
+```
+onecli login | logout | whoami
+onecli vaults list | get | create | rename | delete
+onecli vaults items list | get | add | rename | move | delete
+onecli agents list | get | rename | disconnect
+onecli tokens create | list | revoke
+onecli keys list | get | revoke
+```
 
-**Windows:** `connect`, `signup`, `exec` and `run` stop with "Connecting an
-agent on Windows is not supported yet. Use WSL." The CA bundle they write
-needs the system root certificates as a PEM file, and Windows keeps them in
-its own store. Run onecli inside WSL instead.
+A `<vault>` is its id, or its exact name or slug. A name in another case
+is offered as a hint, never used.
 
-## Manager
+**Other:** `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
+`onecli completion bash|zsh|fish|powershell`, and the help topics
+`onecli help output`, `onecli help exit-codes`, `onecli help environment`.
 
-Sign in with `onecli login`, then manage vaults and agents:
+## Adding a key
+
+A key's value is never taken on the command line, where `ps` and your shell
+history would show it. `vaults items add` asks for it without echo, or
+reads it from standard input. It is sent once and no command shows it again.
 
 ```bash
-onecli manager vaults list
-onecli manager agents list --vault <id> --mine
-onecli manager agents disconnect --id <id>
-onecli manager tokens create --vault <id> --name helper --provider boat --expires-in 15m
-onecli manager tokens list --vault <id>
-onecli manager tokens revoke --vault <id> --id <token-id>
+onecli vaults items add --vault Production --name Stripe --host api.stripe.com
+op read op://dev/stripe/key | onecli vaults items add --vault Production \
+  --name Stripe --host api.stripe.com
+onecli vaults items add --vault Production --provider anthropic < claude.key
 ```
 
-Tokens connect one agent and expire after 15 minutes by default (1 to 60 minutes).
-Creation shows `connect_token`, `connect_command` and `install_command` once. Do not
-log or share them. All manager commands take `--fields` and `--quiet`. Writes
-take `--dry-run`. Output fields use snake_case, including `vault_id`, `created_at`,
-`item_count`, `agent_count` and `created_by.key_name`. Unknown creators are null.
-`onecli vaults list` still lists external vault connections.
+An API key is sent as `Authorization: Bearer <key>`, as in the dashboard.
+For an API that wants it elsewhere, add `--header X-Api-Key` (that header,
+as it is), `--param key` (a URL parameter) or `--path-template /bot{value}`
+(in the URL path).
 
-`onecli demo` is a preview for a first run: a free hosted demo sandbox (where
-the OneCLI offers one) that is already connected as an agent. It may change or
-be removed, and it is not in the command list. It uses the key `onecli login`
-saved.
+Apps (GitHub, Gmail and the rest) are connected on the vault's page in the
+dashboard.
+
+## Output
+
+At a terminal, answers are tables and short messages, with colour
+(`NO_COLOR=1` turns it off). Piped or redirected, every answer is compact
+JSON, so scripts and agents read it without a flag:
+
+```bash
+onecli vaults list                          # a table
+onecli vaults list | jq -r '.[].id'         # JSON
+onecli vaults list --fields id,name         # JSON with only these keys
+onecli whoami --json                        # JSON at a terminal too
+```
+
+Errors go to stderr: `✗ message` and the next step at a terminal,
+`{"error": "...", "code": "...", "action": "..."}` otherwise. Exit codes:
+0 ok, 1 error, 2 sign-in needed, 3 not found, 4 conflict, 5 forbidden,
+130 interrupted. `exec` and `run` exit with the command's own code.
+
+Every command that changes something takes `--dry-run`. Deleting a vault
+or an item, disconnecting an agent and revoking an API key ask first;
+where no one can answer (a script, CI, an agent, `--json`) they need
+`--yes`.
+
+## Demo sandbox (preview)
+
+`onecli demo` is a free hosted demo sandbox, where the OneCLI offers one: a
+box already connected as an agent to your Personal vault, to try OneCLI in.
+Each person gets one, once. It is a preview: it may change or be removed,
+and it is not in the command list. It uses the key `onecli login` saved.
 
 ```bash
 onecli demo start
 onecli demo status
-onecli demo run -- curl -s https://api.example.com/me
+onecli demo run -- curl -s https://httpbin.org/bearer
 onecli demo run -- 'echo one && echo two'
 onecli demo end
 ```
 
-`start` answers once the sandbox is connected, and returns the live sandbox
-when you already have one. `status`, `run` and `end` answer `NO_DEMO_SANDBOX`
-when you have none. `run` runs one shell command: everything after `--` is
-joined with spaces, or pass one quoted string, at most 4,000 characters. A
-command still running after 45 seconds is stopped and exits 124. `run` prints
-`exit_code`, `stdout`, `stderr` and `truncated`, and **exits with the
-command's own exit code** when the call itself worked. A refused call prints
-nothing on stdout and an error with `code` and `action` on stderr:
+`start` answers once the sandbox is connected, and shows the running one
+when you have one already. `status`, `run` and `end` answer
+`NO_DEMO_SANDBOX` when you have none. `run` runs one shell command: the
+words after `--` joined with spaces, or one quoted string, at most 4,000
+characters. A command still running after 45 seconds is stopped and exits
+124. At a terminal `run` prints the command's output; otherwise it prints
+`exit_code`, `stdout`, `stderr` and `truncated`. Either way it **exits with
+the command's own exit code** when the call itself worked. A refused call
+prints nothing on stdout, and on stderr an error whose code says why:
 `DEMO_SANDBOX_LIMIT` (each person gets one demo sandbox),
 `DEMO_SANDBOX_STARTING` (one is being made: run `start` again shortly),
 `DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
 `DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
 sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
-minutes, 30 `run` calls a minute). `start` and `end` take `--dry-run`.
+minutes, 30 `run` calls a minute). `demo end` ends the sandbox at once;
+`start` and `end` take `--dry-run`.
 
-## Commands
+## What changed in 3.4
 
-The sections below marked **2.x** describe the project, agent-token and grant
-model. They still work against 2.x servers.
+3.4 works with OneCLI 3.0 servers, as 3.0 to 3.3 do. What changed:
 
-### Agents (2.x)
+- At a terminal, answers are text, not JSON. Piped, they are JSON as
+  before, compact instead of indented. Use `--json` for JSON at a terminal.
+- `onecli vaults list` now lists your OneCLI vaults. Before 3.4 it listed
+  external vault connections, such as 1Password.
+- `manager …` is now `vaults`, `agents` and `tokens`; `auth login|logout|status|api-key`
+  is now `login`, `logout`, `whoami` and `keys`. The old names still work,
+  print the JSON they printed before, and warn on stderr. They go in 4.0.
+- The 2.x commands (`secrets`, `apps`, `projects`, `rules`, `policy`, `org`,
+  `counts`, `migrate`, and the 2.x `agents` subcommands) are gone: each
+  says what replaced it. For a 2.x server, install CLI 3.2 with
+  `ONECLI_VERSION=3.2.0`.
+- `--quiet <key>` still works; `--fields <key>` is the JSON way.
+- The Go module is `github.com/onecli/onecli-cli/v3`, so `go install` gets
+  the latest 3.x.
 
-```
-onecli agents list [--with-grants]                     List all agents (optionally with grants)
-onecli agents get-default                              Get the default agent
-onecli agents create --name X --identifier Y           Create a new agent
-onecli agents delete --id X                            Delete an agent
-onecli agents rename --id X --name Y                   Rename an agent
-onecli agents regenerate-token --id X                  Regenerate access token
-onecli agents credentials --id X                       What the agent can use (read-only)
-onecli agents set-secret-mode --id X --mode selective  RETIRED — see 'agents grants'
-onecli agents secrets --id X                           RETIRED — see 'agents grants list'
-onecli agents set-secrets --id X --secret-ids a,b      RETIRED — see 'agents grants attach-secret'
-```
+The agent commands (`connect`, `status`, `items`, `check`, `request`,
+`exec`, `run`, `attach`, `disconnect`) keep their names, flags and JSON.
 
-### Grants (2.x, the attach model)
+## Configuration
 
-A grant attaches one credential to one agent — the only project-scope policy
-write. An agent starts with nothing and uses exactly what its grants attach.
-Grants are attach INTENT; `agents credentials` is the EFFECTIVE view with
-organization guardrails applied. Changes publish immediately.
+| Setting | Variable | `onecli config` key |
+|---------|----------|---------------------|
+| The OneCLI API (default `https://api.onecli.sh`) | `ONECLI_API_HOST` | `api-host` |
+| An API key to use instead of the stored one | `ONECLI_API_KEY` | |
+| This agent's credential, instead of agent.env | `ONECLI_AGENT_CREDENTIAL` | |
+| The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
+| The shell profile that reads agent.env | `ONECLI_PROFILE` | |
+| The agent `onecli run` starts as (setups before 3.0) | `ONECLI_AGENT` | `agent` |
+| `dev`: keep a second key and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 
-```
-onecli agents grants list --id X                       The agent's attached connections + secrets
-onecli agents grants attach-connection --id X \
-  --connection-id Y [--allow t1,t2] [--ask t3]         Attach (no flags = full access)
-onecli agents grants detach-connection --id X --connection-id Y
-onecli agents grants attach-secret --id X --secret-id Y
-onecli agents grants detach-secret --id X --secret-id Y
-onecli apps connections grants --id Y                  Which agents a connection is granted to
-```
-
-Tool IDs come from `onecli apps permission-definition --provider <app>`. A tool
-cannot be in both `--allow` and `--ask`; a grant with every tool set to Never is
-a detach (the server rejects it). `--ask` requires the approvals feature.
-
-### Secrets
-
-```
-onecli secrets list                                    List all secrets
-onecli secrets create --name X --type anthropic ...    Create a new secret
-onecli secrets update --id X --value Y                 Update a secret
-onecli secrets delete --id X                           Delete a secret
-```
-
-### Rules (2.x, legacy model)
-
-Updated servers answer **410 Gone** for every `rules` subcommand. Project access
-is granted per agent (`agents grants`); org guardrails live under `org policy`.
-The commands remain only for pre-cutover self-hosted servers and retire when
-those do.
-
-```
-onecli rules list                                      RETIRED — see 'agents grants'
-onecli rules get --id X                                RETIRED — see 'agents grants'
-onecli rules create --name X --host-pattern Y ...      RETIRED — see 'agents grants attach-connection'
-onecli rules update --id X [--action block] ...        RETIRED — see 'agents grants attach-connection'
-onecli rules delete --id X                             RETIRED — see 'agents grants detach-connection'
-```
-
-### Policy reflections (read-only)
-
-What the PUBLISHED policy actually allows — the replacements for the retired
-permission and equipment reads. These resolve the rules, so a credential granted
-by a rule shows up here even though no assignment row exists for it.
-
-```
-onecli policy effective-permissions --provider gmail        Per-tool verdicts for an app
-onecli org policy effective-permissions --provider gmail    …at the org scope
-onecli agents credentials --id X                            What one agent can use
-onecli apps connections agent-access --id X                 Who can reach a connection
-```
-
-### Policy (2.x, project scope, retired)
-
-Updated servers answer **410 Gone** for project-scope policy authoring: project
-rules are compiled from agent credential grants, never authored directly. Use
-`agents grants` for project access and `org policy` (below, under Organization)
-for org guardrails. The commands remain only for self-hosted servers that
-predate the attach model.
-
-```
-onecli policy rules ...                                RETIRED — see 'agents grants'
-onecli policy default ...                              RETIRED — see 'org policy default'
-onecli policy publish                                  RETIRED — grants publish immediately
-onecli policy status                                   RETIRED — see 'agents grants list'
-onecli policy effective-permissions --provider gmail   Per-tool verdicts (still live, read-only)
-```
-
-### Organization
-
-Organization-level resources are shared by every project in the org. Authenticate with an organization API key (`oc_org_...`); project selection is not required.
-
-```
-onecli org secrets list|create|update|delete           Manage org-level secrets
-onecli org rules list|get|create|update|delete         Manage org-level rules (legacy; cloud rejects writes)
-onecli org rules permissions get|set --provider X      Layered app permissions (legacy; cloud rejects writes)
-onecli org policy rules list|get|create|update|delete|reorder  Org policy-engine rules (draft → publish)
-onecli org policy default get|set / publish / status   Org Default Rule + publish + staged diff
-onecli org connections list [--provider X]             List org connections
-onecli org connections rename --id X --label Y         Rename an org connection
-onecli org connections delete --id X                   Delete an org connection
-onecli org apps configured|get|configure|remove|toggle Manage org BYOC app credentials
-onecli org apps connect --provider X --field k=v       Connect an app org-wide (API-key apps)
-onecli org apps authorize --provider X                 Get the OAuth authorize URL (open in a browser)
-onecli org apps blocklist list|activate|add|...        Manage org app blocklists
-onecli org settings get|set                            Organization settings
-```
-
-### Auth
-
-```
-onecli auth login [--api-key oc_...]                   Store API key
-onecli login                                          Sign in in a browser, or store a key with --api-key <key> (or - for stdin)
-onecli auth logout                                     Remove stored API key
-onecli auth status                                     Check current auth state
-onecli auth api-key                                    List your API keys (never their values)
-onecli auth regenerate-api-key --revoke <id>           Revoke one of your keys
-```
-
-Authentication is only required when the server enforces it. In local mode, commands work without logging in.
-
-#### Upgrading to 3.0
-
-Against a OneCLI 3.0 server, two commands change:
-
-- `onecli auth api-key` lists your keys from `/v2/keys` as `{"keys": [...]}` and never shows a key's value. It no longer prints `{"apiKey": "..."}`.
-- `onecli auth regenerate-api-key` with no flag refuses, because a 3.0 server makes keys only for a signed-in person. Use `onecli login` for a new key, and `--revoke <id>` to cut one off.
-
-Against a server before 3.0, both commands behave as in 2.x.
-
-### Run (2.x)
-
-```
-onecli run -- <command> [args...]                      Run a command with gateway access
-onecli run --agent my-agent -- claude                  One-off run as a specific agent
-```
-
-`onecli run` launches any command behind the OneCLI gateway — proxy and CA
-trust are configured automatically, and credentials are injected at the
-gateway. The agent identity resolves as `--agent` flag > `ONECLI_AGENT` env >
-`onecli config set agent <identifier>`; when none is set, the project's
-default agent is used.
-
-### Config
-
-```
-onecli config get <key>                                Read config value
-onecli config set <key> <value>                        Write config value
-```
-
-Keys:
-
-| Key | Description |
-|-----|-------------|
-| `api-host` | API base URL (default: `https://api.onecli.sh`) |
-| `project` | Project slug used when no `--project` flag is given |
-| `agent` | Agent identifier `onecli run` uses when no `--agent` flag is given (pins this machine to an agent) |
-
-## Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `ONECLI_API_KEY` | API key (overrides stored key) |
-| `ONECLI_API_HOST` | API base URL (default: `https://api.onecli.sh`). `connect` writes the api it reached into agent.env, and an agent's commands use that one when this is unset |
-| `ONECLI_PROJECT` | Project slug (overrides the `project` config key) |
-| `ONECLI_AGENT` | Agent identifier for `onecli run` (overrides the `agent` config key) |
-| `ONECLI_ENV` | `dev` or `production` |
-
-## Output
-
-All output is JSON. Filter with `--fields`, extract single values with `--quiet`:
-
-```bash
-onecli agents list --quiet id
-onecli agents list --fields id,name,secretMode
-```
+The variable wins over the setting. Your key is stored in
+`~/.onecli/credentials/api-key` (mode 0600), settings in
+`~/.onecli/config.json`.
 
 ## License
 

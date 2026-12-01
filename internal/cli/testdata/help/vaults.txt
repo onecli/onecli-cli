@@ -1,0 +1,28 @@
+Manage the vaults you can use, and the apps and keys in them.
+A <vault> is its id, or its exact name or slug.
+
+Usage:
+  onecli vaults <command> [flags]
+
+Commands:
+  list    List every vault you can use
+  get     Show one vault
+  create  Make a vault
+  rename  Rename a vault
+  delete  Delete a vault, its items and its agents
+  items   Manage the apps and keys in a vault
+
+Examples:
+  onecli vaults list
+  onecli vaults create --name Production
+  onecli vaults items list --vault Production
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  onecli vaults <command> --help  Flags and examples for one command

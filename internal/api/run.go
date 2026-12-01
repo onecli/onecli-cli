@@ -26,7 +26,7 @@ func (c *Client) GetContainerConfig(ctx context.Context, agentIdentifier string)
 		path += "?" + q.Encode()
 	}
 	var cfg ContainerConfig
-	if err := c.do(ctx, http.MethodGet, path, nil, &cfg); err != nil {
+	if err := c.do(ctx, request{method: http.MethodGet, path: path}, &cfg); err != nil {
 		return nil, fmt.Errorf("getting container config: %w", err)
 	}
 	return &cfg, nil

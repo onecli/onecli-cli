@@ -6,9 +6,11 @@ set -e
 # License: Apache 2.0
 #
 # Usage: curl -fsSL https://onecli.sh/cli/install | sh
+#        curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
 #
-# This script downloads the latest onecli binary from GitHub Releases,
-# installs it to /usr/local/bin (or ~/.local/bin), and verifies the install.
+# This script downloads the latest onecli binary (or the version named by
+# ONECLI_VERSION) from GitHub Releases, installs it to /usr/local/bin (or
+# ~/.local/bin), and verifies the install.
 
 REPO="onecli/onecli-cli"
 BINARY="onecli"
@@ -38,18 +40,31 @@ main() {
 
   echo "Detected: $OS/$ARCH"
 
-  # Fetch latest release info from server (avoids GitHub API rate limits)
-  echo "Fetching latest release..."
-  RELEASE_INFO=$(curl -fsSL "https://onecli.sh/cli/version?os=${OS}&arch=${ARCH}")
-  LATEST=$(echo "$RELEASE_INFO" | sed -n '1p')
+  if [ -n "${ONECLI_VERSION:-}" ]; then
+    # A pinned version: digits and dots only, as it goes into a URL.
+    VERSION="${ONECLI_VERSION#v}"
+    case "$VERSION" in
+      *[!0-9.]*|""|.*|*.)
+        echo "Error: ONECLI_VERSION must look like 3.2.0" >&2
+        exit 1
+        ;;
+    esac
+    LATEST="v$VERSION"
+    echo "Version: $VERSION (from ONECLI_VERSION)"
+  else
+    # Fetch latest release info from server (avoids GitHub API rate limits)
+    echo "Fetching latest release..."
+    RELEASE_INFO=$(curl -fsSL "https://onecli.sh/cli/version?os=${OS}&arch=${ARCH}")
+    LATEST=$(echo "$RELEASE_INFO" | sed -n '1p')
 
-  if [ -z "$LATEST" ]; then
-    echo "Error: could not determine latest release" >&2
-    exit 1
+    if [ -z "$LATEST" ]; then
+      echo "Error: could not determine latest release" >&2
+      exit 1
+    fi
+
+    VERSION="${LATEST#v}"
+    echo "Latest version: $VERSION"
   fi
-
-  VERSION="${LATEST#v}"
-  echo "Latest version: $VERSION"
 
   # Download archive from GitHub Releases
   ARCHIVE="${BINARY}_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -124,13 +139,19 @@ main() {
   echo ""
   "$INSTALL_DIR/$BINARY" version 2>/dev/null || echo "$BINARY installed successfully"
 
+  # 3.0 to 3.3 name the vault list `manager vaults list`; 3.4 on, `vaults list`.
+  case "$VERSION" in
+    1.*|2.*|3.0.*|3.1.*|3.2.*|3.3.*) VAULTS_LIST="onecli manager vaults list" ;;
+    *)                         VAULTS_LIST="onecli vaults list        " ;;
+  esac
+
   echo ""
   echo "Get started:"
   echo "  Easiest: paste the prompt from your OneCLI dashboard into your agent. It runs the rest."
   echo ""
   echo "  Or by hand, on the agent's machine:"
   echo "  onecli login                    # sign in once: it prints a link to approve in your browser"
-  echo "  onecli manager vaults list      # your vaults and their ids"
+  echo "  $VAULTS_LIST      # your vaults and their ids"
   echo "  onecli connect --vault <id>     # connect this machine's agent to a vault"
   echo "  onecli status                   # connected, and to which vault"
   echo "  onecli items                    # what the agent can use"

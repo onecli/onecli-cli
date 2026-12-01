@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestListKeys(t *testing.T) {
+func TestKeys(t *testing.T) {
 	tests := []struct {
 		name      string
 		handler   http.HandlerFunc
@@ -58,7 +58,7 @@ func TestListKeys(t *testing.T) {
 				tt.handler(w, r)
 			}))
 			defer srv.Close()
-			keys, err := newWithPrefix(srv.URL, "oc_k", "/v1").ListKeys(context.Background())
+			keys, err := New(srv.URL, "oc_k").Keys(context.Background())
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -76,24 +76,24 @@ func TestListKeys(t *testing.T) {
 	}
 }
 
-func TestListKeysStopsOnEndlessCursor(t *testing.T) {
+func TestKeysStopsOnARepeatedCursor(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"data":[],"nextCursor":"again"}`))
 	}))
 	defer srv.Close()
-	_, err := newWithPrefix(srv.URL, "oc_k", "/v1").ListKeys(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "pages") {
-		t.Fatalf("want the page bound error, got %v", err)
+	_, err := New(srv.URL, "oc_k").Keys(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "cursor twice") {
+		t.Fatalf("want the repeated cursor error, got %v", err)
 	}
 }
 
-func TestListKeysOtherErrorIsNotUnsupported(t *testing.T) {
+func TestKeysOtherErrorIsNotUnsupported(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":{"code":"unauthenticated","message":"Sign in","details":[]}}`))
 	}))
 	defer srv.Close()
-	_, err := newWithPrefix(srv.URL, "oc_k", "/v1").ListKeys(context.Background())
+	_, err := New(srv.URL, "oc_k").Keys(context.Background())
 	if errors.Is(err, ErrKeysUnsupported) || !IsStatus(err, 401) {
 		t.Fatalf("want a 401 APIError, got %v", err)
 	}
@@ -106,17 +106,10 @@ func TestRevokeKey(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	if err := newWithPrefix(srv.URL, "oc_k", "/v1").RevokeKey(context.Background(), "k/1"); err != nil {
+	if err := New(srv.URL, "oc_k").RevokeKey(context.Background(), "k/1"); err != nil {
 		t.Fatal(err)
 	}
 	if method != http.MethodDelete || path != "/v2/keys/k%2F1" {
 		t.Errorf("got %s %s", method, path)
-	}
-}
-
-func TestV2PathKeepsItsPrefixOnLegacyServers(t *testing.T) {
-	c := newWithPrefix("http://x", "", "/api")
-	if got := c.applyPrefix("/v2/keys"); got != "/v2/keys" {
-		t.Errorf("applyPrefix(/v2/keys) = %q", got)
 	}
 }

@@ -4,26 +4,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 
-	"github.com/onecli/onecli-cli/pkg/validate"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 const (
 	envVar     = "ONECLI_ENV"
 	apiKeyVar  = "ONECLI_API_KEY"
 	apiHostVar = "ONECLI_API_HOST"
-	projectVar = "ONECLI_PROJECT"
 	agentVar   = "ONECLI_AGENT"
 
 	envProduction = "production"
 	envDev        = "dev"
 
 	defaultAPIHost = "https://api.onecli.sh"
-
-	keychainServiceProd = "onecli-api-key"
-	keychainServiceDev  = "onecli-api-key-dev"
 
 	credentialsDirProd = ".onecli/credentials"
 	credentialsDirDev  = ".onecli/credentials-dev"
@@ -68,19 +65,6 @@ func APIKeyFromEnv() string {
 	return os.Getenv(apiKeyVar)
 }
 
-// Project returns the configured project slug, or empty string if not set.
-// Precedence: ONECLI_PROJECT env var > config file > empty.
-func Project() string {
-	if v := os.Getenv(projectVar); v != "" {
-		return v
-	}
-	cfg, err := readConfig()
-	if err != nil {
-		return ""
-	}
-	return cfg["project"]
-}
-
 // Agent returns the configured agent identifier, or empty string if not set.
 // This is the machine-local agent pin ("this terminal runs as writer-bot"),
 // used by `onecli run` when no --agent flag is given; empty means the
@@ -95,14 +79,6 @@ func Agent() string {
 		return ""
 	}
 	return cfg["agent"]
-}
-
-// KeychainService returns the keychain service name for API key storage.
-func KeychainService() string {
-	if IsDev() {
-		return keychainServiceDev
-	}
-	return keychainServiceProd
 }
 
 // CredentialsDir returns the absolute path to the credentials directory.
@@ -144,9 +120,15 @@ var configDefaults = map[string]string{
 	"agent":    "",
 }
 
+// validateURL takes a plain http(s) URL: no user part, query or fragment,
+// since the API key is sent to it.
 func validateURL(u string) error {
-	if u == "" {
-		return fmt.Errorf("must not be empty")
+	if err := validate.URL(u); err != nil {
+		return err
+	}
+	parsed, _ := url.Parse(u)
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return fmt.Errorf("must be a plain URL like https://onecli.example.com")
 	}
 	return nil
 }
@@ -219,8 +201,6 @@ func GetConfigValue(key string) (string, error) {
 	switch key {
 	case "api-host":
 		return APIHost(), nil
-	case "project":
-		return Project(), nil
 	case "agent":
 		return Agent(), nil
 	}

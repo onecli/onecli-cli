@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/onecli/onecli-cli/internal/api"
-	"github.com/onecli/onecli-cli/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
 // CredentialHeader carries the credential a place already holds.

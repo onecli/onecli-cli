@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/onecli/onecli-cli/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
 // The header rides on both transports buildHTTPClient can pick, and on the
@@ -35,7 +35,7 @@ func TestEveryCallSendsOneCLIClient(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := New(srv.URL, "oc_key_x")
-			if _, err := c.ListKeys(context.Background()); err != nil {
+			if _, err := c.Keys(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if len(seen) == 0 {
