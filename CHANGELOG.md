@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.3.0](https://github.com/onecli/onecli-cli/compare/v3.2.0...v3.3.0) (2026-12-01)
+
+
+### Features
+
+* **demo:** add the demo sandbox commands (onecli demo) ([#136](https://github.com/onecli/onecli-cli/issues/136)) ([c2be37c](https://github.com/onecli/onecli-cli/commit/c2be37c72929cd8b1d04c696bb25f2a9628b1358))
+
 ## [3.2.0](https://github.com/onecli/onecli-cli/compare/v3.1.0...v3.2.0) (2026-12-01)
 
 
