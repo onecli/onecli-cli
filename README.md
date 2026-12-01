@@ -127,6 +127,8 @@ agent, `--json`) they need `--yes`.
 
 - At a terminal, answers are text, not JSON. Piped, they are JSON as
   before, compact instead of indented. Use `--json` for JSON at a terminal.
+- `onecli vaults list` now lists your OneCLI vaults. In 3.x it listed
+  external vault connections, such as 1Password.
 - `manager …` is now `vaults`, `agents` and `tokens`; `auth login|logout|status|api-key`
   is now `login`, `logout`, `whoami` and `keys`. The old names still work,
   print the 3.x JSON, and warn on stderr. They go in 5.0.
@@ -150,6 +152,7 @@ The agent commands (`connect`, `status`, `items`, `check`, `request`,
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
 | The shell profile that reads agent.env | `ONECLI_PROFILE` | |
 | The agent `onecli run` starts as (setups before 3.0) | `ONECLI_AGENT` | `agent` |
+| `dev`: keep a second key and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 
 The variable wins over the setting. Your key is stored in
 `~/.onecli/credentials/api-key` (mode 0600), settings in
