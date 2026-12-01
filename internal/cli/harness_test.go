@@ -34,6 +34,9 @@ type fakeAPI struct {
 	mu       sync.Mutex
 	calls    []recorded
 	handlers map[string]http.HandlerFunc
+	// owner serves the owner routes by pattern, after handlers and the
+	// agent defaults.
+	owner *http.ServeMux
 }
 
 type recorded struct {
@@ -45,16 +48,22 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 	f := &fakeAPI{handlers: map[string]http.HandlerFunc{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
 		route := r.Method + " " + r.URL.EscapedPath()
 		f.mu.Lock()
 		f.calls = append(f.calls, recorded{r.Method, r.URL.EscapedPath(), r.URL.RawQuery,
 			r.Header.Get("Authorization"), r.Header.Get(agentapi.CredentialHeader), string(raw), body})
-		h := f.handlers[route]
+		h, owner := f.handlers[route], f.owner
 		f.mu.Unlock()
 		if h == nil {
 			h = f.defaults(route)
+		}
+		if h == nil && owner != nil {
+			if _, pattern := owner.Handler(r); pattern != "" {
+				h = owner.ServeHTTP // sets the path values
+			}
 		}
 		if h == nil {
 			writeV2Error(w, 404, "not_found", "no route "+route)
@@ -116,6 +125,8 @@ func bearer(want string, next http.HandlerFunc) http.HandlerFunc {
 
 func (f *fakeAPI) defaults(route string) http.HandlerFunc {
 	switch route {
+	case "GET /v1/health":
+		return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]any{}) }
 	case "GET /v1/gateway/ca":
 		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, testPEM) }
 	case "GET /v1/instance":
@@ -182,6 +193,8 @@ type harness struct {
 	opened []string
 
 	stdout, stderr *bytes.Buffer
+	// streams are the last run's streams.
+	streams *output.Streams
 }
 
 func newHarness(t *testing.T) *harness {
@@ -208,7 +221,7 @@ func (h *harness) factory() *Factory {
 	if h.secret != "" {
 		streams.SetSecretReader(func() ([]byte, error) { return []byte(h.secret), nil })
 	}
-	h.stdout, h.stderr = stdout, stderr
+	h.stdout, h.stderr, h.streams = stdout, stderr, streams
 	return &Factory{
 		Version:     "4.0.0-test",
 		Streams:     streams,
@@ -264,6 +277,18 @@ func (h *harness) fails(code string, exit int, args ...string) output.ErrorRespo
 		h.t.Fatalf("onecli %s: %s/exit %d (%s), want %s/exit %d", strings.Join(args, " "), e.Code, got, e.Error, code, exit)
 	}
 	return e
+}
+
+// failsText runs a command line at a terminal that must fail with this
+// exit code, and returns the error line it wrote for the person.
+func (h *harness) failsText(exit int, args ...string) string {
+	h.t.Helper()
+	got := h.run(args...)
+	line, _, _ := strings.Cut(h.stderr.String(), "\n")
+	if got != exit || !strings.HasPrefix(line, "✗ ") {
+		h.t.Fatalf("onecli %s: exit %d, stderr %q; want exit %d and a ✗ line", strings.Join(args, " "), got, h.stderr, exit)
+	}
+	return strings.TrimPrefix(line, "✗ ")
 }
 
 // agentEnv points every agent path at temp folders and clears the

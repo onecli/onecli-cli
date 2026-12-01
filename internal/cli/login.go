@@ -154,8 +154,9 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 	me, err := api.New(host, key).WhoAmI(ctx)
 	if err != nil {
 		if api.IsStatus(err, http.StatusUnauthorized) {
-			return loginResult{}, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-				msg: "the server did not accept this key", action: makeKeyAction}
+			// ERROR, as in 3.x: signing in again would not help.
+			return loginResult{}, &cliError{code: exitcode.CodeError, exit: exitcode.Error,
+				msg: "invalid API key: the server rejected this key", action: makeKeyAction}
 		}
 		return loginResult{}, fmt.Errorf("could not check the API key: %w", err)
 	}

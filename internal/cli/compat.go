@@ -393,7 +393,7 @@ func newRemovedCmd(name, instead string) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return &cliError{code: exitcode.CodeRemoved, exit: exitcode.Error,
 				msg:    "'" + cmd.CommandPath() + "' was removed in OneCLI CLI 4.0",
-				action: instead + ". For a OneCLI 2.x server, install CLI 3.x: curl -fsSL onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh"}
+				action: instead + ". For a OneCLI 2.x server, install CLI 3.x: curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh"}
 		},
 	}
 }

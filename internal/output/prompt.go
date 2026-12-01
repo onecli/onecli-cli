@@ -60,7 +60,11 @@ const MaxSecretBytes = 64 << 10
 // file or a pipe keeps its spaces; only the final line ending is dropped.
 // The value is never written anywhere by this function.
 func (s *Streams) ReadSecret(prompt string) (string, error) {
-	if s.inTTY && s.readSecret != nil {
+	if s.inTTY {
+		if s.readSecret == nil {
+			// Reading the terminal itself would echo the value.
+			return "", errors.New("cannot read a hidden value from this terminal: give it on standard input")
+		}
 		if _, err := fmt.Fprint(s.Err, prompt); err != nil {
 			return "", err
 		}
