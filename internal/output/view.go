@@ -215,7 +215,7 @@ func decode(v any) (any, error) {
 
 // lookup reads a dotted key from a decoded object.
 func lookup(v any, key string) any {
-	for _, part := range strings.Split(key, ".") {
+	for part := range strings.SplitSeq(key, ".") {
 		obj, ok := v.(map[string]any)
 		if !ok {
 			return nil

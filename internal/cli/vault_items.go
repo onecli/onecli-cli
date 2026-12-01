@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v4/internal/api"
@@ -219,11 +220,11 @@ Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
 // newItem builds the request from the flags, with the value still unread.
 func (o *addItemOptions) newItem() (api.NewItem, error) {
 	if o.Provider != "" {
-		if !contains(llmProviders, o.Provider) {
+		if !slices.Contains(llmProviders, o.Provider) {
 			return api.NewItem{}, validationErr("invalid provider: use " + strings.Join(llmProviders, " or "))
 		}
 		if o.Name != "" {
-			if err := checkVaultName(o.Name); err != nil {
+			if err := checkName(o.Name); err != nil {
 				return api.NewItem{}, err
 			}
 		}
@@ -232,7 +233,7 @@ func (o *addItemOptions) newItem() (api.NewItem, error) {
 	if o.Name == "" {
 		return api.NewItem{}, validationErr("an API key needs --name")
 	}
-	if err := checkVaultName(o.Name); err != nil {
+	if err := checkName(o.Name); err != nil {
 		return api.NewItem{}, err
 	}
 	if strings.TrimSpace(o.Host) == "" || strings.ContainsAny(o.Host, " /\t") || len(o.Host) > 1000 {
@@ -316,15 +317,6 @@ func (o *addItemOptions) run(cmd *cobra.Command) error {
 	return f.Printer().Print(toItemOut(it), changedItem("Added"))
 }
 
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
 func newItemsRenameCmd(f *Factory) *cobra.Command {
 	var name string
 	var dryRun bool
@@ -337,7 +329,7 @@ func newItemsRenameCmd(f *Factory) *cobra.Command {
 			if err := checkID(args[0]); err != nil {
 				return err
 			}
-			if err := checkVaultName(name); err != nil {
+			if err := checkName(name); err != nil {
 				return err
 			}
 			return changeItem(cmd, f, args[0], api.ItemChange{Name: name}, dryRun, "Renamed")
@@ -420,13 +412,10 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			if dryRun {
 				return f.Printer().DryRun("Would delete the item", map[string]any{"method": "DELETE", "path": "/v2/items/" + id})
 			}
-			question := "Delete item " + id + "? Agents can no longer use it."
-			if f.canPrompt() && !yes {
-				if it, err := client.Item(cmd.Context(), id); err == nil {
-					question = "Delete " + quote(it.Name) + " (" + id + ")? Agents can no longer use it."
-				}
-			}
-			if err := f.confirm(yes, question); err != nil {
+			if err := f.confirmNamed(yes, "Delete", "item", id, "Agents can no longer use it.", func() (string, error) {
+				it, err := client.Item(cmd.Context(), id)
+				return it.Name, err
+			}); err != nil {
 				return err
 			}
 			if err := client.DeleteItem(cmd.Context(), id); err != nil {

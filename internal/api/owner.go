@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 )
@@ -205,9 +206,7 @@ const maxPages = 100
 func listAll[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
 	rows := []T{}
 	q := url.Values{}
-	for k, v := range query {
-		q[k] = v
-	}
+	maps.Copy(q, query)
 	q.Set("limit", "100")
 	seen := map[string]bool{}
 	for range maxPages {

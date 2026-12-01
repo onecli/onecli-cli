@@ -109,7 +109,7 @@ func (p *Printer) DryRun(description string, payload any) error {
 			if r.Payload != nil {
 				data, err := encodeJSON(r.Payload, true)
 				if err == nil {
-					for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+					for line := range strings.SplitSeq(strings.TrimRight(string(data), "\n"), "\n") {
 						b.WriteString("  " + line + "\n")
 					}
 				}
@@ -240,7 +240,7 @@ func keepObjectFields(data json.RawMessage, fields []string) (json.RawMessage, e
 // ParseFields splits a --fields value into its names.
 func ParseFields(value string) []string {
 	var fields []string
-	for _, f := range strings.Split(value, ",") {
+	for f := range strings.SplitSeq(value, ",") {
 		if f = strings.TrimSpace(f); f != "" {
 			fields = append(fields, f)
 		}

@@ -41,9 +41,10 @@ func checkIDs(ids ...string) error {
 	return nil
 }
 
-// validName checks an agent's or a token's name: optional, at most 64
-// characters, no quote, backslash or control character.
-func validName(name string) error {
+// checkAgentName checks an agent's name, or the name a connect token gives
+// the agent it makes: optional, at most 64 characters, no quote, backslash
+// or control character.
+func checkAgentName(name string) error {
 	if name == "" {
 		return nil
 	}
@@ -64,9 +65,9 @@ func validName(name string) error {
 	return nil
 }
 
-// checkVaultName applies the server's rule early: 1 to 255 characters and
-// no control character.
-func checkVaultName(name string) error {
+// checkName checks a vault's or an item's name early, with the server's
+// rule: 1 to 255 characters and no control character.
+func checkName(name string) error {
 	if name == "" || len([]rune(name)) > 255 {
 		return validationErr("invalid name: use 1 to 255 characters")
 	}

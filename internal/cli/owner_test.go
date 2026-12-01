@@ -118,11 +118,13 @@ func TestDestructiveCommandsAskFirst(t *testing.T) {
 	cases := []struct {
 		args  []string
 		route string
+		// asks is what the question names: what is about to be lost.
+		asks string
 	}{
-		{[]string{"vaults", "delete", "Production"}, "DELETE /v2/vaults/vlt_2"},
-		{[]string{"vaults", "items", "delete", "itm_2"}, "DELETE /v2/items/itm_2"},
-		{[]string{"agents", "disconnect", "agt_1"}, "DELETE /v2/agents/agt_1"},
-		{[]string{"keys", "revoke", "key_1"}, "DELETE /v2/keys/key_1"},
+		{[]string{"vaults", "delete", "Production"}, "DELETE /v2/vaults/vlt_2", `Delete vault "Production" with its 1 item`},
+		{[]string{"vaults", "items", "delete", "itm_2"}, "DELETE /v2/items/itm_2", `Delete "Stripe" (itm_2)? Agents can no longer use it.`},
+		{[]string{"agents", "disconnect", "agt_1"}, "DELETE /v2/agents/agt_1", `Disconnect "laptop" (agt_1)? Its credential stops working at once.`},
+		{[]string{"keys", "revoke", "key_1"}, "DELETE /v2/keys/key_1", `Revoke "CLI" (key_1)? Every call made with it fails from now on.`},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -142,6 +144,9 @@ func TestDestructiveCommandsAskFirst(t *testing.T) {
 			}
 			if !strings.Contains(h.stderr.String(), "? ") || !strings.Contains(h.stderr.String(), "[y/N]") {
 				t.Fatalf("no question asked: %s", h.stderr)
+			}
+			if !strings.Contains(h.stderr.String(), tc.asks) {
+				t.Fatalf("the question does not name it: %s", h.stderr)
 			}
 
 			// --json means a program reads the answer: never ask.
@@ -175,6 +180,19 @@ func TestDestructiveCommandsAskFirst(t *testing.T) {
 				t.Fatalf("--yes: %d deletes, %s", deletes(h2), h2.stdout)
 			}
 		})
+	}
+}
+
+// When the name cannot be read, the question still says what goes, by id.
+func TestConfirmNamesByIDWhenTheNameIsUnreadable(t *testing.T) {
+	h := ownerHarness(t).terminal()
+	h.in = "n\n"
+	if code := h.run("vaults", "items", "delete", "itm_gone"); code != exitcode.Error {
+		t.Fatalf("exit %d", code)
+	}
+	want := "Delete item itm_gone? Agents can no longer use it."
+	if !strings.Contains(h.stderr.String(), want) {
+		t.Fatalf("want %q in: %s", want, h.stderr)
 	}
 }
 

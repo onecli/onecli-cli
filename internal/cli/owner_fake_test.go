@@ -11,36 +11,34 @@ import (
 
 // The owner fixtures: what a person signed in with testKey sees.
 
-func ptr[T any](v T) *T { return &v }
-
 var (
 	fixVaults = []api.Vault{
-		{ID: "vlt_1", Name: "Personal", Slug: ptr("personal"), Personal: true, ItemCount: 2, AgentCount: 1, MemberCount: 1, CreatedAt: "2026-11-01T10:00:00Z"},
-		{ID: "vlt_2", Name: "Production", Slug: ptr("production"), ItemCount: 1, AgentCount: 0, MemberCount: 3, CreatedAt: "2026-11-02T10:00:00Z", LastUsedAt: ptr("2026-11-30T10:00:00Z")},
-		{ID: "vlt_3", Name: "Shared", Slug: ptr("shared-a"), CreatedAt: "2026-11-03T10:00:00Z"},
-		{ID: "vlt_4", Name: "Shared", Slug: ptr("shared-b"), CreatedAt: "2026-11-04T10:00:00Z"},
+		{ID: "vlt_1", Name: "Personal", Slug: new("personal"), Personal: true, ItemCount: 2, AgentCount: 1, MemberCount: 1, CreatedAt: "2026-11-01T10:00:00Z"},
+		{ID: "vlt_2", Name: "Production", Slug: new("production"), ItemCount: 1, AgentCount: 0, MemberCount: 3, CreatedAt: "2026-11-02T10:00:00Z", LastUsedAt: new("2026-11-30T10:00:00Z")},
+		{ID: "vlt_3", Name: "Shared", Slug: new("shared-a"), CreatedAt: "2026-11-03T10:00:00Z"},
+		{ID: "vlt_4", Name: "Shared", Slug: new("shared-b"), CreatedAt: "2026-11-04T10:00:00Z"},
 	}
 	fixItems = []api.Item{
-		{ID: "itm_1", VaultID: "vlt_1", Kind: "app", Name: "GitHub", Service: ptr("github"), Hosts: []string{"api.github.com"}, State: "working",
+		{ID: "itm_1", VaultID: "vlt_1", Kind: "app", Name: "GitHub", Service: new("github"), Hosts: []string{"api.github.com"}, State: "working",
 			PermissionSummary: &api.PermissionSummary{Allow: 3, Ask: 1}, Enabled: true, Version: 1, CreatedAt: "2026-11-05T10:00:00Z", RotatedAt: "2026-11-05T10:00:00Z"},
 		{ID: "itm_2", VaultID: "vlt_1", Kind: "api_key", Name: "Stripe", Hosts: []string{"api.stripe.com"}, State: "working",
-			Enabled: true, Version: 2, CreatedAt: "2026-11-06T10:00:00Z", RotatedAt: "2026-11-07T10:00:00Z", SentAs: ptr("Authorization: Bearer ••••••••"), AddedBy: &api.ItemAuthor{Name: "Ada"}},
+			Enabled: true, Version: 2, CreatedAt: "2026-11-06T10:00:00Z", RotatedAt: "2026-11-07T10:00:00Z", SentAs: new("Authorization: Bearer ••••••••"), AddedBy: &api.ItemAuthor{Name: "Ada"}},
 	}
 	fixAgents = []api.Agent{
-		{ID: "agt_1", Name: "laptop", VaultID: "vlt_1", Vault: &api.AgentVault{ID: "vlt_1", Name: "Personal", Personal: true}, Runtime: ptr("macos"),
-			Kind: ptr("claude"), Status: "active", CreatedAt: "2026-11-08T10:00:00Z", LastSeenAt: ptr("2026-11-30T09:00:00Z"),
-			CreatedBy: &api.AgentCreator{Via: "connect_token", Person: ptr("ada@example.com"), KeyName: ptr("CLI")}},
+		{ID: "agt_1", Name: "laptop", VaultID: "vlt_1", Vault: &api.AgentVault{ID: "vlt_1", Name: "Personal", Personal: true}, Runtime: new("macos"),
+			Kind: new("claude"), Status: "active", CreatedAt: "2026-11-08T10:00:00Z", LastSeenAt: new("2026-11-30T09:00:00Z"),
+			CreatedBy: &api.AgentCreator{Via: "connect_token", Person: new("ada@example.com"), KeyName: new("CLI")}},
 	}
 	fixTokens = []api.ConnectToken{
-		{ID: "ctk_1", VaultID: "vlt_2", Name: ptr("Release bot"), CreatedAt: "2026-11-30T10:00:00Z", ExpiresAt: "2026-11-30T10:15:00Z"},
+		{ID: "ctk_1", VaultID: "vlt_2", Name: new("Release bot"), CreatedAt: "2026-11-30T10:00:00Z", ExpiresAt: "2026-11-30T10:15:00Z"},
 	}
 	fixKeys = []api.Key{
-		{ID: "key_1", Name: "CLI", Permissions: []string{"vaults:read", "vaults:write"}, CreatedVia: "cli", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: ptr("2026-12-01T09:00:00Z")},
+		{ID: "key_1", Name: "CLI", Permissions: []string{"vaults:read", "vaults:write"}, CreatedVia: "cli", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z")},
 	}
 	fixMe = api.Me{
-		User:          api.MeUser{ID: "usr_1", Email: "ada@example.com", Name: ptr("Ada")},
+		User:          api.MeUser{ID: "usr_1", Email: "ada@example.com", Name: new("Ada")},
 		Organizations: []api.MeOrganization{{ID: "org_1", Name: "Acme", Slug: "acme", Role: "owner"}},
-		ActiveOrgID:   ptr("org_1"),
+		ActiveOrgID:   new("org_1"),
 	}
 )
 
@@ -83,7 +81,7 @@ func (f *fakeAPI) serveOwner() {
 
 	handle("GET /v2/vaults", func(w http.ResponseWriter, _ *http.Request) { page(w, fixVaults) })
 	handle("POST /v2/vaults", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 201, api.Vault{ID: "vlt_new", Name: body(r)["name"].(string), Slug: ptr("new"), MemberCount: 1, CreatedAt: "2026-12-01T10:00:00Z"})
+		writeJSON(w, 201, api.Vault{ID: "vlt_new", Name: body(r)["name"].(string), Slug: new("new"), MemberCount: 1, CreatedAt: "2026-12-01T10:00:00Z"})
 	})
 	handle("GET /v2/vaults/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if v, ok := findBy(fixVaults, func(v api.Vault) bool { return v.ID == r.PathValue("id") }); ok {

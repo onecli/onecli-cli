@@ -374,12 +374,12 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 
 	out := make([]string, 0, len(current)+len(serverEnv)+6)
 	for _, kv := range current {
-		i := strings.IndexByte(kv, '=')
-		if i < 0 {
+		before, _, ok := strings.Cut(kv, "=")
+		if !ok {
 			out = append(out, kv)
 			continue
 		}
-		if _, drop := stripKeys[kv[:i]]; drop {
+		if _, drop := stripKeys[before]; drop {
 			continue
 		}
 		out = append(out, kv)

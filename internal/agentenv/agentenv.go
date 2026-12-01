@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -478,10 +479,8 @@ func EnsureProfileLine(profile, envFile string) (bool, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("reading %s: %w", profile, err)
 	}
-	for _, l := range strings.Split(string(data), "\n") {
-		if l == line {
-			return false, nil
-		}
+	if slices.Contains(strings.Split(string(data), "\n"), line) {
+		return false, nil
 	}
 	f, err := os.OpenFile(profile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {

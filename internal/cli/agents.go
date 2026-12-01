@@ -122,7 +122,7 @@ func newAgentsRenameCmd(f *Factory) *cobra.Command {
 			if name == "" {
 				return validationErr("--name must not be empty")
 			}
-			if err := validName(name); err != nil {
+			if err := checkAgentName(name); err != nil {
 				return err
 			}
 			client, err := f.ownerClient()
@@ -173,13 +173,10 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			if dryRun {
 				return f.Printer().DryRun("Would disconnect the agent", map[string]any{"method": "DELETE", "path": "/v2/agents/" + id})
 			}
-			question := "Disconnect agent " + id + "?"
-			if f.canPrompt() && !yes {
-				if a, err := client.Agent(cmd.Context(), id); err == nil {
-					question = "Disconnect " + quote(a.Name) + " (" + id + ")? Its credential stops working at once."
-				}
-			}
-			if err := f.confirm(yes, question); err != nil {
+			if err := f.confirmNamed(yes, "Disconnect", "agent", id, "Its credential stops working at once.", func() (string, error) {
+				a, err := client.Agent(cmd.Context(), id)
+				return a.Name, err
+			}); err != nil {
 				return err
 			}
 			if err := client.DisconnectAgent(cmd.Context(), id); err != nil {

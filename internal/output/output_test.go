@@ -20,10 +20,8 @@ type row struct {
 
 var now = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
-func ptr(s string) *string { return &s }
-
 var rows = []row{
-	{ID: "v1", Name: "Production", Count: 3, On: true, Hosts: []string{"a.com", "b.com"}, LastUsed: ptr("2026-12-01T11:55:00Z")},
+	{ID: "v1", Name: "Production", Count: 3, On: true, Hosts: []string{"a.com", "b.com"}, LastUsed: new("2026-12-01T11:55:00Z")},
 	{ID: "v22", Name: "Dev", Count: 0, Hosts: nil},
 }
 

@@ -199,7 +199,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if o.Credential != "" && !agentenv.ValidCredential(o.Credential) {
 		return validationErr("that is not an agent credential")
 	}
-	if err := validName(o.Name); err != nil {
+	if err := checkAgentName(o.Name); err != nil {
 		return err
 	}
 	dir, err := agentenv.Dir()
@@ -297,8 +297,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 
 // connectFail explains the connect trade's refusals.
 func connectFail(err error) error {
-	var e *agentapi.Error
-	if errors.As(err, &e) {
+	if e, ok := errors.AsType[*agentapi.Error](err); ok {
 		switch {
 		case e.StatusCode == http.StatusUnauthorized:
 			return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
@@ -364,7 +363,7 @@ func (o *signupOptions) run(ctx context.Context) error {
 	if err := f.checkPlatform(); err != nil {
 		return err
 	}
-	if err := validName(o.Name); err != nil {
+	if err := checkAgentName(o.Name); err != nil {
 		return err
 	}
 	if err := checkLabel("kind", o.Kind); err != nil {

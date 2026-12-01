@@ -116,7 +116,7 @@ func newVaultsCreateCmd(f *Factory) *cobra.Command {
 		Example: `  onecli vaults create --name Production`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := checkVaultName(name); err != nil {
+			if err := checkName(name); err != nil {
 				return err
 			}
 			client, err := f.ownerClient()
@@ -151,7 +151,7 @@ func newVaultsRenameCmd(f *Factory) *cobra.Command {
   onecli vaults rename vlt_123 --name "Team keys"`,
 		Args: exactArgs("<vault>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkVaultName(name); err != nil {
+			if err := checkName(name); err != nil {
 				return err
 			}
 			client, err := f.ownerClient()

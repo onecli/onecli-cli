@@ -96,7 +96,7 @@ func (f *Factory) createToken(ctx context.Context, o *tokenOptions, byName bool)
 			return nil, err
 		}
 	}
-	if err := validName(o.Name); err != nil {
+	if err := checkAgentName(o.Name); err != nil {
 		return nil, err
 	}
 	if err := checkLabel("provider", o.Provider); err != nil {

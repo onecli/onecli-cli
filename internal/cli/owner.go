@@ -31,6 +31,20 @@ func (f *Factory) confirm(yes bool, question string) error {
 	return nil
 }
 
+// confirmNamed asks "<verb> <what>? <outcome>" before a change that cannot
+// be undone. When a person will be asked, <what> is the resource's name
+// read with name, so they see what they are about to lose; else, or when
+// it cannot be read, it is "<kind> <id>".
+func (f *Factory) confirmNamed(yes bool, verb, kind, id, outcome string, name func() (string, error)) error {
+	what := kind + " " + id
+	if f.canPrompt() && !yes {
+		if n, err := name(); err == nil {
+			what = quote(n) + " (" + id + ")"
+		}
+	}
+	return f.confirm(yes, verb+" "+what+"? "+outcome)
+}
+
 // resolveVault finds the vault ref names: its id, else its exact name or
 // slug. Never a guess: a name two vaults share is an error that lists them.
 func resolveVault(ctx context.Context, client *api.Client, ref string) (api.Vault, error) {

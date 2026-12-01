@@ -161,8 +161,7 @@ func TestNetworkErrorsReadPlainly(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not connect to the OneCLI API at "+addr) {
 		t.Fatalf("err = %v", err)
 	}
-	var nf *networkFailure
-	if errors.As(err, &nf) {
+	if _, ok := errors.AsType[*networkFailure](err); ok {
 		t.Error("the internal retry marker leaked out of the client")
 	}
 }

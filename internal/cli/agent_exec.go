@@ -232,8 +232,7 @@ func (o *execOptions) run(ctx context.Context) error {
 	cmd.Env = childEnv(cfg, caPath, true)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = f.Streams.In, f.Streams.Out, f.Streams.Err
 	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return &exitStatus{code: ee.ExitCode()}
 		}
 		return fmt.Errorf("could not start %s: %w", args[0], err)

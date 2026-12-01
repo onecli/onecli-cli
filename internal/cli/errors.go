@@ -76,15 +76,13 @@ func agentFail(err error) error {
 // ownerFail maps an error from a person's calls onto a CLI error: a 401
 // means signing in again.
 func ownerFail(err error) error {
-	var ae *agentapi.Error
-	if errors.As(err, &ae) {
+	if ae, ok := errors.AsType[*agentapi.Error](err); ok {
 		if ae.StatusCode == http.StatusUnauthorized {
 			return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: ae.Message, action: "onecli login"}
 		}
 		return agentFail(err)
 	}
-	var apiErr *api.APIError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*api.APIError](err); ok {
 		return apiFail(apiErr)
 	}
 	if errors.Is(err, api.ErrKeysUnsupported) {
@@ -124,8 +122,7 @@ func (f *Factory) report(ctx context.Context, err error) int {
 		return exitcode.Success
 	}
 	p := f.Printer()
-	var child *exitStatus
-	if errors.As(err, &child) {
+	if child, ok := errors.AsType[*exitStatus](err); ok {
 		return child.code
 	}
 	if ctx.Err() != nil && errors.Is(err, context.Canceled) {

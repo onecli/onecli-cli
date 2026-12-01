@@ -108,13 +108,10 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			if dryRun {
 				return f.Printer().DryRun("Would revoke the key", map[string]any{"method": "DELETE", "path": "/v2/keys/" + id})
 			}
-			question := "Revoke key " + id + "? Every call made with it fails from now on."
-			if f.canPrompt() && !yes {
-				if k, err := client.Key(cmd.Context(), id); err == nil {
-					question = "Revoke " + quote(k.Name) + " (" + id + ")? Every call made with it fails from now on."
-				}
-			}
-			if err := f.confirm(yes, question); err != nil {
+			if err := f.confirmNamed(yes, "Revoke", "key", id, "Every call made with it fails from now on.", func() (string, error) {
+				k, err := client.Key(cmd.Context(), id)
+				return k.Name, err
+			}); err != nil {
 				return err
 			}
 			if err := client.RevokeKey(cmd.Context(), id); err != nil {
