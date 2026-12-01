@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.4.0](https://github.com/onecli/onecli-cli/compare/v3.3.0...v3.4.0) (2026-12-01)
+
+
+### Features
+
+* onecli 3.4, readable text for people and JSON for programs ([#138](https://github.com/onecli/onecli-cli/issues/138)) ([b8c3aac](https://github.com/onecli/onecli-cli/commit/b8c3aacfe9942c0a0fa6b303316833790156a3b9))
+
 ## [3.3.0](https://github.com/onecli/onecli-cli/compare/v3.2.0...v3.3.0) (2026-12-01)
 
 
