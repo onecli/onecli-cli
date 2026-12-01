@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // The checks on what a person or an agent types, run before any call, so a

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/api"
 )
 
 // oldContainerConfig answers GET /v1/container-config the way an older

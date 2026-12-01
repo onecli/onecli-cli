@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
 // Client calls the OneCLI API with a person's API key, or none.

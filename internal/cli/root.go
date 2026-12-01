@@ -8,9 +8,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/onecli/onecli-cli/v4/internal/clientid"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
 )
 

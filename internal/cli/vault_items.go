@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
 )
 

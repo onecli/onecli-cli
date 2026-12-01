@@ -11,7 +11,7 @@ out. You manage the vaults, keys and agents from the same command.
 curl -fsSL https://onecli.sh/cli/install | sh
 ```
 
-Pin a version with `ONECLI_VERSION`, for example to stay on 3.x:
+Pin a version with `ONECLI_VERSION`, for example to stay on 3.2:
 
 ```bash
 curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
@@ -21,7 +21,7 @@ Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli
 or build it:
 
 ```bash
-go install github.com/onecli/onecli-cli/v4/cmd/onecli@latest
+go install github.com/onecli/onecli-cli/v3/cmd/onecli@latest
 ```
 
 ## Quick start
@@ -122,23 +122,24 @@ or an item, disconnecting an agent and revoking an API key ask first;
 where no one can answer (a script, CI, an agent, `--json`) they need
 `--yes`.
 
-## Upgrading from 3.x
+## What changed in 3.3
 
-4.0 is for OneCLI 3.0 servers. What changes:
+3.3 works with OneCLI 3.0 servers, as 3.0 to 3.2 do. What changed:
 
 - At a terminal, answers are text, not JSON. Piped, they are JSON as
   before, compact instead of indented. Use `--json` for JSON at a terminal.
-- `onecli vaults list` now lists your OneCLI vaults. In 3.x it listed
+- `onecli vaults list` now lists your OneCLI vaults. Before 3.3 it listed
   external vault connections, such as 1Password.
 - `manager …` is now `vaults`, `agents` and `tokens`; `auth login|logout|status|api-key`
   is now `login`, `logout`, `whoami` and `keys`. The old names still work,
-  print the 3.x JSON, and warn on stderr. They go in 5.0.
+  print the JSON they printed before, and warn on stderr. They go in 4.0.
 - The 2.x commands (`secrets`, `apps`, `projects`, `rules`, `policy`, `org`,
   `counts`, `migrate`, and the 2.x `agents` subcommands) are gone: each
-  says what replaced it. For a 2.x server, install CLI 3.x with
+  says what replaced it. For a 2.x server, install CLI 3.2 with
   `ONECLI_VERSION=3.2.0`.
 - `--quiet <key>` still works; `--fields <key>` is the JSON way.
-- The Go module is `github.com/onecli/onecli-cli/v4`.
+- The Go module is `github.com/onecli/onecli-cli/v3`, so `go install` gets
+  the latest 3.x.
 
 The agent commands (`connect`, `status`, `items`, `check`, `request`,
 `exec`, `run`, `attach`, `disconnect`) keep their names, flags and JSON.

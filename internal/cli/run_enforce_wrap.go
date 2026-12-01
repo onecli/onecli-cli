@@ -21,7 +21,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/onecli/onecli-cli/v4/internal/sandbox"
+	"github.com/onecli/onecli-cli/v3/internal/sandbox"
 )
 
 // rewriteProxyEnvToLoopback repoints every proxy URL in env at the

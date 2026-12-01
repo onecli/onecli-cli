@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentapi"
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/agentapi"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/spf13/cobra"
 )
 
@@ -87,7 +87,7 @@ func ownerFail(err error) error {
 	}
 	if errors.Is(err, api.ErrKeysUnsupported) {
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error(),
-			action: "this CLI needs OneCLI 3.0 or later; for an older server, install CLI 3.x"}
+			action: "this CLI needs OneCLI 3.0 or later; for an older server, install CLI 3.2"}
 	}
 	return err
 }

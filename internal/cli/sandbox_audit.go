@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/output"
-	"github.com/onecli/onecli-cli/v4/internal/sandbox"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/sandbox"
 	"github.com/spf13/cobra"
 )
 

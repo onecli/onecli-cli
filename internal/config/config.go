@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 const (

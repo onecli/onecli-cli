@@ -20,7 +20,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/sandbox"
+	"github.com/onecli/onecli-cli/v3/internal/sandbox"
 )
 
 func TestLiveEnforceWrapBypasses(t *testing.T) {

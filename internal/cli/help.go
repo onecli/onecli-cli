@@ -4,8 +4,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )

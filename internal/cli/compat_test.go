@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
-// The 3.x names keep working: same flags, JSON even at a terminal, and a
+// The names from before 3.3 keep working: same flags, JSON even at a terminal, and a
 // note on stderr that names the new command.
 func TestCompatAliasesPrintJSONAndWarn(t *testing.T) {
 	cases := []struct {
@@ -31,7 +31,7 @@ func TestCompatAliasesPrintJSONAndWarn(t *testing.T) {
 			if !json.Valid(h.stdout.Bytes()) {
 				t.Fatalf("not JSON at a terminal: %s", h.stdout)
 			}
-			want := "'onecli " + strings.Join(cmdWords(tc.args), " ") + "' is deprecated and will be removed in 5.0: use '" + tc.next + "'"
+			want := "'onecli " + strings.Join(cmdWords(tc.args), " ") + "' is deprecated and will be removed in 4.0: use '" + tc.next + "'"
 			if !strings.Contains(h.stderr.String(), want) {
 				t.Fatalf("stderr = %q, want %q", h.stderr, want)
 			}
@@ -49,7 +49,7 @@ func cmdWords(args []string) []string {
 	return args
 }
 
-// The 3.x shapes, key for key: scripts read them.
+// The 3.2 shapes, key for key: scripts read them.
 func TestCompatShapes(t *testing.T) {
 	h := ownerHarness(t)
 	h.ok("manager", "vaults", "list")
@@ -124,10 +124,10 @@ func TestCompatLoginForms(t *testing.T) {
 
 func TestCompatRefusals(t *testing.T) {
 	h := ownerHarness(t)
-	// 3.x refused an empty value before anything else.
+	// 3.2 refused an empty value before anything else.
 	h.fails(exitcode.CodeValidation, exitcode.Error, "manager", "tokens", "list", "--vault", "")
 	h.fails(exitcode.CodeValidation, exitcode.Error, "manager", "agents", "disconnect", "--id", "")
-	// The aliases take ids only, as in 3.x.
+	// The aliases take ids only, as in 3.2.
 	h.fails(exitcode.CodeValidation, exitcode.Error, "manager", "tokens", "create", "--vault", "../x")
 	// A key cannot make a key.
 	e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "auth", "regenerate-api-key")
@@ -138,7 +138,7 @@ func TestCompatRefusals(t *testing.T) {
 	if len(h.api.callsTo("DELETE /v2/keys/key_1")) != 1 {
 		t.Fatal("not revoked")
 	}
-	// 3.x deletes never asked.
+	// 3.2 deletes never asked.
 	h.ok("manager", "agents", "disconnect", "--id", "agt_1")
 	if len(h.api.callsTo("DELETE /v2/agents/agt_1")) != 1 {
 		t.Fatal("not disconnected")
@@ -159,7 +159,7 @@ func TestRemovedCommands(t *testing.T) {
 		{"auth", "update", "--name", "Ada"},
 	} {
 		e := h.fails(exitcode.CodeRemoved, exitcode.Error, args...)
-		if !strings.Contains(e.Error, "removed in OneCLI CLI 4.0") || !strings.Contains(e.Action, "ONECLI_VERSION=3.2.0") {
+		if !strings.Contains(e.Error, "removed in OneCLI CLI 3.3") || !strings.Contains(e.Action, "ONECLI_VERSION=3.2.0") {
 			t.Fatalf("%v: %+v", args, e)
 		}
 		h.mustNotContain(canary)

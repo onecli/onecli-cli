@@ -249,7 +249,7 @@ func ParseFields(value string) []string {
 }
 
 // Values writes the bare values of one key, one per line: of the answer,
-// or of each item of a list. Strings print unquoted. It is how the 3.x
+// or of each item of a list. Strings print unquoted. It is how the 3.2
 // --quiet <key> flag still works.
 func (p *Printer) Values(v any, key string) error {
 	data, err := decode(v)

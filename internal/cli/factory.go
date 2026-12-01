@@ -5,13 +5,13 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentapi"
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/auth"
-	"github.com/onecli/onecli-cli/v4/internal/config"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/output"
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/agentapi"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // Factory holds what commands depend on: the streams, the environment and

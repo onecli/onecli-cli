@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/api"
 )
 
 // The owner fixtures: what a person signed in with testKey sees.

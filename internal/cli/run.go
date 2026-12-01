@@ -18,11 +18,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/config"
-	"github.com/onecli/onecli-cli/v4/internal/output"
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 
 	"gopkg.in/yaml.v3"
@@ -87,7 +87,7 @@ gateway, so no call can skip it. Check that sandbox with
 	fl.BoolVar(&c.NoCA, "no-ca", false, "Do not write or set the OneCLI certificate")
 	fl.BoolVar(&c.Enforce, "enforce", false, "Sandbox the agent so its only way out is the gateway")
 	fl.BoolVar(&c.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
-	// --project did nothing in 3.x either; kept so old scripts still parse.
+	// --project did nothing in 3.2 either; kept so old scripts still parse.
 	fl.StringP("project", "p", "", "Unused")
 	_ = fl.MarkHidden("project")
 	return cmd

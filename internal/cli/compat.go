@@ -4,19 +4,19 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/output"
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
 // The hidden commands that keep old command lines working.
 //
-// `manager …` and `auth …` are the 3.x names: the skill the server serves,
-// the install script and old docs still use them. They take the same flags,
-// print the same JSON (always JSON, as in 3.x), and say on stderr what
-// replaced them. They go in 5.0.
+// `manager …` and `auth …` are the names from before 3.3: the skill the
+// server serves, the install script and old docs still use them. They take
+// the same flags, print the same JSON (always JSON, as in 3.2), and say on
+// stderr what replaced them. They go in 4.0.
 //
 // The 2.x commands are gone: each name answers REMOVED with where to go.
 
@@ -39,18 +39,18 @@ func addCompatCmds(f *Factory, root *cobra.Command) {
 }
 
 // compatGroup is a hidden group whose commands print JSON by default, as
-// in 3.x, and warn that they are deprecated.
+// in 3.2, and warn that they are deprecated.
 func compatGroup(f *Factory, use string, subs ...*cobra.Command) *cobra.Command {
-	cmd := newGroupCmd(use, "Deprecated: the 3.x names", subs...)
+	cmd := newGroupCmd(use, "Deprecated: the names from before 3.3", subs...)
 	cmd.Hidden = true
 	cmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		if err := f.prepare(cmd, output.ModeJSON); err != nil {
 			return err
 		}
 		if next := cmd.Annotations[replacedBy]; next != "" {
-			f.Printer().Warn("'" + cmd.CommandPath() + "' is deprecated and will be removed in 5.0: use '" + next + "'")
+			f.Printer().Warn("'" + cmd.CommandPath() + "' is deprecated and will be removed in 4.0: use '" + next + "'")
 		}
-		// 3.x refused an empty value for these, before anything else.
+		// 3.2 refused an empty value for these, before anything else.
 		return refuseEmpty(cmd, "vault", "id", "name", "provider")
 	}
 	return cmd
@@ -122,7 +122,7 @@ func managerAgentsList(f *Factory) *cobra.Command {
 	return cmd
 }
 
-// managerDelete is a 3.x delete: no question asked, as in 3.x.
+// managerDelete is a 3.2 delete: no question asked, as in 3.2.
 func (f *Factory) managerDelete(path, id string, dryRun bool, quiet string, del func(*api.Client) error) error {
 	client, err := f.ownerClient()
 	if err != nil {
@@ -236,7 +236,7 @@ func authLogin(f *Factory) *cobra.Command {
 			return validationErr("--no-open needs --browser")
 		}
 		if !cmd.Flags().Changed("api-key") {
-			// 3.x read the key from standard input when none was given:
+			// 3.2 read the key from standard input when none was given:
 			// one line, so nothing after it is taken from a pipe.
 			key, err := f.readKey()
 			if err != nil {
@@ -270,7 +270,7 @@ func authLogout(f *Factory) *cobra.Command {
 	})
 }
 
-// authStatusResult is the 3.x `auth status` answer. Scripts read its email.
+// authStatusResult is the 3.2 `auth status` answer. Scripts read its email.
 type authStatusResult struct {
 	Authenticated bool   `json:"authenticated"`
 	Email         string `json:"email,omitempty"`
@@ -279,7 +279,7 @@ type authStatusResult struct {
 
 func authStatus(f *Factory) *cobra.Command {
 	return compatCmd("status", "onecli whoami", func(cmd *cobra.Command) error {
-		// As in 3.x, with no key the server decides.
+		// As in 3.2, with no key the server decides.
 		me, err := api.New(f.APIHost(), f.PersonKey()).WhoAmI(cmd.Context())
 		if err != nil {
 			return ownerFail(err)
@@ -294,7 +294,7 @@ func authStatus(f *Factory) *cobra.Command {
 	})
 }
 
-// authKeysResult is the 3.x `auth api-key` answer: never a key's value.
+// authKeysResult is the 3.2 `auth api-key` answer: never a key's value.
 type authKeysResult struct {
 	Keys    []api.Key `json:"keys"`
 	MakeKey string    `json:"makeKey"`
@@ -330,7 +330,7 @@ func authRegenerate(f *Factory) *cobra.Command {
 	var dryRun bool
 	cmd := compatCmd("regenerate-api-key", "onecli keys revoke <key>", func(cmd *cobra.Command) error {
 		if revoke == "" {
-			// 3.x on a 3.0 server: a key cannot make a key.
+			// 3.2 on a 3.0 server: a key cannot make a key.
 			return &cliError{code: exitcode.CodeForbidden, exit: exitcode.Forbidden,
 				msg:    "this server makes a key only for a signed-in person, never for a key, so the CLI cannot make one",
 				action: makeKeyAction + ". To cut off a key: onecli keys revoke <id>"}
@@ -376,7 +376,7 @@ var removedCommands = []removedCommand{
 	{"migrate", "move to OneCLI Cloud from the dashboard"},
 }
 
-// removedAgentSubcommands are the 2.x `agents` subcommands with no 4.0 twin.
+// removedAgentSubcommands are the 2.x `agents` subcommands with no 3.3 twin.
 var removedAgentSubcommands = []string{
 	"get-default", "set-default", "create", "delete", "regenerate-token", "secrets",
 	"set-secrets", "set-secret-mode", "granular-access", "connections", "grants", "credentials",
@@ -392,8 +392,8 @@ func newRemovedCmd(name, instead string) *cobra.Command {
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return &cliError{code: exitcode.CodeRemoved, exit: exitcode.Error,
-				msg:    "'" + cmd.CommandPath() + "' was removed in OneCLI CLI 4.0",
-				action: instead + ". For a OneCLI 2.x server, install CLI 3.x: curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh"}
+				msg:    "'" + cmd.CommandPath() + "' was removed in OneCLI CLI 3.3",
+				action: instead + ". For a OneCLI 2.x server, install CLI 3.2: curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh"}
 		},
 	}
 }

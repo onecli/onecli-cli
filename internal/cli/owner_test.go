@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
 // Every owner command needs a key, and says how to get one.

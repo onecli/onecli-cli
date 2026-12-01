@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
 // On Windows, the commands that need a CA bundle stop before any call to

@@ -70,6 +70,6 @@ onecli keys list                                        # metadata only
 
 ## Older names
 
-`onecli manager …` and `onecli auth …` are the 3.x names. They still work and
-print the 3.x JSON, with a warning on stderr. Prefer `vaults`, `agents`,
-`tokens`, `login`, `whoami` and `keys`.
+`onecli manager …` and `onecli auth …` are the names from before 3.3. They
+still work and print the JSON they printed before, with a warning on stderr.
+Prefer `vaults`, `agents`, `tokens`, `login`, `whoami` and `keys`.

@@ -139,10 +139,10 @@ main() {
   echo ""
   "$INSTALL_DIR/$BINARY" version 2>/dev/null || echo "$BINARY installed successfully"
 
-  # 3.x names the vault list `manager vaults list`; 4.0 `vaults list`.
+  # 3.0 to 3.2 name the vault list `manager vaults list`; 3.3 on, `vaults list`.
   case "$VERSION" in
-    1.*|2.*|3.*) VAULTS_LIST="onecli manager vaults list" ;;
-    *)           VAULTS_LIST="onecli vaults list        " ;;
+    1.*|2.*|3.0.*|3.1.*|3.2.*) VAULTS_LIST="onecli manager vaults list" ;;
+    *)                         VAULTS_LIST="onecli vaults list        " ;;
   esac
 
   echo ""

@@ -14,7 +14,7 @@ func addDryRunFlag(cmd *cobra.Command, dryRun *bool) {
 	cmd.Flags().BoolVar(dryRun, "dry-run", false, "Show the request that would be sent, without sending it")
 }
 
-// addQuietFlag adds the 3.x --quiet <key> flag, hidden: it prints the bare
+// addQuietFlag adds the 3.2 --quiet <key> flag, hidden: it prints the bare
 // values of one key. --fields <key> is the JSON way to the same answer.
 func addQuietFlag(cmd *cobra.Command, quiet *string) {
 	cmd.Flags().StringVar(quiet, "quiet", "", "Print only the bare values of this key")

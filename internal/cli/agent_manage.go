@@ -11,10 +11,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentapi"
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/output"
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/agentapi"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 

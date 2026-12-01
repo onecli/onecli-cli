@@ -4,9 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // confirm asks before a change that cannot be undone. With --yes it does
@@ -106,10 +106,10 @@ func resolveVaultID(ctx context.Context, client *api.Client, ref string) (string
 func quote(s string) string { return "\"" + s + "\"" }
 
 // The JSON the owner commands print: snake_case, like every command, and
-// never a secret. The `manager` aliases print exactly the 3.x shapes, so
+// never a secret. The `manager` aliases print exactly the 3.2 shapes, so
 // the new commands only add keys to them.
 
-// vaultOut is a vault as `manager vaults list` printed it in 3.x.
+// vaultOut is a vault as `manager vaults list` printed it in 3.2.
 type vaultOut struct {
 	ID         string  `json:"id"`
 	Name       string  `json:"name"`
@@ -142,7 +142,7 @@ type agentCreatorOut struct {
 	KeyName *string `json:"key_name"`
 }
 
-// agentOut is an agent as `manager agents list` printed it in 3.x.
+// agentOut is an agent as `manager agents list` printed it in 3.2.
 type agentOut struct {
 	ID         string           `json:"id"`
 	Name       string           `json:"name"`

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/sandbox"
+	"github.com/onecli/onecli-cli/v3/internal/sandbox"
 )
 
 // Platform support is the sandbox package's concern now; this asserts the

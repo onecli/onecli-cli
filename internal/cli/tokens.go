@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
 )
 
@@ -88,7 +88,7 @@ expires after --expires-in.
 }
 
 // createToken makes a connect token. With --dry-run it prints the request
-// instead, and returns no token. byName lets --vault be a name; the 3.x
+// instead, and returns no token. byName lets --vault be a name; the 3.2
 // alias takes an id only.
 func (f *Factory) createToken(ctx context.Context, o *tokenOptions, byName bool) (*createdTokenOut, error) {
 	if !byName {

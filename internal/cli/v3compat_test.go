@@ -10,18 +10,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 )
 
-// TestSameAnswersAs3x runs each 3.x command line through a 3.x binary and
+// TestSameAnswersAs3x runs each command line from before 3.3 through a 3.2 binary and
 // through this CLI, against the same fake server, and wants the same JSON
-// and exit code. It runs when ONECLI_V3_BIN names a 3.x binary:
+// and exit code. It runs when ONECLI_V3_BIN names a 3.2 binary:
 //
 //	ONECLI_V3_BIN=/path/to/onecli-3.2.0 go test ./internal/cli -run SameAnswersAs3x
 func TestSameAnswersAs3x(t *testing.T) {
 	bin := os.Getenv("ONECLI_V3_BIN")
 	if bin == "" {
-		t.Skip("set ONECLI_V3_BIN to a 3.x onecli binary")
+		t.Skip("set ONECLI_V3_BIN to a 3.2 onecli binary")
 	}
 	cases := []struct {
 		name  string
@@ -89,21 +89,21 @@ func TestSameAnswersAs3x(t *testing.T) {
 
 			newCode := h.run(tc.args...)
 			if newCode != oldCode {
-				t.Errorf("exit %d, 3.x exit %d\n3.x stderr: %s\nstderr: %s", newCode, oldCode, oldErr.String(), h.stderr)
+				t.Errorf("exit %d, 3.2 exit %d\n3.2 stderr: %s\nstderr: %s", newCode, oldCode, oldErr.String(), h.stderr)
 			}
 			if !sameJSON(withoutProse(oldOut.Bytes()), withoutProse(h.stdout.Bytes())) {
-				t.Errorf("stdout differs\n3.x: %s\nnow: %s", oldOut.String(), h.stdout)
+				t.Errorf("stdout differs\n3.2: %s\nnow: %s", oldOut.String(), h.stdout)
 			}
 			if oldCode != 0 {
 				if o, n := errorCode(oldErr.String()), errorCode(h.stderr.String()); o != n {
-					t.Errorf("error code %q, 3.x %q\n3.x: %s\nnow: %s", n, o, oldErr.String(), h.stderr)
+					t.Errorf("error code %q, 3.2 %q\n3.2: %s\nnow: %s", n, o, oldErr.String(), h.stderr)
 				}
 			}
 		})
 	}
 }
 
-// withoutProse drops what 3.x and 4.0 may word differently: the hint 3.x
+// withoutProse drops what 3.2 and 3.3 may word differently: the hint 3.x
 // added to some answers (it named the API host as if it were the
 // dashboard), and the text of advice. Every other key and value must match.
 func withoutProse(out []byte) []byte {
@@ -130,8 +130,8 @@ func sameJSON(a, b []byte) bool {
 	return reflect.DeepEqual(va, vb)
 }
 
-// errorCode is the code of the JSON error on stderr: all of it in 3.x
-// (indented), its last line in 4.0 (after any warning).
+// errorCode is the code of the JSON error on stderr: all of it in 3.2
+// (indented), its last line in 3.3 (after any warning).
 func errorCode(stderr string) string {
 	var e struct{ Code string }
 	if json.Unmarshal([]byte(stderr), &e) == nil {

@@ -20,8 +20,8 @@ Before a PR: `gofmt -l .` is empty, `go vet ./...`, `golangci-lint run ./...`
 and `go test -race ./...` pass. Help text is pinned in
 `internal/cli/testdata/help/`: after changing it on purpose, run
 `go test ./internal/cli -run HelpGolden -update` and review the diff.
-`ONECLI_V3_BIN=<a 3.x binary> go test ./internal/cli -run SameAnswersAs3x`
-checks the 3.x command lines still answer exactly as 3.x did.
+`ONECLI_V3_BIN=<a 3.2 binary> go test ./internal/cli -run SameAnswersAs3x`
+checks the command lines from before 3.3 still answer exactly as 3.2 did.
 
 ## Layout
 
@@ -35,7 +35,7 @@ internal/cli/        # the command tree, one file per command family
   help.go            #   help layout and topics (output, exit-codes, environment)
   agent_*.go run*.go #   agent commands: connect, status, items, check, request, exec, run, attach, disconnect
   vaults.go vault_items.go agents.go tokens.go keys.go login.go  # owner commands
-  compat.go          #   hidden 3.x aliases (manager …, auth …) and 2.x REMOVED stubs
+  compat.go          #   hidden aliases from before 3.3 (manager …, auth …) and 2.x REMOVED stubs
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key)
 internal/agentapi/   # client for an agent's own calls (agent credential)
@@ -78,9 +78,9 @@ internal/validate/   # checks at the boundary: ids, URLs, keys, control characte
   value is a `VALIDATION_ERROR` and is never sent.
 - A `<vault>` argument is an id, or an exact name or slug
   (`resolveVault`): never a guess; a shared name is a `CONFLICT`.
-- Agent commands keep their 3.x names, flags and JSON: the server's skill
-  and scripts run them. The `manager`/`auth` aliases print the 3.x shapes
-  exactly; change them only with a test against a 3.x binary.
+- Agent commands keep their 3.2 names, flags and JSON: the server's skill
+  and scripts run them. The `manager`/`auth` aliases print the 3.2 shapes
+  exactly; change them only with a test against a 3.2 binary.
 - Every visible command has a one-line `Short` (no full stop), a `Long`
   when there is more to say, an `Example`, and lines under 80 columns.
 

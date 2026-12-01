@@ -5,7 +5,7 @@ package main
 import (
 	"os"
 
-	"github.com/onecli/onecli-cli/v4/internal/cli"
+	"github.com/onecli/onecli-cli/v3/internal/cli"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".

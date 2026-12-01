@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/agentapi"
-	"github.com/onecli/onecli-cli/v4/internal/agentenv"
-	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/agentapi"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 )
 
 const (
@@ -225,7 +225,7 @@ func (h *harness) factory() *Factory {
 	}
 	h.stdout, h.stderr, h.streams = stdout, stderr, streams
 	return &Factory{
-		Version:     "4.0.0-test",
+		Version:     "3.3.0-test",
 		Streams:     streams,
 		Getenv:      os.Getenv,
 		GOOS:        h.goos,

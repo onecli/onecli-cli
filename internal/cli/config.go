@@ -3,9 +3,9 @@ package cli
 import (
 	"errors"
 
-	"github.com/onecli/onecli-cli/v4/internal/config"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
 )
 

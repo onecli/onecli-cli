@@ -1,4 +1,4 @@
-module github.com/onecli/onecli-cli/v4
+module github.com/onecli/onecli-cli/v3
 
 go 1.26.0
 

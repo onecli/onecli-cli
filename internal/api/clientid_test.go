@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v4/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
 // The header rides on both transports buildHTTPClient can pick, and on the

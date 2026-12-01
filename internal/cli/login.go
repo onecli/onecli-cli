@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/onecli/onecli-cli/v4/internal/api"
-	"github.com/onecli/onecli-cli/v4/internal/auth"
-	"github.com/onecli/onecli-cli/v4/internal/exitcode"
-	"github.com/onecli/onecli-cli/v4/internal/output"
-	"github.com/onecli/onecli-cli/v4/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
-// loginResult is what a sign-in prints, as in 3.x.
+// loginResult is what a sign-in prints, as in 3.2.
 type loginResult struct {
 	Status    string `json:"status"`
 	Email     string `json:"email,omitempty"`
@@ -153,7 +153,7 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 	me, err := api.New(host, key).WhoAmI(ctx)
 	if err != nil {
 		if api.IsStatus(err, http.StatusUnauthorized) {
-			// ERROR, as in 3.x: signing in again would not help.
+			// ERROR, as in 3.2: signing in again would not help.
 			return loginResult{}, &cliError{code: exitcode.CodeError, exit: exitcode.Error,
 				msg: "invalid API key: the server rejected this key", action: makeKeyAction}
 		}

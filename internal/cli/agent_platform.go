@@ -1,6 +1,6 @@
 package cli
 
-import "github.com/onecli/onecli-cli/v4/internal/exitcode"
+import "github.com/onecli/onecli-cli/v3/internal/exitcode"
 
 // msgWindowsUnsupported is shown by connect, signup, exec and run on Windows.
 // The CA bundle those commands write needs the system root certificates as
