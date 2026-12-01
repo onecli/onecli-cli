@@ -13,13 +13,15 @@ import (
 	"github.com/onecli/onecli-cli/pkg/output"
 )
 
-// ManagerSandboxCmd is `onecli manager sandbox`: the free hosted demo
-// sandbox of the signed-in person, over /v2/demo-sandbox.
-type ManagerSandboxCmd struct {
-	Create ManagerSandboxCreateCmd `cmd:"" help:"Start your free demo sandbox, or return the one already running. Can take about a minute."`
-	Status ManagerSandboxStatusCmd `cmd:"" help:"Show your live demo sandbox."`
-	Exec   ManagerSandboxExecCmd   `cmd:"" help:"Run one shell command in your demo sandbox. Exits with that command's exit code."`
-	Delete ManagerSandboxDeleteCmd `cmd:"" help:"End your demo sandbox."`
+// DemoCmd is `onecli demo`: the free hosted demo sandbox of the signed-in
+// person, over /v2/demo-sandbox. It is a showcase for a first run, not a
+// way to manage sandboxes: a preview that may change or be removed, hidden
+// from the command list. It uses the key `onecli login` saved.
+type DemoCmd struct {
+	Start  DemoStartCmd  `cmd:"" help:"Preview. Start your free demo sandbox, or return the one already running."`
+	Status DemoStatusCmd `cmd:"" help:"Preview. Show your live demo sandbox."`
+	Run    DemoRunCmd    `cmd:"" help:"Preview. Run one shell command in your demo sandbox. Exits with that command's exit code."`
+	End    DemoEndCmd    `cmd:"" help:"Preview. End your demo sandbox."`
 }
 
 const (
@@ -38,7 +40,7 @@ const (
 	actionOwnSandbox = "connect a sandbox of their own instead: 'onecli manager vaults list', then 'onecli manager tokens create --vault <id>' and run its install_command inside that sandbox"
 )
 
-type managerSandbox struct {
+type demoSandbox struct {
 	SandboxID string  `json:"sandbox_id"`
 	State     string  `json:"state"`
 	AgentID   *string `json:"agent_id"`
@@ -49,19 +51,19 @@ type managerSandbox struct {
 	EndsAt    *string `json:"ends_at"`
 }
 
-type managerSandboxExec struct {
+type demoRunResult struct {
 	ExitCode  int    `json:"exit_code"`
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
 	Truncated bool   `json:"truncated"`
 }
 
-type managerSandboxDeleted struct {
+type demoEnded struct {
 	Deleted bool `json:"deleted"`
 }
 
-func managerSandboxOutput(s api.DemoSandbox) managerSandbox {
-	return managerSandbox{SandboxID: s.ID, State: s.State, AgentID: s.AgentID, AgentName: s.AgentName, VaultID: s.VaultID, Provider: s.Provider, CreatedAt: s.CreatedAt, EndsAt: s.EndsAt}
+func demoSandboxOutput(s api.DemoSandbox) demoSandbox {
+	return demoSandbox{SandboxID: s.ID, State: s.State, AgentID: s.AgentID, AgentName: s.AgentName, VaultID: s.VaultID, Provider: s.Provider, CreatedAt: s.CreatedAt, EndsAt: s.EndsAt}
 }
 
 // sandboxFail turns a refusal from /v2/demo-sandbox into an error with a
@@ -84,12 +86,12 @@ func sandboxFail(err error, create bool) error {
 		if create {
 			return fail(codeSandboxNotOffered, exitcode.NotFound, "this OneCLI does not offer a demo sandbox", "tell the person, then "+actionOwnSandbox)
 		}
-		return fail(codeSandboxNone, exitcode.NotFound, "you have no live demo sandbox", "start one with 'onecli manager sandbox create'; if that answers "+codeSandboxNotOffered+", this OneCLI does not offer demo sandboxes")
+		return fail(codeSandboxNone, exitcode.NotFound, "you have no live demo sandbox", "start one with 'onecli demo start'; if that answers "+codeSandboxNotOffered+", this OneCLI does not offer demo sandboxes")
 	case http.StatusConflict:
 		if e.HasIssue("demo_sandbox_limit") {
 			return fail(codeSandboxLimit, exitcode.Conflict, e.Message, "tell the person their free demo sandbox was used up, then offer to "+actionOwnSandbox)
 		}
-		return fail(exitcode.CodeConflict, exitcode.Conflict, e.Message, "check 'onecli manager sandbox status', then try again")
+		return fail(exitcode.CodeConflict, exitcode.Conflict, e.Message, "check 'onecli demo status', then try again")
 	case http.StatusUnprocessableEntity:
 		return fail(exitcode.CodeValidation, exitcode.Error, e.Message, fmt.Sprintf("send one non-empty command of at most %d characters after --", sandboxCommandMax))
 	case http.StatusTooManyRequests:
@@ -112,13 +114,13 @@ func sandboxFail(err error, create bool) error {
 	return fail(exitcode.CodeError, exitcode.Error, e.Message, "")
 }
 
-// ManagerSandboxCreateCmd is `onecli manager sandbox create`.
-type ManagerSandboxCreateCmd struct {
+// DemoStartCmd is `onecli demo start`.
+type DemoStartCmd struct {
 	ManagerOutput `embed:""`
 	DryRun        bool `name:"dry-run" help:"Preview without starting a sandbox."`
 }
 
-func (c *ManagerSandboxCreateCmd) Run(out *output.Writer) error {
+func (c *DemoStartCmd) Run(out *output.Writer) error {
 	client, err := managerClient()
 	if err != nil {
 		return err
@@ -131,15 +133,15 @@ func (c *ManagerSandboxCreateCmd) Run(out *output.Writer) error {
 	if err != nil {
 		return sandboxFail(err, true)
 	}
-	return writeShaped(out, managerSandboxOutput(sb), c.Fields, c.Quiet)
+	return writeShaped(out, demoSandboxOutput(sb), c.Fields, c.Quiet)
 }
 
-// ManagerSandboxStatusCmd is `onecli manager sandbox status`.
-type ManagerSandboxStatusCmd struct {
+// DemoStatusCmd is `onecli demo status`.
+type DemoStatusCmd struct {
 	ManagerOutput `embed:""`
 }
 
-func (c *ManagerSandboxStatusCmd) Run(out *output.Writer) error {
+func (c *DemoStatusCmd) Run(out *output.Writer) error {
 	client, err := managerClient()
 	if err != nil {
 		return err
@@ -148,15 +150,15 @@ func (c *ManagerSandboxStatusCmd) Run(out *output.Writer) error {
 	if err != nil {
 		return sandboxFail(err, false)
 	}
-	return writeShaped(out, managerSandboxOutput(sb), c.Fields, c.Quiet)
+	return writeShaped(out, demoSandboxOutput(sb), c.Fields, c.Quiet)
 }
 
-// ManagerSandboxExecCmd is `onecli manager sandbox exec -- <command>`.
+// DemoRunCmd is `onecli demo run -- <command>`.
 //
 // When the call itself worked, the CLI exits with the command's own exit
 // code and stdout holds the result JSON. When the call was refused, stdout
 // is empty and stderr holds the error JSON.
-type ManagerSandboxExecCmd struct {
+type DemoRunCmd struct {
 	ManagerOutput `embed:""`
 	Command       []string `arg:"" optional:"" passthrough:"" name:"command" help:"The shell command, after --: several words (joined with spaces) or one quoted string, at most 4,000 characters. The CLI exits with this command's exit code; stdout then holds exit_code, stdout, stderr and truncated. A refused call prints nothing on stdout and an error with code and action on stderr."`
 }
@@ -168,7 +170,7 @@ func sandboxCommand(args []string) (string, error) {
 	}
 	command := strings.Join(args, " ")
 	if strings.TrimSpace(command) == "" {
-		return "", validationErr("a command is required: onecli manager sandbox exec -- <command>")
+		return "", validationErr("a command is required: onecli demo run -- <command>")
 	}
 	if strings.ContainsRune(command, 0) {
 		return "", validationErr("the command must not contain a NUL byte")
@@ -179,7 +181,7 @@ func sandboxCommand(args []string) (string, error) {
 	return command, nil
 }
 
-func (c *ManagerSandboxExecCmd) Run(out *output.Writer) error {
+func (c *DemoRunCmd) Run(out *output.Writer) error {
 	command, err := sandboxCommand(c.Command)
 	if err != nil {
 		return err
@@ -193,7 +195,7 @@ func (c *ManagerSandboxExecCmd) Run(out *output.Writer) error {
 	if err != nil {
 		return sandboxFail(err, false)
 	}
-	result := managerSandboxExec{ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr, Truncated: res.Truncated}
+	result := demoRunResult{ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr, Truncated: res.Truncated}
 	if err := writeShaped(out, result, c.Fields, c.Quiet); err != nil {
 		return err
 	}
@@ -203,13 +205,13 @@ func (c *ManagerSandboxExecCmd) Run(out *output.Writer) error {
 	return nil
 }
 
-// ManagerSandboxDeleteCmd is `onecli manager sandbox delete`.
-type ManagerSandboxDeleteCmd struct {
+// DemoEndCmd is `onecli demo end`.
+type DemoEndCmd struct {
 	ManagerOutput `embed:""`
 	DryRun        bool `name:"dry-run" help:"Preview without ending the sandbox."`
 }
 
-func (c *ManagerSandboxDeleteCmd) Run(out *output.Writer) error {
+func (c *DemoEndCmd) Run(out *output.Writer) error {
 	client, err := managerClient()
 	if err != nil {
 		return err
@@ -220,5 +222,5 @@ func (c *ManagerSandboxDeleteCmd) Run(out *output.Writer) error {
 	if err := client.DeleteDemoSandbox(newContext()); err != nil {
 		return sandboxFail(err, false)
 	}
-	return writeShaped(out, managerSandboxDeleted{Deleted: true}, c.Fields, c.Quiet)
+	return writeShaped(out, demoEnded{Deleted: true}, c.Fields, c.Quiet)
 }

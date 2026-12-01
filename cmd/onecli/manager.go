@@ -19,10 +19,9 @@ import (
 )
 
 type ManagerCmd struct {
-	Vaults  ManagerVaultsCmd  `cmd:"" help:"Manage vaults."`
-	Agents  ManagerAgentsCmd  `cmd:"" help:"Manage vault agents."`
-	Tokens  ManagerTokensCmd  `cmd:"" help:"Manage one-use connect tokens."`
-	Sandbox ManagerSandboxCmd `cmd:"" help:"Start, use and end your free hosted demo sandbox."`
+	Vaults ManagerVaultsCmd `cmd:"" help:"Manage vaults."`
+	Agents ManagerAgentsCmd `cmd:"" help:"Manage vault agents."`
+	Tokens ManagerTokensCmd `cmd:"" help:"Manage one-use connect tokens."`
 }
 
 func (c *ManagerCmd) AfterApply(ctx *kong.Context) error {

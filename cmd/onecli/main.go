@@ -44,6 +44,7 @@ type CLI struct {
 	// The agent's own commands: connect to one vault, then use it.
 	Status     StatusCmd     `cmd:"" help:"Show whether this agent is connected, and to which vault."`
 	Connect    ConnectCmd    `cmd:"" help:"Connect this agent with approval, a connect token or --vault. Writes agent.env."`
+	Demo       DemoCmd       `cmd:"" hidden:"" help:"Preview: your free hosted demo sandbox. May change or be removed."`
 	Signup     SignupCmd     `cmd:"" hidden:"" help:"Ask your person to connect this agent: prints a link and a code, then waits."`
 	Attach     AttachCmd     `cmd:"" help:"Put the OneCLI skill and proxy settings into this agent's own config."`
 	Disconnect DisconnectCmd `cmd:"" help:"Remove this agent and delete agent.env."`

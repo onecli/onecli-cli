@@ -19,7 +19,7 @@ const sandboxWire = `{"id":"dsb_1","state":"connected","agentId":"agt_1","agentN
 
 var sandboxWant = map[string]any{"sandbox_id": "dsb_1", "state": "connected", "agent_id": "agt_1", "agent_name": "demo-sandbox", "vault_id": "vlt_1", "provider": "boat", "created_at": "created", "ends_at": "ends"}
 
-func TestManagerSandboxCreate(t *testing.T) {
+func TestDemoCreate(t *testing.T) {
 	for _, status := range []int{201, 200} {
 		calls := 0
 		managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +30,7 @@ func TestManagerSandboxCreate(t *testing.T) {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(sandboxWire))
 		})
-		_, stdout, stderr, err := runOnboarding(t, "manager", "sandbox", "create")
+		_, stdout, stderr, err := runOnboarding(t, "demo", "start")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,25 +43,25 @@ func TestManagerSandboxCreate(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxStatus(t *testing.T) {
+func TestDemoStatus(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/v2/demo-sandbox" {
 			t.Errorf("request %s %s", r.Method, r.URL)
 		}
 		_, _ = w.Write([]byte(sandboxWire))
 	})
-	_, stdout, _, err := runOnboarding(t, "manager", "sandbox", "status")
+	_, stdout, _, err := runOnboarding(t, "demo", "status")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := decodeOut(t, stdout); !reflect.DeepEqual(got, sandboxWant) {
 		t.Fatalf("got %v", got)
 	}
-	_, quiet, _, err := runOnboarding(t, "manager", "sandbox", "status", "--quiet", "state")
+	_, quiet, _, err := runOnboarding(t, "demo", "status", "--quiet", "state")
 	if err != nil || quiet.String() != "connected\n" {
 		t.Fatalf("quiet %q err=%v", quiet, err)
 	}
-	_, filtered, _, err := runOnboarding(t, "manager", "sandbox", "status", "--fields", "sandbox_id,ends_at")
+	_, filtered, _, err := runOnboarding(t, "demo", "status", "--fields", "sandbox_id,ends_at")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,11 +70,11 @@ func TestManagerSandboxStatus(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxStatusFailedWithoutAgent(t *testing.T) {
+func TestDemoStatusFailedWithoutAgent(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"dsb_1","state":"failed","agentId":null,"agentName":null,"vaultId":"vlt_1","provider":"boat","createdAt":"c","endsAt":"e"}`))
 	})
-	_, stdout, _, err := runOnboarding(t, "manager", "sandbox", "status")
+	_, stdout, _, err := runOnboarding(t, "demo", "status")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestManagerSandboxStatusFailedWithoutAgent(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxExec(t *testing.T) {
+func TestDemoExec(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -111,7 +111,7 @@ func TestManagerSandboxExec(t *testing.T) {
 			}
 			writeAgentJSON(w, 200, map[string]any{"exitCode": tc.exit, "stdout": "out\n", "stderr": "err\n", "truncated": true, "futureField": "drop"})
 		})
-		_, stdout, _, err := runOnboarding(t, append([]string{"manager", "sandbox", "exec"}, tc.args...)...)
+		_, stdout, _, err := runOnboarding(t, append([]string{"demo", "run"}, tc.args...)...)
 		// A command that failed still prints its result; the error only
 		// carries its exit code out of the CLI.
 		var es *exitStatus
@@ -128,18 +128,18 @@ func TestManagerSandboxExec(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxExecShaping(t *testing.T) {
+func TestDemoExecShaping(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeAgentJSON(w, 200, map[string]any{"exitCode": 0, "stdout": "hi\n", "stderr": "", "truncated": false})
 	})
-	_, stdout, _, err := runOnboarding(t, "manager", "sandbox", "exec", "--fields", "exit_code,truncated", "--", "echo", "hi")
+	_, stdout, _, err := runOnboarding(t, "demo", "run", "--fields", "exit_code,truncated", "--", "echo", "hi")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := decodeOut(t, stdout); !reflect.DeepEqual(got, map[string]any{"exit_code": float64(0), "truncated": false}) {
 		t.Fatalf("got %v", got)
 	}
-	_, quiet, _, err := runOnboarding(t, "manager", "sandbox", "exec", "--quiet", "stdout", "--", "echo", "hi")
+	_, quiet, _, err := runOnboarding(t, "demo", "run", "--quiet", "stdout", "--", "echo", "hi")
 	if err != nil || quiet.String() != "hi\n\n" {
 		t.Fatalf("quiet %q err=%v", quiet, err)
 	}
@@ -147,12 +147,12 @@ func TestManagerSandboxExecShaping(t *testing.T) {
 
 // The CLI process itself ends with the command's exit code, with the
 // result on stdout and nothing on stderr.
-func TestManagerSandboxExecExitCodePassThrough(t *testing.T) {
+func TestDemoExecExitCodePassThrough(t *testing.T) {
 	for _, code := range []int{0, 1, 3, 42, 127} {
 		managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 			writeAgentJSON(w, 200, map[string]any{"exitCode": code, "stdout": "o", "stderr": "e", "truncated": false})
 		})
-		cmd := exec.Command(os.Args[0], "-test.run=^TestManagerCLIProcess$", "--", "manager", "sandbox", "exec", "--", "sh", "-c", "exit")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestManagerCLIProcess$", "--", "demo", "run", "--", "sh", "-c", "exit")
 		cmd.Env = append(os.Environ(), "ONECLI_TEST_MANAGER_PROCESS=1", "ONECLI_API_KEY=oc_manager")
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -176,11 +176,11 @@ func TestManagerSandboxExecExitCodePassThrough(t *testing.T) {
 
 // A refused call is told apart from a failed command: stdout is empty and
 // stderr holds the error.
-func TestManagerSandboxExecRefusalProcess(t *testing.T) {
+func TestDemoExecRefusalProcess(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		writeV2Error(w, 404, "not_found", "Not found.")
 	})
-	cmd := exec.Command(os.Args[0], "-test.run=^TestManagerCLIProcess$", "--", "manager", "sandbox", "exec", "--", "true")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestManagerCLIProcess$", "--", "demo", "run", "--", "true")
 	cmd.Env = append(os.Environ(), "ONECLI_TEST_MANAGER_PROCESS=1", "ONECLI_API_KEY=oc_manager")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -193,7 +193,7 @@ func TestManagerSandboxExecRefusalProcess(t *testing.T) {
 	if err := json.Unmarshal(stderr.Bytes(), &res); err != nil {
 		t.Fatalf("stderr is not JSON: %s", &stderr)
 	}
-	if stdout.Len() != 0 || res["code"] != codeSandboxNone || !strings.Contains(res["action"].(string), "onecli manager sandbox create") {
+	if stdout.Len() != 0 || res["code"] != codeSandboxNone || !strings.Contains(res["action"].(string), "onecli demo start") {
 		t.Fatalf("stdout=%s stderr=%s", &stdout, &stderr)
 	}
 	if strings.Contains(stderr.String(), "oc_manager") {
@@ -201,7 +201,7 @@ func TestManagerSandboxExecRefusalProcess(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxDelete(t *testing.T) {
+func TestDemoDelete(t *testing.T) {
 	calls := 0
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -210,7 +210,7 @@ func TestManagerSandboxDelete(t *testing.T) {
 		}
 		w.WriteHeader(204)
 	})
-	_, stdout, _, err := runOnboarding(t, "manager", "sandbox", "delete")
+	_, stdout, _, err := runOnboarding(t, "demo", "end")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,10 +219,10 @@ func TestManagerSandboxDelete(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxDryRunAndLengthCheck(t *testing.T) {
+func TestDemoDryRunAndLengthCheck(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request") })
-	for _, tc := range []struct{ cmd, method string }{{"create", "POST"}, {"delete", "DELETE"}} {
-		_, stdout, _, err := runOnboarding(t, "manager", "sandbox", tc.cmd, "--dry-run")
+	for _, tc := range []struct{ cmd, method string }{{"start", "POST"}, {"end", "DELETE"}} {
+		_, stdout, _, err := runOnboarding(t, "demo", tc.cmd, "--dry-run")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -233,13 +233,13 @@ func TestManagerSandboxDryRunAndLengthCheck(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"manager", "sandbox", "exec"},
-		{"manager", "sandbox", "exec", "--"},
-		{"manager", "sandbox", "exec", "--", "  "},
-		{"manager", "sandbox", "exec", "--", strings.Repeat("a", 4001)},
-		{"manager", "sandbox", "exec", "--", strings.Repeat("é", 4001)},
-		{"manager", "sandbox", "exec", "--", strings.Repeat("a", 2000), strings.Repeat("a", 2000)},
-		{"manager", "sandbox", "exec", "--", "a\x00b"},
+		{"demo", "run"},
+		{"demo", "run", "--"},
+		{"demo", "run", "--", "  "},
+		{"demo", "run", "--", strings.Repeat("a", 4001)},
+		{"demo", "run", "--", strings.Repeat("é", 4001)},
+		{"demo", "run", "--", strings.Repeat("a", 2000), strings.Repeat("a", 2000)},
+		{"demo", "run", "--", "a\x00b"},
 	} {
 		_, stdout, _, err := runOnboarding(t, args...)
 		wantAgentErr(t, err, exitcode.CodeValidation, exitcode.Error)
@@ -249,7 +249,7 @@ func TestManagerSandboxDryRunAndLengthCheck(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxRefusals(t *testing.T) {
+func TestDemoRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name, cmd   string
 		status      int
@@ -259,21 +259,21 @@ func TestManagerSandboxRefusals(t *testing.T) {
 		wantMsg     string
 		wantAction  []string
 	}{
-		{"not offered", "create", 404, "not_found", "", codeSandboxNotOffered, exitcode.NotFound, "this OneCLI does not offer a demo sandbox", []string{"onecli manager tokens create --vault <id>"}},
-		{"limit", "create", 409, "conflict", "demo_sandbox_limit", codeSandboxLimit, exitcode.Conflict, "Server words.", []string{"free demo sandbox was used up", "onecli manager tokens create --vault <id>"}},
-		{"other conflict", "create", 409, "conflict", "", exitcode.CodeConflict, exitcode.Conflict, "Server words.", []string{"manager sandbox status"}},
-		{"full", "create", 503, "unavailable", "demo_sandbox_full", codeSandboxFull, exitcode.Error, "Server words.", []string{"try again in a few minutes", "onecli manager tokens create"}},
-		{"not configured", "create", 503, "unavailable", "demo_sandbox_not_configured", codeSandboxNotConfigured, exitcode.Error, "Server words.", []string{"retrying will not help", "onecli manager tokens create"}},
-		{"provider", "create", 503, "unavailable", "demo_sandbox_provider", codeSandboxProvider, exitcode.Error, "Server words.", []string{"try again in a minute"}},
-		{"provider on exec", "exec", 503, "unavailable", "demo_sandbox_provider", codeSandboxProvider, exitcode.Error, "Server words.", []string{"try again in a minute"}},
-		{"other unavailable", "create", 503, "unavailable", "", codeUnavailable, exitcode.Error, "Server words.", []string{"try again"}},
-		{"unauthorized", "create", 401, "unauthenticated", "", exitcode.CodeAuthRequired, exitcode.AuthRequired, "Server words.", []string{"onecli login"}},
-		{"forbidden", "create", 403, "forbidden", "", exitcode.CodeForbidden, exitcode.Forbidden, "Server words.", nil},
-		{"none live: status", "status", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli manager sandbox create"}},
-		{"none live: exec", "exec", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli manager sandbox create"}},
-		{"none live: delete", "delete", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli manager sandbox create"}},
-		{"bad command", "exec", 422, "validation_failed", "", exitcode.CodeValidation, exitcode.Error, "Server words.", []string{"4000 characters"}},
-		{"rate limit", "exec", 429, "rate_limited", "", codeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 calls a minute"}},
+		{"not offered", "start", 404, "not_found", "", codeSandboxNotOffered, exitcode.NotFound, "this OneCLI does not offer a demo sandbox", []string{"onecli manager tokens create --vault <id>"}},
+		{"limit", "start", 409, "conflict", "demo_sandbox_limit", codeSandboxLimit, exitcode.Conflict, "Server words.", []string{"free demo sandbox was used up", "onecli manager tokens create --vault <id>"}},
+		{"other conflict", "start", 409, "conflict", "", exitcode.CodeConflict, exitcode.Conflict, "Server words.", []string{"demo status"}},
+		{"full", "start", 503, "unavailable", "demo_sandbox_full", codeSandboxFull, exitcode.Error, "Server words.", []string{"try again in a few minutes", "onecli manager tokens create"}},
+		{"not configured", "start", 503, "unavailable", "demo_sandbox_not_configured", codeSandboxNotConfigured, exitcode.Error, "Server words.", []string{"retrying will not help", "onecli manager tokens create"}},
+		{"provider", "start", 503, "unavailable", "demo_sandbox_provider", codeSandboxProvider, exitcode.Error, "Server words.", []string{"try again in a minute"}},
+		{"provider on exec", "run", 503, "unavailable", "demo_sandbox_provider", codeSandboxProvider, exitcode.Error, "Server words.", []string{"try again in a minute"}},
+		{"other unavailable", "start", 503, "unavailable", "", codeUnavailable, exitcode.Error, "Server words.", []string{"try again"}},
+		{"unauthorized", "start", 401, "unauthenticated", "", exitcode.CodeAuthRequired, exitcode.AuthRequired, "Server words.", []string{"onecli login"}},
+		{"forbidden", "start", 403, "forbidden", "", exitcode.CodeForbidden, exitcode.Forbidden, "Server words.", nil},
+		{"none live: status", "status", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli demo start"}},
+		{"none live: exec", "run", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli demo start"}},
+		{"none live: delete", "end", 404, "not_found", "", codeSandboxNone, exitcode.NotFound, "no live demo sandbox", []string{"onecli demo start"}},
+		{"bad command", "run", 422, "validation_failed", "", exitcode.CodeValidation, exitcode.Error, "Server words.", []string{"4000 characters"}},
+		{"rate limit", "run", 429, "rate_limited", "", codeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 calls a minute"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -283,8 +283,8 @@ func TestManagerSandboxRefusals(t *testing.T) {
 				}
 				writeV2Error(w, tc.status, tc.code, "Server words.", map[string]string{"field": "", "issue": tc.issue, "message": "Detail."})
 			})
-			args := []string{"manager", "sandbox", tc.cmd}
-			if tc.cmd == "exec" {
+			args := []string{"demo", tc.cmd}
+			if tc.cmd == "run" {
 				args = append(args, "--", "true")
 			}
 			_, stdout, _, err := runOnboarding(t, args...)
@@ -304,41 +304,41 @@ func TestManagerSandboxRefusals(t *testing.T) {
 	}
 }
 
-func TestManagerSandboxRateLimitRetryAfter(t *testing.T) {
+func TestDemoRateLimitRetryAfter(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "17")
 		writeV2Error(w, 429, "rate_limited", "Too many.")
 	})
-	_, _, _, err := runOnboarding(t, "manager", "sandbox", "exec", "--", "true")
+	_, _, _, err := runOnboarding(t, "demo", "run", "--", "true")
 	wantErrAction(t, err, codeRateLimited, exitcode.Error, "wait 17 seconds")
 }
 
 // A route that is missing answers 404 without the /v2 error shape.
-func TestManagerSandboxCreateRouteMissing(t *testing.T) {
+func TestDemoCreateRouteMissing(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	})
-	_, _, _, err := runOnboarding(t, "manager", "sandbox", "create")
+	_, _, _, err := runOnboarding(t, "demo", "start")
 	wantErrAction(t, err, codeSandboxNotOffered, exitcode.NotFound, "onecli manager tokens create --vault <id>")
 }
 
-func TestManagerSandboxRequiresLogin(t *testing.T) {
+func TestDemoRequiresLogin(t *testing.T) {
 	managerTestServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected request") })
 	loadPersonKey = func() string { return "" }
 	for _, args := range [][]string{
-		{"manager", "sandbox", "create"},
-		{"manager", "sandbox", "create", "--dry-run"},
-		{"manager", "sandbox", "status"},
-		{"manager", "sandbox", "exec", "--", "true"},
-		{"manager", "sandbox", "delete"},
-		{"manager", "sandbox", "delete", "--dry-run"},
+		{"demo", "start"},
+		{"demo", "start", "--dry-run"},
+		{"demo", "status"},
+		{"demo", "run", "--", "true"},
+		{"demo", "end"},
+		{"demo", "end", "--dry-run"},
 	} {
 		_, _, _, err := runOnboarding(t, args...)
 		wantErrAction(t, err, exitcode.CodeAuthRequired, exitcode.AuthRequired, "onecli login")
 	}
 }
 
-func TestManagerSandboxTimeouts(t *testing.T) {
+func TestDemoTimeouts(t *testing.T) {
 	if sandboxCreateTimeout != 120*time.Second {
 		t.Fatalf("create timeout %s", sandboxCreateTimeout)
 	}
@@ -347,18 +347,12 @@ func TestManagerSandboxTimeouts(t *testing.T) {
 	}
 }
 
-// Help must never steer the manager's own machine into connecting.
-func TestManagerSandboxHelpText(t *testing.T) {
-	entries := kongLeafEntries(t)
-	for _, name := range []string{"manager sandbox create", "manager sandbox status", "manager sandbox exec", "manager sandbox delete"} {
-		found := false
-		for k := range entries {
-			if strings.HasPrefix(k, name) {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("%s missing from the command tree", name)
+// The demo is a preview: it stays out of the command list, and its words
+// never steer the manager's own machine into connecting.
+func TestDemoHelpText(t *testing.T) {
+	for name := range kongLeafEntries(t) {
+		if strings.HasPrefix(name, "demo") || strings.HasPrefix(name, "manager sandbox") {
+			t.Fatalf("%s must not be in the command list", name)
 		}
 	}
 	if !strings.Contains(actionOwnSandbox, "inside that sandbox") || strings.Contains(actionOwnSandbox, "onecli connect") {
