@@ -60,6 +60,11 @@ onecli exec -- <command> [args...]                     Run one command with the 
 `--replace` need a connect token or `--vault`, not approval-only connect. `connect`, `signup`,
 `attach`, `disconnect` and `exec` take `--dry-run`.
 
+When `connect` or `signup` makes an agent, it tells the server the system it
+runs on (`macos`, `docker` or `linux`) and which agent it is: `--kind`, or
+guessed from the variables the agent sets for the commands it runs. Both are
+labels for the dashboard. Neither decides access.
+
 **Windows:** `connect`, `signup`, `exec` and `run` stop with "Connecting an
 agent on Windows is not supported yet. Use WSL." The CA bundle they write
 needs the system root certificates as a PEM file, and Windows keeps them in
