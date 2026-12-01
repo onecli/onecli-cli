@@ -169,15 +169,15 @@ func TestFlagErrorsHideValues(t *testing.T) {
 func TestVersion(t *testing.T) {
 	h := newHarness(t)
 	h.ok("version")
-	if got := h.object(); got["version"] != "3.3.0-test" || got["os"] == "" {
+	if got := h.object(); got["version"] != "3.4.0-test" || got["os"] == "" {
 		t.Fatalf("version = %v", got)
 	}
 	h.terminal().ok("version")
-	if !strings.HasPrefix(h.stdout.String(), "onecli 3.3.0-test (") {
+	if !strings.HasPrefix(h.stdout.String(), "onecli 3.4.0-test (") {
 		t.Fatalf("text = %q", h.stdout)
 	}
 	h.ok("--version")
-	if h.stdout.String() != "onecli 3.3.0-test\n" {
+	if h.stdout.String() != "onecli 3.4.0-test\n" {
 		t.Fatalf("--version = %q", h.stdout)
 	}
 	if n := len(h.api.allCalls()); n != 0 {

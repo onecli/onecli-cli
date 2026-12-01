@@ -13,7 +13,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 )
 
-// TestSameAnswersAs3x runs each command line from before 3.3 through a 3.2 binary and
+// TestSameAnswersAs3x runs each command line from before 3.4 through a 3.2 binary and
 // through this CLI, against the same fake server, and wants the same JSON
 // and exit code. It runs when ONECLI_V3_BIN names a 3.2 binary:
 //
@@ -103,7 +103,7 @@ func TestSameAnswersAs3x(t *testing.T) {
 	}
 }
 
-// withoutProse drops what 3.2 and 3.3 may word differently: the hint 3.2
+// withoutProse drops what 3.2 and 3.4 may word differently: the hint 3.2
 // added to some answers (it named the API host as if it were the
 // dashboard), and the text of advice. Every other key and value must match.
 func withoutProse(out []byte) []byte {
@@ -131,7 +131,7 @@ func sameJSON(a, b []byte) bool {
 }
 
 // errorCode is the code of the JSON error on stderr: all of it in 3.2
-// (indented), its last line in 3.3 (after any warning).
+// (indented), its last line in 3.4 (after any warning).
 func errorCode(stderr string) string {
 	var e struct{ Code string }
 	if json.Unmarshal([]byte(stderr), &e) == nil {

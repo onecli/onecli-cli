@@ -13,7 +13,7 @@ import (
 
 // The hidden commands that keep old command lines working.
 //
-// `manager …` and `auth …` are the names from before 3.3: the skill the
+// `manager …` and `auth …` are the names from before 3.4: the skill the
 // server serves, the install script and old docs still use them. They take
 // the same flags, print the same JSON (always JSON, as in 3.2), and say on
 // stderr what replaced them. They go in 4.0.
@@ -41,7 +41,7 @@ func addCompatCmds(f *Factory, root *cobra.Command) {
 // compatGroup is a hidden group whose commands print JSON by default, as
 // in 3.2, and warn that they are deprecated.
 func compatGroup(f *Factory, use string, subs ...*cobra.Command) *cobra.Command {
-	cmd := newGroupCmd(use, "Deprecated: the names from before 3.3", subs...)
+	cmd := newGroupCmd(use, "Deprecated: the names from before 3.4", subs...)
 	cmd.Hidden = true
 	cmd.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
 		if err := f.prepare(cmd, output.ModeJSON); err != nil {
@@ -376,7 +376,7 @@ var removedCommands = []removedCommand{
 	{"migrate", "move to OneCLI Cloud from the dashboard"},
 }
 
-// removedAgentSubcommands are the 2.x `agents` subcommands with no 3.3 twin.
+// removedAgentSubcommands are the 2.x `agents` subcommands with no 3.4 twin.
 var removedAgentSubcommands = []string{
 	"get-default", "set-default", "create", "delete", "regenerate-token", "secrets",
 	"set-secrets", "set-secret-mode", "granular-access", "connections", "grants", "credentials",
@@ -392,7 +392,7 @@ func newRemovedCmd(name, instead string) *cobra.Command {
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return &cliError{code: exitcode.CodeRemoved, exit: exitcode.Error,
-				msg:    "'" + cmd.CommandPath() + "' was removed in OneCLI CLI 3.3",
+				msg:    "'" + cmd.CommandPath() + "' was removed in OneCLI CLI 3.4",
 				action: instead + ". For a OneCLI 2.x server, install CLI 3.2: curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh"}
 		},
 	}

@@ -225,7 +225,7 @@ func (h *harness) factory() *Factory {
 	}
 	h.stdout, h.stderr, h.streams = stdout, stderr, streams
 	return &Factory{
-		Version:     "3.3.0-test",
+		Version:     "3.4.0-test",
 		Streams:     streams,
 		Getenv:      os.Getenv,
 		GOOS:        h.goos,

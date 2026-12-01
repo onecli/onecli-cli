@@ -11,7 +11,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
-// The names from before 3.3 keep working: same flags, JSON even at a terminal, and a
+// The names from before 3.4 keep working: same flags, JSON even at a terminal, and a
 // note on stderr that names the new command.
 func TestCompatAliasesPrintJSONAndWarn(t *testing.T) {
 	cases := []struct {
@@ -159,7 +159,7 @@ func TestRemovedCommands(t *testing.T) {
 		{"auth", "update", "--name", "Ada"},
 	} {
 		e := h.fails(exitcode.CodeRemoved, exitcode.Error, args...)
-		if !strings.Contains(e.Error, "removed in OneCLI CLI 3.3") || !strings.Contains(e.Action, "ONECLI_VERSION=3.2.0") {
+		if !strings.Contains(e.Error, "removed in OneCLI CLI 3.4") || !strings.Contains(e.Action, "ONECLI_VERSION=3.2.0") {
 			t.Fatalf("%v: %+v", args, e)
 		}
 		h.mustNotContain(canary)

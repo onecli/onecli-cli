@@ -153,13 +153,13 @@ prints nothing on stdout, and on stderr an error whose code says why:
 sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
 minutes, 30 `run` calls a minute).
 
-## What changed in 3.3
+## What changed in 3.4
 
-3.3 works with OneCLI 3.0 servers, as 3.0 to 3.2 do. What changed:
+3.4 works with OneCLI 3.0 servers, as 3.0 to 3.3 do. What changed:
 
 - At a terminal, answers are text, not JSON. Piped, they are JSON as
   before, compact instead of indented. Use `--json` for JSON at a terminal.
-- `onecli vaults list` now lists your OneCLI vaults. Before 3.3 it listed
+- `onecli vaults list` now lists your OneCLI vaults. Before 3.4 it listed
   external vault connections, such as 1Password.
 - `manager …` is now `vaults`, `agents` and `tokens`; `auth login|logout|status|api-key`
   is now `login`, `logout`, `whoami` and `keys`. The old names still work,
@@ -169,6 +169,7 @@ minutes, 30 `run` calls a minute).
   says what replaced it. For a 2.x server, install CLI 3.2 with
   `ONECLI_VERSION=3.2.0`.
 - `--quiet <key>` still works; `--fields <key>` is the JSON way.
+- `onecli demo end` asks first; where no one can answer it needs `--yes`.
 - The Go module is `github.com/onecli/onecli-cli/v3`, so `go install` gets
   the latest 3.x.
 

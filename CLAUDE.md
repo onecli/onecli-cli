@@ -21,7 +21,7 @@ and `go test -race ./...` pass. Help text is pinned in
 `internal/cli/testdata/help/`: after changing it on purpose, run
 `go test ./internal/cli -run HelpGolden -update` and review the diff.
 `ONECLI_V3_BIN=<a 3.2 binary> go test ./internal/cli -run SameAnswersAs3x`
-checks the command lines from before 3.3 still answer exactly as 3.2 did.
+checks the command lines from before 3.4 still answer exactly as 3.2 did.
 
 ## Layout
 
@@ -35,7 +35,7 @@ internal/cli/        # the command tree, one file per command family
   help.go            #   help layout and topics (output, exit-codes, environment)
   agent_*.go run*.go #   agent commands: connect, status, items, check, request, exec, run, attach, disconnect
   vaults.go vault_items.go agents.go tokens.go keys.go login.go  # owner commands
-  compat.go          #   hidden aliases from before 3.3 (manager …, auth …) and 2.x REMOVED stubs
+  compat.go          #   hidden aliases from before 3.4 (manager …, auth …) and 2.x REMOVED stubs
   demo.go            #   hidden preview: the person's free hosted demo sandbox (/v2/demo-sandbox)
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key)
