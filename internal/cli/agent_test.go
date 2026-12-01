@@ -281,13 +281,19 @@ func TestConnectReadsTheTokenFromStdin(t *testing.T) {
 }
 
 func TestConnectWithVaultUsesThePersonsKey(t *testing.T) {
-	agentEnv(t)
-	h := newHarness(t)
-	h.key = testKey
-	h.ok("connect", "--vault", "vlt_1", "--provider", "anthropic", "--no-profile")
-	calls := h.api.callsTo("POST /v2/agents")
-	if len(calls) != 1 || calls[0].Auth != "Bearer "+testKey || calls[0].Body["vaultId"] != "vlt_1" || calls[0].Body["provider"] != "anthropic" {
-		t.Fatalf("calls = %+v", calls)
+	for ref, id := range map[string]string{"vlt_1": "vlt_1", "Production": "vlt_2", "production": "vlt_2"} {
+		h := ownerHarness(t)
+		h.ok("connect", "--vault", ref, "--provider", "anthropic", "--no-profile")
+		calls := h.api.callsTo("POST /v2/agents")
+		if len(calls) != 1 || calls[0].Auth != "Bearer "+testKey || calls[0].Body["vaultId"] != id || calls[0].Body["provider"] != "anthropic" {
+			t.Fatalf("%s: calls = %+v", ref, calls)
+		}
+	}
+	h := ownerHarness(t)
+	h.fails(exitcode.CodeConflict, exitcode.Conflict, "connect", "--vault", "Shared")
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "connect", "--vault", "Nope")
+	if len(h.api.callsTo("POST /v2/agents")) != 0 {
+		t.Fatal("connected to a vault it could not name")
 	}
 	h.key = ""
 	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "connect", "--vault", "vlt_1")

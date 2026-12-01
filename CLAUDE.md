@@ -1,6 +1,8 @@
 # OneCLI CLI
 
-Agent-first CLI for managing OneCLI agents, secrets, and configuration.
+The `onecli` command: agents connect to a vault and call APIs through the
+OneCLI gateway; people manage vaults, items, agents, tokens and keys.
+Go, cobra + pflag, one static binary.
 
 ## Commands
 
@@ -14,37 +16,87 @@ task tidy          # Clean up dependencies
 task clean         # Remove build artifacts
 ```
 
-## Project Structure
+Before a PR: `gofmt -l .` is empty, `go vet ./...`, `golangci-lint run ./...`
+and `go test -race ./...` pass. Help text is pinned in
+`internal/cli/testdata/help/`: after changing it on purpose, run
+`go test ./internal/cli -run HelpGolden -update` and review the diff.
+`ONECLI_V3_BIN=<a 3.x binary> go test ./internal/cli -run SameAnswersAs3x`
+checks the 3.x command lines still answer exactly as 3.x did.
+
+## Layout
 
 ```
-cmd/onecli/          # CLI entry point and commands (Kong framework)
-internal/api/        # HTTP client for OneCLI REST API
-internal/config/     # Config file + env resolution
-internal/auth/       # API key storage (keychain + file fallback)
-pkg/output/          # JSON writer (structured stdout/stderr)
-pkg/exitcode/        # Exit codes and string codes
-pkg/validate/        # Input hardening at command boundaries
+cmd/onecli/          # main: os.Exit(cli.Main(version, os.Args[1:])), nothing else
+internal/cli/        # the command tree, one file per command family
+  root.go            #   root command, groups, Run, usage errors
+  factory.go         #   Factory: streams, env, clients; the only way out to the world
+  flags.go checks.go #   shared flags (--yes, --dry-run, --quiet) and input checks
+  errors.go          #   cliError → exit code + {error, code, action}
+  help.go            #   help layout and topics (output, exit-codes, environment)
+  agent_*.go run*.go #   agent commands: connect, status, items, check, request, exec, run, attach, disconnect
+  vaults.go vault_items.go agents.go tokens.go keys.go login.go  # owner commands
+  compat.go          #   hidden 3.x aliases (manager …, auth …) and 2.x REMOVED stubs
+internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
+internal/api/        # client for the person's calls (/v2, API key)
+internal/agentapi/   # client for an agent's own calls (agent credential)
+internal/agentenv/   # agent.env, the CA bundle, the shell profile line
+internal/auth/       # the stored API key (~/.onecli/credentials/api-key, 0600)
+internal/config/     # ~/.onecli/config.json and the ONECLI_* variables
+internal/exitcode/   # exit codes and error codes
+internal/validate/   # checks at the boundary: ids, URLs, keys, control characters
 ```
 
-## Agent-First Output Rules
+## Output contract
 
-1. **All stdout is valid JSON** — never print plain text to stdout
-2. **Errors go to stderr as JSON** — `{"error": "...", "code": "...", "action": "..."}`
-3. **Exit codes are semantic** — 0 success, 1 error, 2 auth, 3 not found, 4 conflict
-4. **`--fields` filters output** — agents can request only the fields they need
-5. **`--quiet` extracts single field** — one value per line for piping
-6. **`--dry-run` previews mutations** — `{"dry_run": true, "description": "...", "payload": {...}}`
+- Answers go to stdout, everything else (warnings, prompts, progress,
+  errors) to stderr. Commands never touch `os.Stdout`/`os.Stderr`: they
+  write through `f.Printer()` and `f.Streams`.
+- At a terminal: tables, details and short messages, with colour unless
+  `NO_COLOR` or `TERM=dumb`. Piped or redirected: compact JSON, one value.
+  `--json` and `--fields a,b` force JSON. Help is always text.
+- Every command passes its result with a view: `f.Printer().Print(v, view)`.
+  The JSON is `v` itself (snake_case keys); the view is how it reads for a
+  person (`output.Table`, `output.Detail`, `output.Message`).
+- Errors: `✗ message` and `Next: action` at a terminal;
+  `{"error","code","action"}` on stderr otherwise. Return a `*cliError`
+  with an exit code from `internal/exitcode`; never print and exit yourself.
+- Exit codes: 0 ok, 1 error, 2 auth, 3 not found, 4 conflict, 5 forbidden,
+  130 interrupted. `exec` and `run` exit with the command's own code.
+- Server text shown at a terminal goes through `output.Clean`.
 
-## Shared Packages
+## Rules for commands
 
-- `pkg/output` — all output goes through `output.Writer`. Never use `fmt.Print` or `os.Stdout`.
-- `pkg/exitcode` — exit codes and string codes. Map API 401 → AuthRequired, 403 → Forbidden, 404 → NotFound, 409 → Conflict.
-- `pkg/validate` — validate resource IDs, URLs, API keys at command boundaries.
+- **No secret value is ever printed, logged or put in an error.** An item's
+  value is read from stdin or a hidden prompt only, never a flag or an
+  argument; dry runs show `[hidden]` and do not read it. The one credential
+  ever printed is a new connect token, once, from `tokens create`.
+  Errors never repeat an argument that may be a secret (`shownWord`).
+- Every write takes `--dry-run`. Anything that cannot be undone asks first
+  (`f.confirm`), and needs `--yes` when no person can answer (a pipe, CI,
+  an agent, `--json`).
+- Check input before any call (`checks.go`, `internal/validate`): a bad
+  value is a `VALIDATION_ERROR` and is never sent.
+- A `<vault>` argument is an id, or an exact name or slug
+  (`resolveVault`): never a guess; a shared name is a `CONFLICT`.
+- Agent commands keep their 3.x names, flags and JSON: the server's skill
+  and scripts run them. The `manager`/`auth` aliases print the 3.x shapes
+  exactly; change them only with a test against a 3.x binary.
+- Every visible command has a one-line `Short` (no full stop), a `Long`
+  when there is more to say, an `Example`, and lines under 80 columns.
 
-## Go Conventions
+## Tests
 
-- Use `context.Background()` for all API calls
-- Accept interfaces, return structs (API client pattern)
-- Wrap errors with `fmt.Errorf("doing X: %w", err)`
-- Use const arrow functions pattern: command structs with `Run(out *output.Writer) error` methods
-- Kong struct tags for CLI parsing — `required`, `optional`, `name`, `help`
+Command tests run the real tree in memory: `newHarness(t)` gives a fake
+API (`h.api`, `httptest`), buffers for the streams, and `h.ok(...)` /
+`h.fails(code, exit, ...)`. `h.terminal()` makes the streams act as a
+terminal; `h.in` is stdin, `h.secret` what a hidden prompt reads.
+`ownerHarness(t)` signs in and serves the owner routes from fixtures.
+Use the `canary` value for anything secret, and assert it appears in the
+request body and nowhere else (`h.mustNotContain`).
+
+## Skills
+
+`.agents/skills/` holds the vetted skills this repo follows (pinned in
+`skills-lock.json`): `cli-for-agents`, `cobra-viper`, `go`, `go-release`
+and the `golang-*` set. `skills/onecli/SKILL.md` is the skill for agents
+that use the CLI.

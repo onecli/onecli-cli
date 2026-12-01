@@ -23,8 +23,8 @@ Examples:
   # Ask your person to approve: prints a link and a code, then waits
   onecli connect
 
-  # With your own API key, to a vault you can use
-  onecli connect --vault vlt_123
+  # With your own API key, to a vault you can use (its id, name or slug)
+  onecli connect --vault Production
 
 Flags:
       --credential credential   Write agent.env for an agent credential you already hold; - reads standard input
@@ -36,7 +36,7 @@ Flags:
       --provider label          Provider label, with a connect token or --vault
       --replace                 This place holds an agent on another vault: disconnect it and connect here
       --timeout duration        How long to wait for approval when no token or vault is given (default 15m0s)
-      --vault id                Connect to this vault id with your stored API key
+      --vault vault             Connect to this vault (id, name or slug) with your stored API key
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies --json)

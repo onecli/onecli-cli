@@ -11,6 +11,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v4/internal/agentapi"
 	"github.com/onecli/onecli-cli/v4/internal/agentenv"
+	"github.com/onecli/onecli-cli/v4/internal/api"
 	"github.com/onecli/onecli-cli/v4/internal/exitcode"
 	"github.com/onecli/onecli-cli/v4/internal/output"
 	"github.com/onecli/onecli-cli/v4/internal/validate"
@@ -63,8 +64,8 @@ The connect token is sent once and never written to disk.`,
   # Ask your person to approve: prints a link and a code, then waits
   onecli connect
 
-  # With your own API key, to a vault you can use
-  onecli connect --vault vlt_123`,
+  # With your own API key, to a vault you can use (its id, name or slug)
+  onecli connect --vault Production`,
 		Args: optionalArg("connect token"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
@@ -78,7 +79,7 @@ The connect token is sent once and never written to disk.`,
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringVar(&o.Vault, "vault", "", "Connect to this vault `id` with your stored API key")
+	fl.StringVar(&o.Vault, "vault", "", "Connect to this `vault` (id, name or slug) with your stored API key")
 	fl.StringVar(&o.Name, "name", "", "The agent's `name` (unset: the server picks one)")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
 	fl.StringVar(&o.Provider, "provider", "", "Provider `label`, with a connect token or --vault")
@@ -156,13 +157,8 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if o.credentialSet && o.Credential == "" {
 		return validationErr("that is not an agent credential")
 	}
-	if o.Vault != "" {
-		if err := checkID(o.Vault); err != nil {
-			return err
-		}
-		if token != "" || o.Credential != "" || o.FromEnv {
-			return validationErr("give --vault, a connect token or an agent credential, not more than one")
-		}
+	if o.Vault != "" && (token != "" || o.Credential != "" || o.FromEnv) {
+		return validationErr("give --vault, a connect token or an agent credential, not more than one")
 	}
 	if err := checkLabel("provider", o.Provider); err != nil {
 		return err
@@ -211,16 +207,20 @@ func (o *connectOptions) run(ctx context.Context) error {
 		return err
 	}
 	client := f.AgentAPI()
-	if o.Vault != "" {
-		client = agentapi.New(f.APIHost())
-	}
 	in := agentapi.ConnectInput{Runtime: f.detectRuntime(), Replace: o.Replace, Name: o.Name,
-		Provider: o.Provider, VaultID: o.Vault, Kind: f.agentKind(o.Kind)}
+		Provider: o.Provider, Kind: f.agentKind(o.Kind)}
 	bearer := token
 	if o.Vault != "" {
-		if bearer, err = f.ownerKey(); err != nil {
+		// With the person's own key, to a vault named by id, name or slug.
+		key, err := f.ownerKey()
+		if err != nil {
 			return err
 		}
+		if in.VaultID, err = resolveVaultID(ctx, api.New(f.APIHost(), key), o.Vault); err != nil {
+			return err
+		}
+		client = agentapi.New(f.APIHost())
+		bearer = key
 	}
 
 	if o.DryRun {
