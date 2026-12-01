@@ -126,52 +126,43 @@ func agentCredentialFrom() (string, string, agentenv.Source, error) {
 	return cred, dir, src, nil
 }
 
-// agentKindSigns are the environment variables an agent sets in the shells
-// it runs commands in, in the order they are checked. A name ending in "_"
-// matches any variable that starts with it.
+// agentKindSigns are the variables each agent documents for the commands it
+// runs, in the order they are checked. Generic ones are left out on
+// purpose: Cursor's CURSOR_TRACE_ID is in every Cursor terminal, a person's
+// too, and HERMES_* or OPENCLAW_* also name settings people export.
+// OpenClaw and Hermes start other agents, which keep their variable, so
+// they come last: the agent that runs the command wins.
 var agentKindSigns = []struct {
 	kind  string
 	signs []string
 }{
-	{"claude", []string{"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}},
-	{"cursor", []string{"CURSOR_AGENT", "CURSOR_TRACE_ID"}},
+	{"claude", []string{"CLAUDECODE"}},
+	{"codex", []string{"CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"}},
+	{"cursor", []string{"CURSOR_AGENT"}},
 	{"opencode", []string{"OPENCODE"}},
-	{"openclaw", []string{"OPENCLAW_"}},
-	{"hermes", []string{"HERMES_"}},
-	{"codex", []string{"CODEX_SANDBOX", "CODEX_THREAD_ID", "CODEX_MANAGED_BY_NPM"}},
+	{"openclaw", []string{"OPENCLAW_SHELL"}},
+	{"hermes", []string{"HERMES_AGENT"}},
 }
 
 // detectKind guesses which agent runs this command from its environment.
 // "" when nothing says: the server then keeps the kind unknown. A label
 // only, it never decides access.
-func detectKind(environ []string) string {
-	names := make([]string, 0, len(environ))
-	for _, kv := range environ {
-		name, value, ok := strings.Cut(kv, "=")
-		if ok && value != "" {
-			names = append(names, name)
-		}
-	}
+func detectKind(getenv func(string) string) string {
 	for _, k := range agentKindSigns {
 		for _, sign := range k.signs {
-			for _, name := range names {
-				if name == sign || (strings.HasSuffix(sign, "_") && strings.HasPrefix(name, sign)) {
-					return k.kind
-				}
+			if getenv(sign) != "" {
+				return k.kind
 			}
 		}
 	}
 	return ""
 }
 
-// detectRuntime says what this runs on: docker inside a container, else
-// the machine's system (macos, windows, linux).
+// detectRuntime says what this runs on: macos on a Mac, docker inside a
+// container, else linux. Windows never gets here: checkPlatform stops it.
 func detectRuntime() string {
-	switch goos {
-	case "darwin":
+	if goos == "darwin" {
 		return "macos"
-	case "windows":
-		return "windows"
 	}
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return "docker"

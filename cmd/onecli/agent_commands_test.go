@@ -154,7 +154,8 @@ func (f *fakeAPI) defaults(route string) http.HandlerFunc {
 }
 
 // agentEnv points every agent path at temp folders and clears the
-// credential variable.
+// credential variable and the agent signs, so no test depends on the agent
+// that runs it.
 func agentEnv(t *testing.T) (home, dir string) {
 	t.Helper()
 	home = t.TempDir()
@@ -164,6 +165,11 @@ func agentEnv(t *testing.T) (home, dir string) {
 	t.Setenv(agentenv.ProfileVar, filepath.Join(home, ".profile"))
 	t.Setenv(agentenv.CredentialVar, "")
 	t.Setenv("SSL_CERT_FILE", "")
+	for _, k := range agentKindSigns {
+		for _, sign := range k.signs {
+			t.Setenv(sign, "")
+		}
+	}
 	fakeSystemRoots(t)
 	return home, dir
 }
@@ -294,6 +300,35 @@ func TestConnectSendsTheHeldCredential(t *testing.T) {
 	}
 }
 
+func TestConnectSendsTheKind(t *testing.T) {
+	cases := []struct {
+		name string
+		sign string // an agent sign set for the run, or ""
+		flag string
+		want any // the body's kind; nil when none is sent
+	}{
+		{name: "guessed from the agent's sign", sign: "CLAUDECODE", want: "claude"},
+		{name: "--kind wins over the sign", sign: "CLAUDECODE", flag: "codex", want: "codex"},
+		{name: "nothing says", want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agentEnv(t)
+			if tc.sign != "" {
+				t.Setenv(tc.sign, "1")
+			}
+			f := newFakeAPI(t)
+			out, _, _ := newOut()
+			if err := (&ConnectCmd{Token: testToken, Kind: tc.flag, NoProfile: true}).Run(out); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.callsTo("POST /v2/agents")[0].Body["kind"]; got != tc.want {
+				t.Fatalf("kind = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConnectRefusals(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -309,6 +344,8 @@ func TestConnectRefusals(t *testing.T) {
 		{name: "token with a quote", cmd: ConnectCmd{Token: "oc_connect_a'b"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "both token and credential", cmd: ConnectCmd{Token: testToken, Credential: testCred}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "name with a quote", cmd: ConnectCmd{Token: testToken, Name: `a"b`}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
+		{name: "a kind that is not a label", cmd: ConnectCmd{Token: testToken, Kind: "Claude Code!"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
+		{name: "a kind with no token or vault", cmd: ConnectCmd{Kind: "claude"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "token refused", cmd: ConnectCmd{Token: testToken},
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				writeV2Error(w, 401, "unauthenticated", "Not signed in.")

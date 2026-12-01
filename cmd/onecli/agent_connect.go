@@ -151,11 +151,11 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 			return validationErr("give --vault, a connect token or an agent credential, not more than one")
 		}
 	}
-	if err := checkProvider(c.Provider); err != nil {
+	if err := checkLabel("provider", c.Provider); err != nil {
 		return err
 	}
-	if c.Kind != "" && !providerRE.MatchString(c.Kind) {
-		return validationErr("invalid kind: use 1 to 32 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+	if err := checkLabel("kind", c.Kind); err != nil {
+		return err
 	}
 	if token != "" && (c.Credential != "" || c.FromEnv) {
 		return validationErr("give a connect token or --credential, not both")
@@ -205,7 +205,7 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 	}
 	kind := c.Kind
 	if kind == "" {
-		kind = detectKind(os.Environ())
+		kind = detectKind(os.Getenv)
 	}
 	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name, Provider: c.Provider, VaultID: c.Vault, Kind: kind}
 	bearer := token
