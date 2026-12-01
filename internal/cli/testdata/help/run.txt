@@ -1,0 +1,31 @@
+Start a coding agent (claude, codex, cursor, hermes, opencode, openclaw, or
+any command) with its calls going through the OneCLI gateway. It sets the
+proxy and the OneCLI certificate, installs the OneCLI skill for agents it
+knows, then replaces itself with the agent.
+
+With --enforce, the agent runs in an OS sandbox whose only way out is the
+gateway, so no call can skip it. Check that sandbox with
+'onecli sandbox audit'.
+
+Usage:
+  onecli run [flags] -- <command> [args...]
+
+Examples:
+  onecli run -- claude
+  onecli run --enforce -- codex
+  onecli run --dry-run -- opencode
+
+Flags:
+      --agent id            The agent id to run as, for a setup from before 3.0 (default: ONECLI_AGENT, then 'onecli config set agent')
+      --dry-run             Show the command and the names of the variables it would get, without running it
+      --enforce             Sandbox the agent so its only way out is the gateway
+      --gateway host:port   The gateway's host:port (default: from the API host)
+      --no-ca               Do not write or set the OneCLI certificate
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

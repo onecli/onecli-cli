@@ -188,6 +188,8 @@ type harness struct {
 	inTTY, outTTY, errTTY bool
 	secret                string
 	goos                  string
+	// colour allows colour on the streams that are terminals.
+	colour bool
 
 	slept  []time.Duration
 	opened []string
@@ -217,7 +219,7 @@ func (h *harness) run(args ...string) int {
 func (h *harness) factory() *Factory {
 	streams, stdout, stderr := output.Buffers(h.in)
 	streams.SetTerminal(h.inTTY, h.outTTY, h.errTTY)
-	streams.SetColor(false)
+	streams.SetColor(h.colour)
 	if h.secret != "" {
 		streams.SetSecretReader(func() ([]byte, error) { return []byte(h.secret), nil })
 	}

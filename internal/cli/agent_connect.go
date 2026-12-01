@@ -81,7 +81,7 @@ The connect token is sent once and never written to disk.`,
 	fl := cmd.Flags()
 	fl.StringVar(&o.Vault, "vault", "", "Connect to this vault `id` with your stored API key")
 	fl.StringVar(&o.Name, "name", "", "The agent's `name` (unset: the server picks one)")
-	fl.StringVar(&o.Kind, "kind", "", "Which agent you are: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
+	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
 	fl.StringVar(&o.Provider, "provider", "", "Provider `label`, with a connect token or --vault")
 	fl.BoolVar(&o.Replace, "replace", false, "This place holds an agent on another vault: disconnect it and connect here")
 	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "How long to wait for approval when no token or vault is given")
@@ -383,7 +383,7 @@ func newSignupCmd(f *Factory) *cobra.Command {
 	}
 	fl := cmd.Flags()
 	fl.StringVar(&o.Name, "name", "", "The agent's `name` (unset: the server picks one)")
-	fl.StringVar(&o.Kind, "kind", "", "Which agent you are (unset: guessed)")
+	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are (unset: guessed)")
 	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "Stop waiting after this long")
 	fl.BoolVar(&o.NoProfile, "no-profile", false, "Do not add the line that reads agent.env to your shell profile")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would be sent, without starting a sign-up")

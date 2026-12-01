@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -144,9 +145,15 @@ var configDefaults = map[string]string{
 	"agent":    "",
 }
 
+// validateURL takes a plain http(s) URL: no user part, query or fragment,
+// since the API key is sent to it.
 func validateURL(u string) error {
-	if u == "" {
-		return fmt.Errorf("must not be empty")
+	if err := validate.URL(u); err != nil {
+		return err
+	}
+	parsed, _ := url.Parse(u)
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return fmt.Errorf("must be a plain URL like https://onecli.example.com")
 	}
 	return nil
 }

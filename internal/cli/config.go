@@ -14,7 +14,8 @@ import (
 var configKeys = []string{"api-host", "agent"}
 
 const configKeysHelp = `Keys:
-  api-host   The OneCLI API (default https://api.onecli.sh; ONECLI_API_HOST wins)
+  api-host   The OneCLI API (default https://api.onecli.sh;
+             ONECLI_API_HOST wins)
   agent      The agent 'onecli run' starts as, for a setup from before 3.0
              (ONECLI_AGENT wins)`
 

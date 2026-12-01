@@ -90,9 +90,10 @@ func TestSetConfigValueUnknownKey(t *testing.T) {
 }
 
 func TestSetConfigValueEmptyURLRejected(t *testing.T) {
-	err := SetConfigValue("api-host", "")
-	if !errors.Is(err, ErrInvalidConfigValue) {
-		t.Errorf("expected ErrInvalidConfigValue, got %v", err)
+	for _, bad := range []string{"", "not a url", "ftp://x", "https://", "https://u:p@x.com", "https://x.com/?k=1", "https://x.com/#f", "https://x.com/\x1b"} {
+		if err := SetConfigValue("api-host", bad); !errors.Is(err, ErrInvalidConfigValue) {
+			t.Errorf("SetConfigValue(api-host, %q) = %v, want ErrInvalidConfigValue", bad, err)
+		}
 	}
 }
 

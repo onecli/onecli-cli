@@ -147,7 +147,7 @@ func newTokensListCmd(f *Factory) *cobra.Command {
 		Use:     "list --vault <vault>",
 		Aliases: []string{"ls"},
 		Short:   "List a vault's live connect tokens",
-		Long:    "List the connect tokens of a vault that are not used or expired yet. Never their values.\n" + vaultArgHelp,
+		Long:    "List the connect tokens of a vault that are not used or expired yet.\nNever their values.\n" + vaultArgHelp,
 		Example: `  onecli tokens list --vault Production`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {

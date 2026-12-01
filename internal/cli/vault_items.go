@@ -51,7 +51,8 @@ func newVaultItemsCmd(f *Factory) *cobra.Command {
 shown again: no command prints it, and the API never sends it back.
 Apps are connected on the vault's page, in the browser.`
 	cmd.Example = `  onecli vaults items list --vault Production
-  onecli vaults items add --vault Production --name Stripe --host api.stripe.com < key.txt`
+  onecli vaults items add --vault Production --name Stripe \
+    --host api.stripe.com < stripe.key`
 	cmd.AddCommand(
 		newItemsListCmd(f),
 		newItemsGetCmd(f),
@@ -161,12 +162,14 @@ Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
 		Example: `  # Asks for the value without echo
   onecli vaults items add --vault Production --name Stripe --host api.stripe.com
 
-  # Reads the value from a file or a password manager
-  onecli vaults items add --vault Production --name Stripe --host api.stripe.com < stripe.key
-  op read op://dev/stripe/key | onecli vaults items add --vault Production --name Stripe --host api.stripe.com
+  # Reads the value from a file, or from a password manager
+  onecli vaults items add --vault Production --name Stripe \
+    --host api.stripe.com < stripe.key
+  op read op://dev/stripe/key | onecli vaults items add --vault Production \
+    --name Stripe --host api.stripe.com
 
   # An Anthropic key for coding agents
-  onecli vaults items add --vault Production --provider anthropic < anthropic.key`,
+  onecli vaults items add --vault Production --provider anthropic < claude.key`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return o.run(cmd) },
 	}

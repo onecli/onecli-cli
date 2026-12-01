@@ -1,0 +1,28 @@
+Make a connect token for a vault, and print the command that connects an
+agent with it. The token is shown only now: it is the one secret this CLI
+prints, so share it only with the agent it is for. It works once, and
+expires after --expires-in.
+A <vault> is its id, or its exact name or slug.
+
+Usage:
+  onecli tokens create --vault <vault> [flags]
+
+Examples:
+  onecli tokens create --vault Production
+  onecli tokens create --vault Production --name "Release bot" --expires-in 5m
+  onecli tokens create --vault Production --fields connect_command
+
+Flags:
+      --dry-run               Show the request that would be sent, without making a token
+      --expires-in duration   How long the token lasts: whole minutes, 1m to 60m (default 15m0s)
+      --name name             The name the agent connecting with it gets
+      --provider label        A provider label fixed on the token
+      --vault vault           The vault the agent connects to (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

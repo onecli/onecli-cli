@@ -1,0 +1,46 @@
+OneCLI gives AI agents your apps and keys without handing them the secrets.
+Agents call APIs through the OneCLI gateway, which adds the credential
+on the way out.
+
+Usage:
+  onecli <command> [flags]
+
+Agent commands (run them where the agent runs):
+  connect     Connect this agent to a vault
+  status      Show this agent's connection
+  items       List what this agent can use
+  check       Ask what a call would do, without sending it
+  request     Ask your person for an item this agent lacks
+  exec        Run one command through the gateway
+  run         Start a coding agent through the gateway
+  attach      Add the OneCLI skill and proxy settings to an agent
+  disconnect  Disconnect this agent
+
+Owner commands (sign in first with onecli login):
+  login       Sign in with your browser
+  logout      Remove the stored key
+  whoami      Show who you are signed in as
+  vaults      Manage vaults and their items
+  agents      Manage connected agents
+  tokens      Make one-use connect tokens
+  keys        See and revoke your API keys
+
+Other commands:
+  config      Read and change settings
+  sandbox     Check the sandbox 'onecli run --enforce' uses
+  version     Show the version
+  completion  Print a shell completion script
+  help        Help for a command, or a topic: output, exit-codes, environment
+
+Flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a terminal)
+  -v, --version       Show the version
+
+Learn more:
+  onecli <command> --help  Flags and examples for one command
+  onecli help output       How answers are printed: text, JSON, --fields
+  onecli help exit-codes   What each exit code and error code means
+  onecli help environment  The environment variables onecli reads
+  https://onecli.sh/docs/cli/onecli-cli

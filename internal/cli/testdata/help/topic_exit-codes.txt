@@ -1,0 +1,31 @@
+Exit codes and error codes
+
+  0    success
+  1    error (see the error code)
+  2    not signed in or not connected (AUTH_REQUIRED)
+  3    not found (NOT_FOUND)
+  4    conflict (CONFLICT)
+  5    forbidden (FORBIDDEN)
+  130  interrupted with Ctrl+C (INTERRUPTED)
+
+'onecli exec' and 'onecli run' end with the exit code of the command
+they ran.
+
+Error codes, the "code" of a JSON error:
+
+  AUTH_REQUIRED           sign in ('onecli login') or connect ('onecli connect')
+  NOT_FOUND               no such vault, item, agent, token or key
+  CONFLICT                it exists already, or the name is taken
+  FORBIDDEN               the key cannot do this
+  VALIDATION_ERROR        a value onecli or the server refused
+  USAGE_ERROR             an unknown command or flag, or a missing argument
+  CONFIRMATION_REQUIRED   it cannot be undone: run it again with --yes
+  CANCELLED               a person said no at the prompt
+  REMOVED                 this command is gone; the action names its replacement
+  GONE                    the server no longer has this
+  RATE_LIMITED            too many calls: wait, then try again
+  UNAVAILABLE             the server could not answer: try again later
+  EXPIRED                 a sign-up or sign-in ran out of time
+  ACCESS_DENIED           your person did not approve the sign-up
+  INTERRUPTED             stopped with Ctrl+C
+  ERROR                   anything else

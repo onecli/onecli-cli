@@ -1,0 +1,31 @@
+How onecli prints answers
+
+In a terminal, answers are tables and short lines for people, in color
+unless NO_COLOR is set or TERM=dumb.
+
+Anywhere else (a pipe, a file, an agent's shell) the answer is compact
+JSON on stdout: one object, or one list. A list is always a bare JSON
+array, the same with or without --fields.
+
+  --json          JSON in a terminal too (indented there)
+  --json=false    text even when piped (tab-separated, no header)
+  --fields a,b    only these keys of the answer, or of each item of a
+                  list (implies --json)
+
+stdout holds only the answer. Progress, warnings and errors go to stderr.
+When stderr is not a terminal, an error is one JSON object:
+
+  {"error":"you are not signed in","code":"AUTH_REQUIRED","action":"onecli login"}
+
+"code" never changes for a kind of error (see 'onecli help exit-codes'),
+and "action" is the next thing to run or do.
+
+Questions are asked only when a person is at the terminal: never in CI,
+never under an agent, never with --json. A command that cannot be undone
+then needs --yes. Every command that changes something takes --dry-run,
+which shows what it would send and changes nothing.
+
+Secret values are never printed. A key's value is read from standard
+input or typed without echo, never taken as an argument. The only
+credential onecli prints is a new one-use connect token, once, when
+'onecli tokens create' makes it.

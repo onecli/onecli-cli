@@ -65,7 +65,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		Use:   "onecli",
 		Short: "Give AI agents your apps and keys without handing them the secrets",
 		Long: "OneCLI gives AI agents your apps and keys without handing them the secrets.\n" +
-			"Agents call APIs through the OneCLI gateway, which adds the credential on the way out.",
+			"Agents call APIs through the OneCLI gateway, which adds the credential\non the way out.",
 		Version:       f.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,

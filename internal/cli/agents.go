@@ -86,7 +86,7 @@ func newAgentsGetCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
 		Use:     "get <agent>",
 		Short:   "Show one agent",
-		Long:    "Show one agent: its vault, who made it and when it was last seen. Never its credential.",
+		Long:    "Show one agent: its vault, who made it and when it was last seen.\nNever its credential.",
 		Example: `  onecli agents get agt_123`,
 		Args:    exactArgs("<agent>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
