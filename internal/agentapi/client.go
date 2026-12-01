@@ -220,7 +220,6 @@ type Agent struct {
 	Gateway    Gateway `json:"gateway"`
 	Credential string  `json:"credential,omitempty"`
 	Provider   *string `json:"provider"`
-	Kind       *string `json:"kind"`
 }
 
 // ConnectInput is the body of the connect trade.
@@ -234,22 +233,13 @@ type ConnectInput struct {
 	Kind string `json:"kind,omitempty"`
 }
 
-// olderRuntime is the runtime a server from before 3.2 knows: it takes
-// docker and linux only.
-func olderRuntime(runtime string) string {
-	if runtime == "docker" {
-		return runtime
-	}
-	return "linux"
-}
-
-// refusedBody reports whether the server refused the request's body. A
-// server from before 3.2 answers so for a runtime or a field it does not
-// know, before anything is traded.
-func refusedBody(err error) bool {
+// unknownField reports whether the server refused the body for a field it
+// does not know (422 unrecognized_keys). The server checks the body before
+// any trade, so a connect token refused this way is still whole.
+func unknownField(err error) bool {
 	var apiErr *Error
 	return errors.As(err, &apiErr) &&
-		(apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity)
+		apiErr.StatusCode == http.StatusUnprocessableEntity && apiErr.HasIssue("unrecognized_keys")
 }
 
 // Connect trades a connect token for an agent: POST /v2/agents. held is the
@@ -263,14 +253,12 @@ func (c *Client) Connect(ctx context.Context, token, held string, in ConnectInpu
 	status, body, err := c.do(ctx, request{
 		method: http.MethodPost, path: "/v2/agents", bearer: token, headers: headers, body: in,
 	})
-	// An older server refuses the newer labels. They are labels only, so
-	// the trade is sent once more without them. A refused body trades
-	// nothing: the connect token is still whole.
-	older := in
-	older.Kind, older.Runtime = "", olderRuntime(in.Runtime)
-	if err != nil && older != in && refusedBody(err) {
+	// A server that does not know kind yet refuses it. Kind is a label
+	// only, so the trade is sent once more without it.
+	if in.Kind != "" && unknownField(err) {
+		in.Kind = ""
 		status, body, err = c.do(ctx, request{
-			method: http.MethodPost, path: "/v2/agents", bearer: token, headers: headers, body: older,
+			method: http.MethodPost, path: "/v2/agents", bearer: token, headers: headers, body: in,
 		})
 	}
 	if err != nil {
@@ -299,11 +287,6 @@ type SignupInput struct {
 // StartSignup starts a sign-up: POST /v2/agent-signups, no credential.
 func (c *Client) StartSignup(ctx context.Context, in SignupInput) (Signup, error) {
 	status, body, err := c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-signups", body: in})
-	older := in
-	older.Runtime = olderRuntime(in.Runtime)
-	if err != nil && older != in && in.Runtime != "" && refusedBody(err) {
-		status, body, err = c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-signups", body: older})
-	}
 	if err != nil {
 		return Signup{}, err
 	}
