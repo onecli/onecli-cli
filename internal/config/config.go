@@ -15,7 +15,6 @@ const (
 	envVar     = "ONECLI_ENV"
 	apiKeyVar  = "ONECLI_API_KEY"
 	apiHostVar = "ONECLI_API_HOST"
-	projectVar = "ONECLI_PROJECT"
 	agentVar   = "ONECLI_AGENT"
 
 	envProduction = "production"
@@ -64,19 +63,6 @@ func APIHost() string {
 // APIKeyFromEnv returns the API key from the environment variable, if set.
 func APIKeyFromEnv() string {
 	return os.Getenv(apiKeyVar)
-}
-
-// Project returns the configured project slug, or empty string if not set.
-// Precedence: ONECLI_PROJECT env var > config file > empty.
-func Project() string {
-	if v := os.Getenv(projectVar); v != "" {
-		return v
-	}
-	cfg, err := readConfig()
-	if err != nil {
-		return ""
-	}
-	return cfg["project"]
 }
 
 // Agent returns the configured agent identifier, or empty string if not set.
@@ -215,8 +201,6 @@ func GetConfigValue(key string) (string, error) {
 	switch key {
 	case "api-host":
 		return APIHost(), nil
-	case "project":
-		return Project(), nil
 	case "agent":
 		return Agent(), nil
 	}
