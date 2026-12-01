@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -160,6 +161,28 @@ type APIError struct {
 	StatusCode int
 	Message    string
 	Type       string // server error type (e.g. "authentication_error"), when present
+	// Code and Issues come from the /v2 error shape: its code, and the issue
+	// of each detail (for example "demo_sandbox_limit").
+	Code   string
+	Issues []string
+	// RetryAfter is the Retry-After header in seconds, 0 when absent.
+	RetryAfter int
+}
+
+// SetTimeout replaces the per-request timeout, for calls the server may
+// hold open longer than the default.
+func (c *Client) SetTimeout(d time.Duration) {
+	c.httpClient.Timeout = d
+}
+
+// HasIssue reports whether a /v2 error detail names this issue.
+func (e *APIError) HasIssue(issue string) bool {
+	for _, i := range e.Issues {
+		if i == issue {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *APIError) Error() string {
@@ -175,14 +198,25 @@ func parseAPIError(status int, body []byte) *APIError {
 		Error struct {
 			Message string `json:"message"`
 			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Details []struct {
+				Issue string `json:"issue"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
-		return &APIError{
+		e := &APIError{
 			StatusCode: status,
 			Message:    envelope.Error.Message,
 			Type:       envelope.Error.Type,
+			Code:       envelope.Error.Code,
 		}
+		for _, d := range envelope.Error.Details {
+			if d.Issue != "" {
+				e.Issues = append(e.Issues, d.Issue)
+			}
+		}
+		return e
 	}
 	var flat struct {
 		Error string `json:"error"`
@@ -362,7 +396,11 @@ func (c *Client) doProject(ctx context.Context, method, path, project string, bo
 	}
 
 	if resp.StatusCode >= 400 {
-		return parseAPIError(resp.StatusCode, respBody)
+		apiErr := parseAPIError(resp.StatusCode, respBody)
+		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+			apiErr.RetryAfter = n
+		}
+		return apiErr
 	}
 
 	if result != nil {

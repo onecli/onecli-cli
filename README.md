@@ -85,6 +85,30 @@ take `--dry-run`. Output fields use snake_case, including `vault_id`, `created_a
 `item_count`, `agent_count` and `created_by.key_name`. Unknown creators are null.
 `onecli vaults list` still lists external vault connections.
 
+The free demo sandbox (where the OneCLI offers one) is a hosted box that is
+already connected as an agent:
+
+```bash
+onecli manager sandbox create
+onecli manager sandbox status
+onecli manager sandbox exec -- curl -s https://api.example.com/me
+onecli manager sandbox exec -- 'echo one && echo two'
+onecli manager sandbox delete
+```
+
+`create` can take about a minute and returns the live sandbox when you already
+have one. `status`, `exec` and `delete` answer `NO_DEMO_SANDBOX` when you have
+none. `exec` runs one shell command: everything after `--` is joined with
+spaces, or pass one quoted string, at most 4,000 characters and 60 seconds. It
+prints `exit_code`, `stdout`, `stderr` and `truncated`, and **exits with the
+command's own exit code** when the call itself worked. A refused call prints
+nothing on stdout and an error with `code` and `action` on stderr:
+`DEMO_SANDBOX_LIMIT` (the free demo was used up), `DEMO_SANDBOX_FULL`,
+`DEMO_SANDBOX_NOT_CONFIGURED`, `DEMO_SANDBOX_PROVIDER`,
+`DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo sandbox),
+`VALIDATION_ERROR` and `RATE_LIMITED` (30 `exec` calls a minute). `create`
+and `delete` take `--dry-run`.
+
 ## Commands
 
 The sections below marked **2.x** describe the project, agent-token and grant

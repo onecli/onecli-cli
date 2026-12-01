@@ -53,6 +53,10 @@ func (cmd *HelpCmd) Run(out *output.Writer) error {
 			{Name: "manager tokens create", Description: "Create a one-use connect token.", Args: []ArgInfo{{Name: "--vault", Required: true, Description: "Vault id."}, {Name: "--name", Description: "Name fixed on the token."}, {Name: "--provider", Description: "Provider label fixed on the token."}, {Name: "--expires-in", Description: "Whole minutes from 1m to 60m (default 15m)."}, {Name: "--dry-run", Description: "Preview without making a token."}}},
 			{Name: "manager tokens list", Description: "List live one-use connect tokens.", Args: []ArgInfo{{Name: "--vault", Required: true, Description: "Vault id."}}},
 			{Name: "manager tokens revoke", Description: "Revoke a live one-use connect token.", Args: []ArgInfo{{Name: "--vault", Required: true, Description: "Vault id."}, {Name: "--id", Required: true, Description: "Token id."}, {Name: "--dry-run", Description: "Preview without revoking."}}},
+			{Name: "manager sandbox create", Description: "Start your free demo sandbox, or return the one already running. Can take about a minute.", Args: []ArgInfo{{Name: "--dry-run", Description: "Preview without starting a sandbox."}}},
+			{Name: "manager sandbox status", Description: "Show your live demo sandbox."},
+			{Name: "manager sandbox exec", Description: "Usage: onecli manager sandbox exec -- <command>. Run one shell command (at most 4,000 characters) in your demo sandbox. Exits with that command's exit code; stdout holds exit_code, stdout, stderr and truncated."},
+			{Name: "manager sandbox delete", Description: "End your demo sandbox.", Args: []ArgInfo{{Name: "--dry-run", Description: "Preview without ending the sandbox."}}},
 			{Name: "status", Description: "Show whether this agent is connected, and to which vault.", Args: []ArgInfo{
 				{Name: "--fields", Description: "Comma-separated fields to include."},
 				{Name: "--quiet", Description: "Output only the specified field."},
