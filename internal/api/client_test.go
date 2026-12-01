@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // serve starts a test API that answers every call with handler.
@@ -127,6 +129,59 @@ func TestParseAPIError(t *testing.T) {
 				t.Error("IsStatus disagrees with the error")
 			}
 		})
+	}
+}
+
+// A /v2 error's details say why, and a 429 says how long to wait.
+func TestAPIErrorIssuesAndRetryAfter(t *testing.T) {
+	for _, tt := range []struct {
+		name, retryAfter, body string
+		issues                 []string
+		wait                   int
+	}{
+		{"issues", "17", `{"error":{"code":"conflict","message":"m","details":[{"field":"","issue":"demo_sandbox_limit"},{"issue":""},{"issue":"other"}]}}`, []string{"demo_sandbox_limit", "other"}, 17},
+		{"none", "", `{"error":{"code":"conflict","message":"m","details":[]}}`, nil, 0},
+		// Only whole seconds are read; an HTTP date or nonsense is none.
+		{"date", "Wed, 21 Oct 2026 07:28:00 GMT", `{"error":"m"}`, nil, 0},
+		{"negative", "-5", `{"error":"m"}`, nil, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tt.retryAfter != "" {
+					w.Header().Set("Retry-After", tt.retryAfter)
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(tt.body))
+			})
+			err := New(srv.URL, "").do(context.Background(), request{method: http.MethodGet, path: "/x"}, nil)
+			apiErr, ok := errors.AsType[*APIError](err)
+			if !ok || !slices.Equal(apiErr.Issues, tt.issues) || apiErr.RetryAfter != tt.wait {
+				t.Fatalf("got %+v", apiErr)
+			}
+			if apiErr.HasIssue("demo_sandbox_limit") != (tt.name == "issues") || apiErr.HasIssue("") {
+				t.Error("HasIssue disagrees with the issues")
+			}
+		})
+	}
+}
+
+// A call may wait longer than the client's own timeout, and only that
+// call: the client keeps its timeout for the next.
+func TestACallMayHaveItsOwnTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		_, _ = w.Write([]byte(`{}`))
+	})
+	t.Cleanup(func() { close(release) })
+	c := New(srv.URL, "")
+	before := c.httpClient.Timeout
+	err := c.do(context.Background(), request{method: http.MethodGet, path: "/x", timeout: 50 * time.Millisecond}, nil)
+	if err == nil || !strings.Contains(err.Error(), "did not answer in time") {
+		t.Fatalf("err = %v", err)
+	}
+	if c.httpClient.Timeout != before || before != 30*time.Second {
+		t.Fatalf("the client's timeout became %s", c.httpClient.Timeout)
 	}
 }
 

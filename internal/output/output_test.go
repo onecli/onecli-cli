@@ -385,3 +385,20 @@ func TestClean(t *testing.T) {
 		t.Errorf("plain text changed: %q", got)
 	}
 }
+
+// A command's output keeps its lines and tabs, and loses what could move
+// the cursor, print over a line or reach the terminal as an escape.
+func TestCleanText(t *testing.T) {
+	for in, want := range map[string]string{
+		"one\ntwo\tcols\n":               "one\ntwo\tcols\n",
+		"crlf\r\nline\r\n":               "crlf\nline\n",
+		"progress 10%\rprogress 99%":     "progress 10% progress 99%",
+		"\x1b]52;c;aGk=\x07\x1b[2Jred":   " ]52;c;aGk=  [2Jred",
+		"a\u2028b\u2066c\u0085d\x00e\vf": "a b c d e f",
+		"ünïcode ✓":                      "ünïcode ✓",
+	} {
+		if got := CleanText(in); got != want {
+			t.Errorf("CleanText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

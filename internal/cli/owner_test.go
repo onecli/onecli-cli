@@ -28,6 +28,12 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 		{"tokens", "list", "--vault", "Personal"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
+		{"demo", "start"},
+		{"demo", "start", "--dry-run"},
+		{"demo", "status"},
+		{"demo", "run", "--", "true"},
+		{"demo", "end", "--yes"},
+		{"demo", "end", "--dry-run"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := ownerHarness(t)
@@ -130,6 +136,7 @@ func TestDestructiveCommandsAskFirst(t *testing.T) {
 		{[]string{"vaults", "items", "delete", "itm_2"}, "DELETE /v2/items/itm_2", `Delete "Stripe" (itm_2)? Agents can no longer use it.`},
 		{[]string{"agents", "disconnect", "agt_1"}, "DELETE /v2/agents/agt_1", `Disconnect "laptop" (agt_1)? Its credential stops working at once.`},
 		{[]string{"keys", "revoke", "key_1"}, "DELETE /v2/keys/key_1", `Revoke "CLI" (key_1)? Every call made with it fails from now on.`},
+		{[]string{"demo", "end"}, "DELETE /v2/demo-sandbox", "End your demo sandbox? The box is deleted, and you cannot start another one."},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

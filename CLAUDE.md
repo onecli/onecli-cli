@@ -36,6 +36,7 @@ internal/cli/        # the command tree, one file per command family
   agent_*.go run*.go #   agent commands: connect, status, items, check, request, exec, run, attach, disconnect
   vaults.go vault_items.go agents.go tokens.go keys.go login.go  # owner commands
   compat.go          #   hidden aliases from before 3.3 (manager …, auth …) and 2.x REMOVED stubs
+  demo.go            #   hidden preview: the person's free hosted demo sandbox (/v2/demo-sandbox)
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key)
 internal/agentapi/   # client for an agent's own calls (agent credential)

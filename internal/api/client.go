@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -132,11 +134,19 @@ type APIError struct {
 	Message    string
 	// Code is the /v2 error code (not_found, conflict, ...), when present.
 	Code string
+	// Issues are the /v2 details' issues (demo_sandbox_limit, ...), which
+	// say why when one code has several reasons.
+	Issues []string
 	// Type is the /v1 error type (authentication_error, ...), when present.
 	Type string
+	// RetryAfter is the Retry-After header in seconds, 0 when absent.
+	RetryAfter int
 }
 
 func (e *APIError) Error() string { return e.Message }
+
+// HasIssue reports whether one of the /v2 details names this issue.
+func (e *APIError) HasIssue(issue string) bool { return slices.Contains(e.Issues, issue) }
 
 // IsStatus reports whether err carries an API answer with this status.
 func IsStatus(err error, status int) bool {
@@ -145,23 +155,33 @@ func IsStatus(err error, status int) bool {
 }
 
 // parseAPIError reads the server's message from any of its error shapes:
-// /v2's {"error":{"code","message"}}, /v1's {"error":{"message","type"}}
-// and the flat {"error":"..."}, falling back to the HTTP status text.
+// /v2's {"error":{"code","message","details"}}, /v1's
+// {"error":{"message","type"}} and the flat {"error":"..."}, falling back to
+// the HTTP status text.
 func parseAPIError(status int, body []byte) *APIError {
 	var envelope struct {
 		Error struct {
 			Code    string `json:"code"`
 			Message string `json:"message"`
 			Type    string `json:"type"`
+			Details []struct {
+				Issue string `json:"issue"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
-		return &APIError{
+		e := &APIError{
 			StatusCode: status,
 			Message:    envelope.Error.Message,
 			Code:       envelope.Error.Code,
 			Type:       envelope.Error.Type,
 		}
+		for _, d := range envelope.Error.Details {
+			if d.Issue != "" {
+				e.Issues = append(e.Issues, d.Issue)
+			}
+		}
+		return e
 	}
 	var flat struct {
 		Error string `json:"error"`
@@ -198,6 +218,9 @@ type request struct {
 	// idempotent sends an Idempotency-Key, so the POST can be sent again
 	// after a network error and the server answers as it did the first time.
 	idempotent bool
+	// timeout replaces the client's own, for a call the server may hold
+	// open longer.
+	timeout time.Duration
 }
 
 // do sends a JSON request and decodes a JSON answer into result (nil to
@@ -274,7 +297,14 @@ func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
-	resp, err := c.httpClient.Do(req)
+	hc := c.httpClient
+	if r.timeout > 0 {
+		// A copy shares the transport, and so its connections.
+		longer := *hc
+		longer.Timeout = r.timeout
+		hc = &longer
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, &networkFailure{err: c.networkError(err)}
 	}
@@ -287,7 +317,11 @@ func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload
 		return nil, fmt.Errorf("reading the answer: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return nil, parseAPIError(resp.StatusCode, data)
+		e := parseAPIError(resp.StatusCode, data)
+		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
+			e.RetryAfter = n
+		}
+		return nil, e
 	}
 	return data, nil
 }

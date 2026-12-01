@@ -118,9 +118,40 @@ Errors go to stderr: `✗ message` and the next step at a terminal,
 130 interrupted. `exec` and `run` exit with the command's own code.
 
 Every command that changes something takes `--dry-run`. Deleting a vault
-or an item, disconnecting an agent and revoking an API key ask first;
-where no one can answer (a script, CI, an agent, `--json`) they need
-`--yes`.
+or an item, disconnecting an agent, revoking an API key and ending your
+demo sandbox ask first; where no one can answer (a script, CI, an agent,
+`--json`) they need `--yes`.
+
+## Demo sandbox (preview)
+
+`onecli demo` is a free hosted demo sandbox, where the OneCLI offers one: a
+box already connected as an agent to your Personal vault, to try OneCLI in.
+Each person gets one, once. It is a preview: it may change or be removed,
+and it is not in the command list. It uses the key `onecli login` saved.
+
+```bash
+onecli demo start
+onecli demo status
+onecli demo run -- curl -s https://httpbin.org/bearer
+onecli demo run -- 'echo one && echo two'
+onecli demo end
+```
+
+`start` answers once the sandbox is connected, and shows the running one
+when you have one already. `status`, `run` and `end` answer
+`NO_DEMO_SANDBOX` when you have none. `run` runs one shell command: the
+words after `--` joined with spaces, or one quoted string, at most 4,000
+characters. A command still running after 45 seconds is stopped and exits
+124. At a terminal `run` prints the command's output; otherwise it prints
+`exit_code`, `stdout`, `stderr` and `truncated`. Either way it **exits with
+the command's own exit code** when the call itself worked. A refused call
+prints nothing on stdout, and on stderr an error whose code says why:
+`DEMO_SANDBOX_LIMIT` (each person gets one demo sandbox),
+`DEMO_SANDBOX_STARTING` (one is being made: run `start` again shortly),
+`DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
+`DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
+sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
+minutes, 30 `run` calls a minute).
 
 ## What changed in 3.3
 

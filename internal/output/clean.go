@@ -29,6 +29,24 @@ func unsafeRune(r rune) bool {
 		unicode.In(r, unicode.Zl, unicode.Zp)
 }
 
+// CleanText is Clean for text of several lines, such as a command's
+// output: it keeps line breaks and tabs, and reads a CRLF line end as one
+// line break. A lone carriage return, which would let a line be printed
+// over, is replaced like any other control character.
+func CleanText(s string) string {
+	if strings.IndexFunc(s, unsafeTextRune) < 0 {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if unsafeTextRune(r) {
+			return ' '
+		}
+		return r
+	}, strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+func unsafeTextRune(r rune) bool { return r != '\n' && r != '\t' && unsafeRune(r) }
+
 // cleaned returns a copy of v with every string in it cleaned, by way of
 // its JSON, so a text view of any answer shows no server-sent escapes.
 func cleaned[T any](v T) (T, error) {

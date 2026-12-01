@@ -62,11 +62,8 @@ func agentFail(err error) error {
 	case http.StatusUnprocessableEntity:
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: e.Message}
 	case http.StatusTooManyRequests:
-		action := "wait, then try again"
-		if e.RetryAfter > 0 {
-			action = fmt.Sprintf("wait %d seconds, then try again", e.RetryAfter)
-		}
-		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: e.Message, action: action}
+		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: e.Message,
+			action: waitAction(e.RetryAfter, "wait") + ", then try again"}
 	case http.StatusServiceUnavailable:
 		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: e.Message}
 	}
@@ -109,11 +106,20 @@ func apiFail(e *api.APIError) error {
 	case http.StatusUnprocessableEntity, http.StatusBadRequest:
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: e.Message}
 	case http.StatusTooManyRequests:
-		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: e.Message, action: "wait, then try again"}
+		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: e.Message, action: waitAction(e.RetryAfter, "wait") + ", then try again"}
 	case http.StatusServiceUnavailable:
 		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: e.Message}
 	}
 	return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: e.Message}
+}
+
+// waitAction is how long to wait after a 429: the Retry-After seconds when
+// the server gave them, else fallback.
+func waitAction(retryAfter int, fallback string) string {
+	if retryAfter > 0 {
+		return fmt.Sprintf("wait %d seconds", retryAfter)
+	}
+	return fallback
 }
 
 // report writes err to stderr and returns the exit code to end with.

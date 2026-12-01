@@ -102,7 +102,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		newVaultsCmd(f), newAgentsCmd(f), newTokensCmd(f), newKeysCmd(f),
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f))
-	root.AddCommand(newSignupCmd(f))
+	root.AddCommand(newSignupCmd(f), newDemoCmd(f))
 	addCompatCmds(f, root)
 
 	root.InitDefaultCompletionCmd()
