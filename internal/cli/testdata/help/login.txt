@@ -19,6 +19,8 @@ Flags:
       --api-key key        Store this API key instead; - reads it from
                            standard input
       --dry-run            Show what would happen, without signing in
+      --kind kind          Which kind of agent signs in: claude, codex,
+                           cursor, hermes, opencode, openclaw (unset: guessed)
       --no-open            Print the sign-in link without opening a browser
       --timeout duration   How long to wait for the browser sign-in
                            (default 5m0s)

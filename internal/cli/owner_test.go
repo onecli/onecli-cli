@@ -614,3 +614,45 @@ func TestLoginInTheBrowser(t *testing.T) {
 		})
 	}
 }
+
+// The sign-in says which agent runs it, so the dashboard can name the key
+// "Dana's Claude": --kind first, else the one guessed from the environment,
+// else nothing at all (an older server, or an unknown agent, still works).
+func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
+	cases := []struct {
+		name string
+		env  string
+		args []string
+		want string
+	}{
+		{name: "guessed from Claude Code", env: "CLAUDECODE", want: `{"kind":"claude"}`},
+		{name: "--kind wins", env: "CLAUDECODE", args: []string{"--kind", "codex"}, want: `{"kind":"codex"}`},
+		{name: "unknown sends no body", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			if tc.env != "" {
+				t.Setenv(tc.env, "1")
+			}
+			var got string
+			h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				got = strings.TrimSpace(string(body))
+				_, _ = w.Write([]byte(`{"code":"abcdef0123456789","auth_url":"http://localhost:1/auth/cli?code=abcdef0123456789"}`))
+			})
+			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"ok","api_key":"` + testKey + `"}`))
+			})
+			h.ok(append([]string{"login", "--no-open"}, tc.args...)...)
+			if got != tc.want {
+				t.Fatalf("session body = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoginRefusesAnOddKind(t *testing.T) {
+	h := ownerHarness(t)
+	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--kind", "Claude Code!")
+}
