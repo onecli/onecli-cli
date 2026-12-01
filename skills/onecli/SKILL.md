@@ -61,9 +61,9 @@ onecli keys list                                        # metadata only
 
 - A `<vault>` is its id, or its exact name or slug. A name two vaults share
   is a `CONFLICT` that lists their ids: use an id.
-- Run a write with `--dry-run` first. Deletes, disconnects and revokes need
-  `--yes` when run by an agent; use it only when the person asked for that
-  exact change.
+- Run a write with `--dry-run` first. Deleting a vault or an item,
+  disconnecting an agent and revoking an API key need `--yes` when run by
+  an agent; use it only when the person asked for that exact change.
 - A key's value goes in only through standard input
   (`onecli vaults items add --vault V --name N --host H < file`), never as
   an argument. Never ask the person to paste a key into the chat.

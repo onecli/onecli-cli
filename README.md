@@ -117,9 +117,10 @@ Errors go to stderr: `✗ message` and the next step at a terminal,
 0 ok, 1 error, 2 sign-in needed, 3 not found, 4 conflict, 5 forbidden,
 130 interrupted. `exec` and `run` exit with the command's own code.
 
-Every command that changes something takes `--dry-run`. Commands that
-cannot be undone ask first; where no one can answer (a script, CI, an
-agent, `--json`) they need `--yes`.
+Every command that changes something takes `--dry-run`. Deleting a vault
+or an item, disconnecting an agent and revoking an API key ask first;
+where no one can answer (a script, CI, an agent, `--json`) they need
+`--yes`.
 
 ## Upgrading from 3.x
 
