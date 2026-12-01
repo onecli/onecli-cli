@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.2.0](https://github.com/onecli/onecli-cli/compare/v3.1.0...v3.2.0) (2026-12-01)
+
+
+### Features
+
+* **connect:** send the agent kind and the real system ([#135](https://github.com/onecli/onecli-cli/issues/135)) ([7eb3791](https://github.com/onecli/onecli-cli/commit/7eb37919bf09bd69241cc87d1f79130083f92a9b))
+
 ## [3.1.0](https://github.com/onecli/onecli-cli/compare/v3.0.1...v3.1.0) (2026-11-30)
 
 

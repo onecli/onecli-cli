@@ -125,8 +125,13 @@ main() {
   "$INSTALL_DIR/$BINARY" version 2>/dev/null || echo "$BINARY installed successfully"
 
   echo ""
-  echo "Get started (on the agent's machine):"
-  echo "  onecli connect oc_connect_...   # token from your vault's page, or: onecli signup"
+  echo "Get started:"
+  echo "  Easiest: paste the prompt from your OneCLI dashboard into your agent. It runs the rest."
+  echo ""
+  echo "  Or by hand, on the agent's machine:"
+  echo "  onecli login                    # sign in once: it prints a link to approve in your browser"
+  echo "  onecli manager vaults list      # your vaults and their ids"
+  echo "  onecli connect --vault <id>     # connect this machine's agent to a vault"
   echo "  onecli status                   # connected, and to which vault"
   echo "  onecli items                    # what the agent can use"
 

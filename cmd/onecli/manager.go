@@ -50,11 +50,14 @@ type ManagerOutput struct {
 	Quiet  string `help:"Output only the specified field."`
 }
 
-var providerRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+// labelRE is a short label the server takes, such as a provider or a kind.
+var labelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 
-func checkProvider(provider string) error {
-	if provider != "" && !providerRE.MatchString(provider) {
-		return validationErr("invalid provider: use 1 to 32 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+// checkLabel refuses a label the server would not take. what names it in
+// the error ("provider", "kind").
+func checkLabel(what, label string) error {
+	if label != "" && !labelRE.MatchString(label) {
+		return validationErr("invalid " + what + ": use 1 to 32 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit")
 	}
 	return nil
 }
@@ -192,7 +195,7 @@ func (c *ManagerTokensCreateCmd) Run(out *output.Writer) error {
 	if err := checkAgentName(c.Name); err != nil {
 		return err
 	}
-	if err := checkProvider(c.Provider); err != nil {
+	if err := checkLabel("provider", c.Provider); err != nil {
 		return err
 	}
 	if c.ExpiresIn < time.Minute || c.ExpiresIn > time.Hour || c.ExpiresIn%time.Minute != 0 {
