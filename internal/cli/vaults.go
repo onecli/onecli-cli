@@ -107,20 +107,6 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
 	}
 }
 
-// checkVaultName applies the server's rule early: 1 to 255 characters and
-// no control character.
-func checkVaultName(name string) error {
-	if name == "" || len([]rune(name)) > 255 {
-		return validationErr("invalid name: use 1 to 255 characters")
-	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return validationErr("invalid name: no control characters")
-		}
-	}
-	return nil
-}
-
 func newVaultsCreateCmd(f *Factory) *cobra.Command {
 	var name string
 	var dryRun bool

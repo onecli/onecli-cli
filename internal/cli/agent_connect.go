@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/onecli/onecli-cli/v4/internal/agentapi"
 	"github.com/onecli/onecli-cli/v4/internal/agentenv"
@@ -93,31 +92,6 @@ The connect token is sent once and never written to disk.`,
 	return cmd
 }
 
-// refuseEmpty fails when one of the named flags was given an empty value.
-func refuseEmpty(cmd *cobra.Command, names ...string) error {
-	for _, name := range names {
-		if fl := cmd.Flags().Lookup(name); fl != nil && fl.Changed && fl.Value.String() == "" {
-			return validationErr("--" + name + " must not be empty")
-		}
-	}
-	return nil
-}
-
-// addQuietFlag adds the 3.x --quiet <key> flag, hidden: it prints the bare
-// values of one key. --fields <key> is the JSON way to the same answer.
-func addQuietFlag(cmd *cobra.Command, quiet *string) {
-	cmd.Flags().StringVar(quiet, "quiet", "", "Print only the bare values of this key")
-	_ = cmd.Flags().MarkHidden("quiet")
-}
-
-// print writes an answer, or with quiet set the bare values of that key.
-func (f *Factory) print(v any, view output.View, quiet string) error {
-	if quiet != "" {
-		return f.Printer().Values(v, quiet)
-	}
-	return f.Printer().Print(v, view)
-}
-
 // connectedView is how a connect reads for a person.
 var connectedView = output.Message(func(r connectedResult, st output.Style) string {
 	if !r.Created {
@@ -133,27 +107,6 @@ var connectedView = output.Message(func(r connectedResult, st output.Style) stri
 	b.WriteString("\n" + r.Next + "\n")
 	return b.String()
 })
-
-func validName(name string) error {
-	if name == "" {
-		return nil
-	}
-	if strings.TrimSpace(name) == "" {
-		return validationErr("invalid name: must not contain only whitespace")
-	}
-	if len([]rune(name)) > 64 {
-		return validationErr("invalid name: at most 64 characters")
-	}
-	if strings.ContainsAny(name, "\"\\\t\n\r") {
-		return validationErr("invalid name: it cannot hold a quote, a backslash or a control character")
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			return validationErr("invalid name: no control characters")
-		}
-	}
-	return nil
-}
 
 // credentialArgvNote is the deprecation note for a credential on the
 // command line, where ps and shell history show it.

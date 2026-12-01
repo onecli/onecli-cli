@@ -12,7 +12,6 @@ import (
 
 	"github.com/onecli/onecli-cli/v4/internal/api"
 	"github.com/onecli/onecli-cli/v4/internal/auth"
-	"github.com/onecli/onecli-cli/v4/internal/config"
 	"github.com/onecli/onecli-cli/v4/internal/exitcode"
 	"github.com/onecli/onecli-cli/v4/internal/output"
 	"github.com/onecli/onecli-cli/v4/internal/validate"
@@ -160,11 +159,11 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 		}
 		return loginResult{}, fmt.Errorf("could not check the API key: %w", err)
 	}
-	dir, err := config.CredentialsDir()
+	store, err := auth.Default()
 	if err != nil {
 		return loginResult{}, err
 	}
-	if err := auth.NewStore(nil, dir).Save(key); err != nil {
+	if err := store.Save(key); err != nil {
 		return loginResult{}, err
 	}
 	res := loginResult{Status: "ok", Email: me.User.Email, ExpiresAt: expiresAt}
@@ -282,11 +281,11 @@ first.`,
 
 // logout deletes the stored key. None stored is not an error.
 func (f *Factory) logout() error {
-	dir, err := config.CredentialsDir()
+	store, err := auth.Default()
 	if err != nil {
 		return err
 	}
-	if err := auth.NewStore(nil, dir).Delete(); err != nil && !errors.Is(err, auth.ErrAPIKeyNotFound) {
+	if err := store.Delete(); err != nil && !errors.Is(err, auth.ErrAPIKeyNotFound) {
 		return err
 	}
 	return f.Printer().Print(statusOK{Status: "ok"}, output.Message(func(_ statusOK, st output.Style) string {

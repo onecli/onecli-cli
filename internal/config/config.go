@@ -23,9 +23,6 @@ const (
 
 	defaultAPIHost = "https://api.onecli.sh"
 
-	keychainServiceProd = "onecli-api-key"
-	keychainServiceDev  = "onecli-api-key-dev"
-
 	credentialsDirProd = ".onecli/credentials"
 	credentialsDirDev  = ".onecli/credentials-dev"
 
@@ -96,14 +93,6 @@ func Agent() string {
 		return ""
 	}
 	return cfg["agent"]
-}
-
-// KeychainService returns the keychain service name for API key storage.
-func KeychainService() string {
-	if IsDev() {
-		return keychainServiceDev
-	}
-	return keychainServiceProd
 }
 
 // CredentialsDir returns the absolute path to the credentials directory.

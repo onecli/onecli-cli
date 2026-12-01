@@ -71,6 +71,14 @@ func (f *Factory) setPrinter(mode output.Mode, fields []string) {
 	f.printer = output.NewPrinter(f.Streams, mode, fields)
 }
 
+// print writes an answer, or with quiet set the bare values of that key.
+func (f *Factory) print(v any, view output.View, quiet string) error {
+	if quiet != "" {
+		return f.Printer().Values(v, quiet)
+	}
+	return f.Printer().Print(v, view)
+}
+
 // ownerClient is the client for a person's calls, with their stored key.
 // Without one it fails with AUTH_REQUIRED and the command to sign in.
 func (f *Factory) ownerClient() (*api.Client, error) {
@@ -111,10 +119,10 @@ func (f *Factory) canPrompt() bool {
 // storedAPIKey is the API key from ONECLI_API_KEY or the credential
 // file, or "".
 func storedAPIKey() string {
-	dir, err := config.CredentialsDir()
+	store, err := auth.Default()
 	if err != nil {
 		return ""
 	}
-	key, _ := auth.NewStore(nil, dir).Load()
+	key, _ := store.Load()
 	return key
 }

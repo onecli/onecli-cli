@@ -9,7 +9,7 @@ import (
 
 func TestStoreFileRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 
 	// Save
 	if err := store.Save("oc_test123"); err != nil {
@@ -37,7 +37,7 @@ func TestStoreFileRoundTrip(t *testing.T) {
 
 func TestStoreLoadNotFound(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 
 	_, err := store.Load()
 	if !errors.Is(err, ErrAPIKeyNotFound) {
@@ -47,7 +47,7 @@ func TestStoreLoadNotFound(t *testing.T) {
 
 func TestStoreDeleteRemovesFile(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 
 	_ = store.Save("oc_test123")
 	if err := store.Delete(); err != nil {
@@ -62,7 +62,7 @@ func TestStoreDeleteRemovesFile(t *testing.T) {
 
 func TestStoreDeleteWhenNothingStored(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 
 	err := store.Delete()
 	if !errors.Is(err, ErrAPIKeyNotFound) {
@@ -72,7 +72,7 @@ func TestStoreDeleteWhenNothingStored(t *testing.T) {
 
 func TestStoreSaveOverwrites(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 
 	_ = store.Save("oc_first")
 	_ = store.Save("oc_second")
@@ -91,7 +91,7 @@ func TestStoreLoadEmptyFileReturnsNotFound(t *testing.T) {
 	// Write empty file
 	_ = os.WriteFile(filepath.Join(dir, "api-key"), []byte(""), 0o600)
 
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 	_, err := store.Load()
 	if !errors.Is(err, ErrAPIKeyNotFound) {
 		t.Errorf("empty file should return ErrAPIKeyNotFound, got %v", err)
@@ -100,7 +100,7 @@ func TestStoreLoadEmptyFileReturnsNotFound(t *testing.T) {
 
 func TestStoreEnvVarTakesPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	store := NewStore(nil, dir)
+	store := NewStore(dir)
 
 	_ = store.Save("oc_fromfile")
 	t.Setenv("ONECLI_API_KEY", "oc_fromenv")
@@ -114,77 +114,31 @@ func TestStoreEnvVarTakesPrecedence(t *testing.T) {
 	}
 }
 
-// mockKeychain implements the Keychain interface for testing.
-type mockKeychain struct {
-	store map[string]string
-}
-
-func (m *mockKeychain) Get(service string) (string, error) {
-	v, ok := m.store[service]
-	if !ok {
-		return "", errors.New("not found")
-	}
-	return v, nil
-}
-
-func (m *mockKeychain) Set(service string, value string) error {
-	m.store[service] = value
-	return nil
-}
-
-func (m *mockKeychain) Delete(service string) error {
-	if _, ok := m.store[service]; !ok {
-		return errors.New("not found")
-	}
-	delete(m.store, service)
-	return nil
-}
-
-func TestStoreKeychainPreferredOverFile(t *testing.T) {
+// A key file edited by hand may end with a line ending.
+func TestStoreLoadTrimsALineEnding(t *testing.T) {
 	dir := t.TempDir()
-	kc := &mockKeychain{store: make(map[string]string)}
-	store := NewStore(kc, dir)
-
-	if err := store.Save("oc_keychain123"); err != nil {
-		t.Fatal(err)
-	}
-
-	// File should NOT exist since keychain succeeded
-	if _, err := os.Stat(filepath.Join(dir, "api-key")); !os.IsNotExist(err) {
-		t.Error("file should not exist when keychain save succeeds")
-	}
-
-	key, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if key != "oc_keychain123" {
-		t.Errorf("got %q, want %q", key, "oc_keychain123")
+	_ = os.WriteFile(filepath.Join(dir, "api-key"), []byte("oc_test123\n"), 0o600)
+	key, err := NewStore(dir).Load()
+	if err != nil || key != "oc_test123" {
+		t.Fatalf("Load = %q, %v", key, err)
 	}
 }
 
-func TestStoreKeychainFallsBackToFile(t *testing.T) {
+// Saving over a file with a looser mode leaves it 0600, and leaves no
+// temporary file behind.
+func TestStoreSaveTightensTheMode(t *testing.T) {
 	dir := t.TempDir()
-	// Keychain that always fails
-	kc := &failingKeychain{}
-	store := NewStore(kc, dir)
-
-	if err := store.Save("oc_filefallback"); err != nil {
+	path := filepath.Join(dir, "api-key")
+	_ = os.WriteFile(path, []byte("oc_old"), 0o644)
+	if err := NewStore(dir).Save("oc_new"); err != nil {
 		t.Fatal(err)
 	}
-
-	// Should have fallen back to file
-	key, err := store.Load()
-	if err != nil {
-		t.Fatal(err)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
 	}
-	if key != "oc_filefallback" {
-		t.Errorf("got %q, want %q", key, "oc_filefallback")
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("files left: %v", entries)
 	}
 }
-
-type failingKeychain struct{}
-
-func (f *failingKeychain) Get(string) (string, error) { return "", errors.New("keychain unavailable") }
-func (f *failingKeychain) Set(string, string) error   { return errors.New("keychain unavailable") }
-func (f *failingKeychain) Delete(string) error        { return errors.New("keychain unavailable") }

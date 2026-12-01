@@ -1,3 +1,4 @@
+// Package auth stores the person's API key on this machine.
 package auth
 
 import (
@@ -5,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/onecli/onecli-cli/v4/internal/config"
 )
@@ -12,108 +14,86 @@ import (
 // ErrAPIKeyNotFound is returned when no API key is stored.
 var ErrAPIKeyNotFound = errors.New("API key not found")
 
-// Keychain abstracts OS keychain access for API key storage.
-type Keychain interface {
-	Get(service string) (string, error)
-	Set(service string, value string) error
-	Delete(service string) error
-}
+// fileName is the key's file in the credentials folder.
+const fileName = "api-key"
 
-// Store provides API key persistence.
-// Tries env var first, then keychain, then file-based storage.
+// Store keeps the API key in one file, mode 0600, in a folder only the
+// person can read. ONECLI_API_KEY, when set, is used instead.
 type Store struct {
-	keychain       Keychain
-	credentialsDir string
+	dir string
 }
 
-// NewStore creates an API key store. keychain may be nil, in which case
-// only file-based storage is used.
-func NewStore(keychain Keychain, credentialsDir string) *Store {
-	return &Store{
-		keychain:       keychain,
-		credentialsDir: credentialsDir,
+// NewStore returns the store over the credentials folder dir.
+func NewStore(dir string) *Store {
+	return &Store{dir: dir}
+}
+
+// Default returns the store over this machine's credentials folder,
+// ~/.onecli/credentials (credentials-dev with ONECLI_ENV=dev).
+func Default() (*Store, error) {
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		return nil, err
 	}
+	return NewStore(dir), nil
 }
 
-// Load returns the stored API key.
-// Precedence: ONECLI_API_KEY env var > keychain > file.
+// Load returns the API key: ONECLI_API_KEY, else the stored one.
 func (s *Store) Load() (string, error) {
-	// 1. Environment variable (highest precedence).
 	if v := config.APIKeyFromEnv(); v != "" {
 		return v, nil
 	}
-
-	// 2. OS keychain.
-	if s.keychain != nil {
-		service := config.KeychainService()
-		key, err := s.keychain.Get(service)
-		if err == nil && key != "" {
-			return key, nil
-		}
-	}
-
-	// 3. File fallback.
-	return s.loadFile()
-}
-
-// Save persists an API key. Tries keychain first, then file.
-func (s *Store) Save(apiKey string) error {
-	if s.keychain != nil {
-		service := config.KeychainService()
-		if err := s.keychain.Set(service, apiKey); err == nil {
-			_ = os.Remove(s.filePath())
-			return nil
-		}
-	}
-	return s.saveFile(apiKey)
-}
-
-// Delete removes the stored API key from both keychain and file.
-func (s *Store) Delete() error {
-	keychainDeleted := false
-	if s.keychain != nil {
-		service := config.KeychainService()
-		if err := s.keychain.Delete(service); err == nil {
-			keychainDeleted = true
-		}
-	}
-
-	fileDeleted := false
-	if err := os.Remove(s.filePath()); err == nil {
-		fileDeleted = true
-	}
-
-	if !keychainDeleted && !fileDeleted {
-		return ErrAPIKeyNotFound
-	}
-	return nil
-}
-
-func (s *Store) filePath() string {
-	return filepath.Join(s.credentialsDir, "api-key")
-}
-
-func (s *Store) loadFile() (string, error) {
-	data, err := os.ReadFile(s.filePath())
+	data, err := os.ReadFile(s.path())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", ErrAPIKeyNotFound
 		}
-		return "", fmt.Errorf("reading API key file: %w", err)
+		return "", fmt.Errorf("reading the API key file: %w", err)
 	}
-	key := string(data)
+	// A file edited by hand may end with a line ending.
+	key := strings.TrimSpace(string(data))
 	if key == "" {
 		return "", ErrAPIKeyNotFound
 	}
 	return key, nil
 }
 
-func (s *Store) saveFile(apiKey string) error {
-	if err := os.MkdirAll(s.credentialsDir, 0o700); err != nil {
-		return fmt.Errorf("creating credentials directory: %w", err)
+// Save stores key, replacing any key stored before. The file is written
+// whole under a temporary name, then renamed, so it is never seen half
+// written or with a looser mode.
+func (s *Store) Save(key string) error {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return fmt.Errorf("creating the credentials folder: %w", err)
 	}
-	if err := os.WriteFile(s.filePath(), []byte(apiKey), 0o600); err != nil {
-		return fmt.Errorf("writing API key file: %w", err)
+	tmp, err := os.CreateTemp(s.dir, fileName+".*")
+	if err != nil {
+		return fmt.Errorf("writing the API key file: %w", err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing the API key file: %w", err)
+	}
+	if _, err := tmp.WriteString(key); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing the API key file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("writing the API key file: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), s.path()); err != nil {
+		return fmt.Errorf("writing the API key file: %w", err)
 	}
 	return nil
 }
+
+// Delete removes the stored key. ErrAPIKeyNotFound when there is none.
+func (s *Store) Delete() error {
+	err := os.Remove(s.path())
+	if errors.Is(err, os.ErrNotExist) {
+		return ErrAPIKeyNotFound
+	}
+	return err
+}
+
+func (s *Store) path() string { return filepath.Join(s.dir, fileName) }

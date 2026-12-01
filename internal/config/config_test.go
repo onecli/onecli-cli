@@ -61,20 +61,6 @@ func TestAPIKeyFromEnvEmpty(t *testing.T) {
 	}
 }
 
-func TestKeychainServiceProd(t *testing.T) {
-	t.Setenv("ONECLI_ENV", "")
-	if got := KeychainService(); got != "onecli-api-key" {
-		t.Errorf("KeychainService() = %q, want prod name", got)
-	}
-}
-
-func TestKeychainServiceDev(t *testing.T) {
-	t.Setenv("ONECLI_ENV", "dev")
-	if got := KeychainService(); got != "onecli-api-key-dev" {
-		t.Errorf("KeychainService() = %q, want dev name", got)
-	}
-}
-
 func TestGetConfigValueUnknownKey(t *testing.T) {
 	_, err := GetConfigValue("nonexistent")
 	if !errors.Is(err, ErrUnknownConfigKey) {

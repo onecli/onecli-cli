@@ -2,54 +2,12 @@ package cli
 
 import (
 	"context"
-	"regexp"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v4/internal/api"
 	"github.com/onecli/onecli-cli/v4/internal/exitcode"
 	"github.com/onecli/onecli-cli/v4/internal/validate"
-	"github.com/spf13/cobra"
 )
-
-// labelRE is a short label the server takes, such as a provider or a kind.
-var labelRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
-
-// checkLabel refuses a label the server would not take. what names it in
-// the error ("provider", "kind").
-func checkLabel(what, label string) error {
-	if label != "" && !labelRE.MatchString(label) {
-		return validationErr("invalid " + what + ": use 1 to 32 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit")
-	}
-	return nil
-}
-
-// checkID refuses an id that could not name one resource in a URL path.
-func checkID(id string) error {
-	if validate.ResourceID(id) != nil || strings.ContainsAny(id, "/\\") || len(id) > 64 {
-		return validationErr("invalid resource id")
-	}
-	return nil
-}
-
-// checkIDs checks every id given.
-func checkIDs(ids ...string) error {
-	for _, id := range ids {
-		if err := checkID(id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// addYesFlag adds --yes to a command that cannot be undone.
-func addYesFlag(cmd *cobra.Command, yes *bool) {
-	cmd.Flags().BoolVarP(yes, "yes", "y", false, "Do not ask for confirmation (needed when no one can be asked)")
-}
-
-// addDryRunFlag adds --dry-run to a command that changes something.
-func addDryRunFlag(cmd *cobra.Command, dryRun *bool) {
-	cmd.Flags().BoolVar(dryRun, "dry-run", false, "Show the request that would be sent, without sending it")
-}
 
 // confirm asks before a change that cannot be undone. With --yes it does
 // not ask. When no one can be asked (a pipe, an agent, CI, --json) it
