@@ -329,6 +329,45 @@ func TestConnectSendsTheKind(t *testing.T) {
 	}
 }
 
+// With no token or vault, connect asks for approval through a sign-up,
+// which carries the kind too.
+func TestConnectWithApprovalSendsTheKind(t *testing.T) {
+	cases := []struct {
+		name, flag, want string
+	}{
+		{name: "guessed", want: "openclaw"},
+		{name: "--kind wins over the sign", flag: "hermes", want: "hermes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agentEnv(t)
+			t.Setenv("OPENCLAW_SHELL", "exec")
+			f := newFakeAPI(t)
+			out, stdout, _ := newOut()
+			if err := (&ConnectCmd{Kind: tc.flag, Timeout: time.Minute, DryRun: true}).Run(out); err != nil {
+				t.Fatal(err)
+			}
+			var res struct {
+				Payload struct {
+					Request struct {
+						Path string
+						Body map[string]any
+					}
+				}
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Payload.Request.Path != "/v2/agent-signups" || res.Payload.Request.Body["kind"] != tc.want {
+				t.Fatalf("request = %+v, want a sign-up with kind %s", res.Payload.Request, tc.want)
+			}
+			if len(f.calls) != 0 {
+				t.Fatalf("dry run made calls: %+v", f.calls)
+			}
+		})
+	}
+}
+
 func TestConnectRefusals(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -345,7 +384,6 @@ func TestConnectRefusals(t *testing.T) {
 		{name: "both token and credential", cmd: ConnectCmd{Token: testToken, Credential: testCred}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "name with a quote", cmd: ConnectCmd{Token: testToken, Name: `a"b`}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "a kind that is not a label", cmd: ConnectCmd{Token: testToken, Kind: "Claude Code!"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
-		{name: "a kind with no token or vault", cmd: ConnectCmd{Kind: "claude"}, code: exitcode.CodeValidation, exit: exitcode.Error, noCall: true},
 		{name: "token refused", cmd: ConnectCmd{Token: testToken},
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				writeV2Error(w, 401, "unauthenticated", "Not signed in.")
@@ -624,6 +662,7 @@ func TestCheck(t *testing.T) {
 
 func TestSignupPollsUntilApproved(t *testing.T) {
 	_, dir := agentEnv(t)
+	t.Setenv("CLAUDECODE", "1")
 	f := newFakeAPI(t)
 	var slept []time.Duration
 	origSleep := sleep
@@ -653,6 +692,9 @@ func TestSignupPollsUntilApproved(t *testing.T) {
 	}
 	if res := decodeOut(t, stdout); res["agent_id"] != "agt_9" {
 		t.Fatalf("result = %v", res)
+	}
+	if got := f.callsTo("POST /v2/agent-signups")[0].Body["kind"]; got != "claude" {
+		t.Fatalf("sign-up kind = %v, want claude", got)
 	}
 	if !strings.Contains(stderr.String(), "KTRM-DQWX") || !strings.Contains(stderr.String(), "connect-agent") {
 		t.Fatalf("the person is not shown the link and code: %s", stderr)
@@ -735,6 +777,17 @@ func TestSignupRefusesAnUnsafeID(t *testing.T) {
 		if strings.Contains(c.Path, "/token") {
 			t.Fatalf("polled with an unsafe id: %s", c.Path)
 		}
+	}
+}
+
+func TestSignupRefusesAKindThatIsNotALabel(t *testing.T) {
+	agentEnv(t)
+	f := newFakeAPI(t)
+	out, _, _ := newOut()
+	err := (&SignupCmd{Kind: "Claude Code!", Timeout: time.Minute}).Run(out)
+	wantAgentErr(t, err, exitcode.CodeValidation, exitcode.Error)
+	if len(f.calls) != 0 {
+		t.Fatalf("calls made before validation: %+v", f.calls)
 	}
 }
 

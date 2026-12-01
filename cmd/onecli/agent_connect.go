@@ -38,7 +38,7 @@ type ConnectCmd struct {
 	Fields        string        `optional:"" help:"Comma-separated list of fields to include in output."`
 	Quiet         string        `optional:"" name:"quiet" help:"Output only the specified field."`
 	Vault         string        `name:"vault" help:"Connect to this vault using your stored API key."`
-	Kind          string        `name:"kind" help:"Which agent you are: claude, codex, cursor, hermes, opencode, openclaw. Unset: guessed from your environment. Needs a connect token or --vault."`
+	Kind          string        `name:"kind" help:"Which agent you are: claude, codex, cursor, hermes, opencode, openclaw. Unset: guessed from your environment."`
 	Provider      string        `name:"provider" help:"Provider label (1 to 32 lowercase letters, digits, dots, underscores or hyphens). Needs a connect token or --vault."`
 	Timeout       time.Duration `name:"timeout" default:"15m" help:"How long to wait for approval when no token or vault is given."`
 	tokenSet      bool
@@ -169,9 +169,6 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 		if c.Provider != "" {
 			return validationErr("--provider needs a connect token or --vault")
 		}
-		if c.Kind != "" {
-			return validationErr("--kind needs a connect token or --vault")
-		}
 		if c.Replace {
 			return validationErr("--replace needs a connect token or --vault")
 		}
@@ -183,7 +180,7 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 		if c.Timeout <= 0 {
 			return validationErr("--timeout must be positive")
 		}
-		return (&SignupCmd{Name: c.Name, Timeout: c.Timeout, NoProfile: c.NoProfile, DryRun: c.DryRun, Fields: c.Fields, Quiet: c.Quiet}).Run(out)
+		return (&SignupCmd{Name: c.Name, Kind: c.Kind, Timeout: c.Timeout, NoProfile: c.NoProfile, DryRun: c.DryRun, Fields: c.Fields, Quiet: c.Quiet}).Run(out)
 	}
 	// The value is never echoed: it may be a mistyped secret.
 	if token != "" && !agentenv.ValidConnectToken(token) {
@@ -203,11 +200,7 @@ func (c *ConnectCmd) Run(out *output.Writer) error {
 	if c.Vault != "" {
 		client = agentapi.New(config.APIHost())
 	}
-	kind := c.Kind
-	if kind == "" {
-		kind = detectKind(os.Getenv)
-	}
-	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name, Provider: c.Provider, VaultID: c.Vault, Kind: kind}
+	in := agentapi.ConnectInput{Runtime: detectRuntime(), Replace: c.Replace, Name: c.Name, Provider: c.Provider, VaultID: c.Vault, Kind: agentKind(c.Kind)}
 	bearer := token
 	if c.Vault != "" {
 		bearer, err = managerKey()
@@ -307,6 +300,7 @@ func connectFail(err error) error {
 // and wait for the person to approve it.
 type SignupCmd struct {
 	Name      string        `optional:"" name:"name" help:"The agent's name. Unset: the server picks one."`
+	Kind      string        `optional:"" name:"kind" help:"Which agent you are: claude, codex, cursor, hermes, opencode, openclaw. Unset: guessed from your environment."`
 	Timeout   time.Duration `optional:"" name:"timeout" default:"15m" help:"Stop waiting after this long."`
 	NoProfile bool          `optional:"" name:"no-profile" help:"Do not add the line that reads agent.env to your shell profile."`
 	DryRun    bool          `optional:"" name:"dry-run" help:"Show what would be sent, without starting a sign-up."`
@@ -335,12 +329,15 @@ func (c *SignupCmd) Run(out *output.Writer) error {
 	if err := checkAgentName(c.Name); err != nil {
 		return err
 	}
+	if err := checkLabel("kind", c.Kind); err != nil {
+		return err
+	}
 	dir, err := agentenv.Dir()
 	if err != nil {
 		return err
 	}
 	client := newAgentAPI()
-	in := agentapi.SignupInput{Name: c.Name, Runtime: detectRuntime()}
+	in := agentapi.SignupInput{Name: c.Name, Runtime: detectRuntime(), Kind: agentKind(c.Kind)}
 	if c.DryRun {
 		return out.WriteDryRun("Would start a sign-up, wait for your person to approve it, then write agent.env (mode 0600)", map[string]any{
 			"api":       client.BaseURL(),

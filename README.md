@@ -56,15 +56,14 @@ onecli request <service>                               Ask your person to add an
 onecli exec -- <command> [args...]                     Run one command with the proxy and the OneCLI certificate
 ```
 
-`onecli connect -` reads the token from standard input. `--provider`, `--kind` and
+`onecli connect -` reads the token from standard input. `--provider` and
 `--replace` need a connect token or `--vault`, not approval-only connect. `connect`, `signup`,
 `attach`, `disconnect` and `exec` take `--dry-run`.
 
 When `connect` or `signup` makes an agent, it tells the server the system it
-runs on: `macos`, `docker` or `linux`. With a connect token or `--vault`,
-`connect` also tells it which agent it is: `--kind`, or guessed from the
-variables the agent sets for the commands it runs. Both are labels for the
-dashboard. Neither decides access.
+runs on (`macos`, `docker` or `linux`) and which agent it is: `--kind`, or
+guessed from the variables the agent sets for the commands it runs. Both are
+labels for the dashboard. Neither decides access.
 
 **Windows:** `connect`, `signup`, `exec` and `run` stop with "Connecting an
 agent on Windows is not supported yet. Use WSL." The CA bundle they write

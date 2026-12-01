@@ -235,7 +235,7 @@ type ConnectInput struct {
 
 // unknownField reports whether the server refused the body for a field it
 // does not know (422 unrecognized_keys). The server checks the body before
-// any trade, so a connect token refused this way is still whole.
+// it trades a token or starts a sign-up, so such a refusal changes nothing.
 func unknownField(err error) bool {
 	var apiErr *Error
 	return errors.As(err, &apiErr) &&
@@ -282,11 +282,19 @@ type Signup struct {
 type SignupInput struct {
 	Name    string `json:"name,omitempty"`
 	Runtime string `json:"runtime,omitempty"`
+	// Kind is which agent this is, as in ConnectInput.
+	Kind string `json:"kind,omitempty"`
 }
 
 // StartSignup starts a sign-up: POST /v2/agent-signups, no credential.
 func (c *Client) StartSignup(ctx context.Context, in SignupInput) (Signup, error) {
 	status, body, err := c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-signups", body: in})
+	// As in Connect: a server that does not know kind refuses it before
+	// starting anything, so the sign-up is sent once more without it.
+	if in.Kind != "" && unknownField(err) {
+		in.Kind = ""
+		status, body, err = c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-signups", body: in})
+	}
 	if err != nil {
 		return Signup{}, err
 	}

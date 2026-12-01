@@ -158,6 +158,15 @@ func detectKind(getenv func(string) string) string {
 	return ""
 }
 
+// agentKind is the kind given with --kind, else the one guessed from the
+// environment.
+func agentKind(flag string) string {
+	if flag != "" {
+		return flag
+	}
+	return detectKind(os.Getenv)
+}
+
 // detectRuntime says what this runs on: macos on a Mac, docker inside a
 // container, else linux. Windows never gets here: checkPlatform stops it.
 func detectRuntime() string {

@@ -60,7 +60,7 @@ func (cmd *HelpCmd) Run(out *output.Writer) error {
 			{Name: "connect <connect-token>", Description: "Connect this agent with approval, a connect token or --vault. Writes agent.env.", Args: []ArgInfo{
 				{Name: "--vault", Description: "Connect using your stored API key and this vault id."},
 				{Name: "--provider", Description: "Provider label, 1 to 32 lowercase letters, digits, dots, underscores or hyphens. Needs a connect token or --vault."},
-				{Name: "--kind", Description: "Which agent you are: claude, codex, cursor, hermes, opencode, openclaw. Unset: guessed from your environment. Needs a connect token or --vault."},
+				{Name: "--kind", Description: "Which agent you are: claude, codex, cursor, hermes, opencode, openclaw. Unset: guessed from your environment."},
 				{Name: "--timeout", Description: "Approval timeout with no token or vault (default 15m)."},
 				{Name: "<connect-token>", Description: "The vault's connect token (oc_connect_...), or - to read it from standard input."},
 				{Name: "--credential -", Description: "Write agent.env for an agent credential you already hold, read from standard input, with no trade. A value given on the command line still works but is deprecated: it shows in ps and shell history."},
