@@ -281,9 +281,10 @@ func (c *runOptions) run(ctx context.Context) error {
 		}
 	}
 
-	// Surface any warnings from the server (e.g. missing credentials).
+	// Surface any warnings from the server (e.g. missing credentials),
+	// cleaned: server text never moves the terminal.
 	for _, w := range cfg.Warnings {
-		out.Stderr(fmt.Sprintf("onecli: warning: %s", w))
+		out.Stderr("onecli: warning: " + output.Clean(w))
 	}
 
 	// Native enforce path: fork the loopback auth forwarder, write the
