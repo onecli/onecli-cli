@@ -119,13 +119,26 @@ choose_agent() {
   fi
 }
 
-# Start an agent with the prompt as its first message, on the person's
-# terminal: this script's own input may be the pipe from curl.
+# Start an agent with the prompt as its first message, reading from the
+# person's terminal. This script's own input may be the pipe from curl, so
+# the agent is given the terminal by its real name (like /dev/ttys003):
+# Claude Code cannot watch /dev/tty itself on macOS and stops with
+# "EINVAL: invalid argument, kqueue". Returns only when it cannot start.
 start_agent() {
+  if [ ! -t 0 ]; then
+    # Ask about the screen (3 is a copy of it): inside $( ) output is a pipe.
+    exec 3<&1
+    _term=$(tty <&3 2>/dev/null) || _term=""
+    exec 3<&-
+    case "$_term" in
+      /dev/*) exec <"$_term" ;;
+      *) return 1 ;;
+    esac
+  fi
   case "$1" in
-    opencode) exec "$1" --prompt "$2" </dev/tty ;;
-    gemini) exec "$1" -i "$2" </dev/tty ;;
-    *) exec "$1" "$2" </dev/tty ;;
+    opencode) exec "$1" --prompt "$2" ;;
+    gemini) exec "$1" -i "$2" ;;
+    *) exec "$1" "$2" ;;
   esac
 }
 
@@ -245,7 +258,8 @@ My OneCLI API is at $API"
   if [ -n "$AGENT" ]; then
     say "Starting ${AGENT#*|}..."
     echo ""
-    start_agent "${AGENT%%|*}" "$PROMPT"
+    start_agent "${AGENT%%|*}" "$PROMPT" || say "Could not start it here."
+    echo ""
   fi
 
   # Only a person has a use for the clipboard.
