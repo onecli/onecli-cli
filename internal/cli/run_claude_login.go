@@ -1,15 +1,12 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Claude Code checks for a login of its own before it sends anything. On a
@@ -110,44 +107,16 @@ func readJSONObject(path string) (map[string]json.RawMessage, error) {
 const claudeTokenPlaceholder = "onecli-gateway-placeholder"
 
 // claudeGatewayLogin prepares Claude Code to run with no login of its own.
-// It returns the environment to start it with, and whether it changed it:
-// where Claude Code has a login, nothing is touched.
+// It returns the environment to start it with: where Claude Code has a
+// login, nothing is touched.
 //
 // The placeholder goes in CLAUDE_CODE_OAUTH_TOKEN, not ANTHROPIC_API_KEY.
 // Claude Code then sends "Authorization: Bearer", which the gateway can
 // replace with a Claude subscription token or swap for an API key, so both
 // kinds of vault item work. It also asks no "use this API key?" question.
-func claudeGatewayLogin(env []string, home string) ([]string, bool) {
+func claudeGatewayLogin(env []string, home string) []string {
 	if claudeHasOwnLogin(env, home) {
-		return env, false
+		return env
 	}
-	return ensureEnv(env, "CLAUDE_CODE_OAUTH_TOKEN", claudeTokenPlaceholder), true
-}
-
-// claudeVaultNote says, before Claude Code starts, that the agent's vault
-// has no item for Anthropic, and where to add one. Empty when it has one,
-// when this machine has no agent credential, or when the check cannot be
-// made in a few seconds: starting the agent never waits on it.
-func (f *Factory) claudeVaultNote(ctx context.Context) []string {
-	cred, _, err := agentCredential()
-	if err != nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	agentAPI := f.AgentAPI()
-	check, err := agentAPI.CheckCall(ctx, cred, "POST", "https://api.anthropic.com/v1/messages")
-	if err != nil || check.Decision != "no_item" {
-		return nil
-	}
-	where := "in your vault in the OneCLI dashboard"
-	if me, err := agentAPI.Me(ctx, cred); err == nil && me.Vault.ID != "" {
-		if origin, err := agentAPI.AppOrigin(ctx); err == nil {
-			where = "here: " + origin + "/w/" + url.PathEscape(me.Vault.ID)
-		}
-	}
-	return []string{
-		"onecli: your vault has no Claude subscription or Anthropic API key yet, so Claude Code cannot answer.",
-		"onecli: add one " + where + ", then start claude again.",
-	}
+	return ensureEnv(env, "CLAUDE_CODE_OAUTH_TOKEN", claudeTokenPlaceholder)
 }

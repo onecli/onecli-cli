@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -250,23 +249,11 @@ func (c *runOptions) run(ctx context.Context) error {
 		}
 
 		// Claude Code with no login of its own stops at "Not logged in"
-		// before any call. It gets a placeholder sign-in, and the person is
-		// told when their vault has nothing to put in its place.
+		// before any call. It gets a placeholder sign-in, so its calls go
+		// out and the gateway puts the vault's credential on them.
 		if agentFramework == "claude" {
 			if home, err := os.UserHomeDir(); err == nil {
-				var placeholder bool
-				if env, placeholder = claudeGatewayLogin(env, home); placeholder {
-					note := f.claudeVaultNote(ctx)
-					for _, line := range note {
-						out.Stderr(output.Clean(line))
-					}
-					// Claude Code clears the screen when it starts, so on a
-					// terminal the note waits to be read.
-					if len(note) > 0 && f.Streams.StdinIsTerminal() && f.Streams.StderrIsTerminal() {
-						out.Stderr("onecli: press Enter to start Claude Code anyway, or Ctrl+C to stop.")
-						_, _ = bufio.NewReader(f.Streams.In).ReadString('\n')
-					}
-				}
+				env = claudeGatewayLogin(env, home)
 			}
 		}
 
