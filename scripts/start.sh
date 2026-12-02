@@ -5,7 +5,7 @@ set -e
 # Source: https://github.com/onecli/onecli-cli
 # License: Apache 2.0
 #
-# Usage: curl -fsSL https://onecli.sh/setup | sh
+# Usage: curl -fsSL https://onecli.sh/start | sh
 #
 # Installs the onecli command, signs you in through your browser (creating
 # your free account there if you have none), then offers to start a coding
@@ -16,11 +16,11 @@ set -e
 # https://onecli.sh/install.
 #
 # Options go after `sh -s --`:
-#   curl -fsSL https://onecli.sh/setup | sh -s -- --api-host https://onecli.example.com
+#   curl -fsSL https://onecli.sh/start | sh -s -- --api-host https://onecli.example.com
 #       Sign in to a OneCLI server of your own instead of onecli.sh.
-#   curl -fsSL https://onecli.sh/setup | sh -s -- --no-open
+#   curl -fsSL https://onecli.sh/start | sh -s -- --no-open
 #       Print the sign-in link without opening a browser (a server over SSH).
-#   curl -fsSL https://onecli.sh/setup | sh -s -- --no-agent
+#   curl -fsSL https://onecli.sh/start | sh -s -- --no-agent
 #       Do not offer to start an agent: only print the prompt.
 
 HOSTED_API="https://api.onecli.sh"
@@ -46,7 +46,7 @@ fail() {
 
 usage() {
   cat <<'EOF'
-Usage: curl -fsSL https://onecli.sh/setup | sh [-s -- OPTIONS]
+Usage: curl -fsSL https://onecli.sh/start | sh [-s -- OPTIONS]
 
   (no option)        Install onecli and sign in to OneCLI (onecli.sh)
   --api-host URL     Sign in to a OneCLI server of your own
@@ -54,9 +54,9 @@ Usage: curl -fsSL https://onecli.sh/setup | sh [-s -- OPTIONS]
   --no-agent         Do not offer to start an agent, only print the prompt
 
 Examples:
-  curl -fsSL https://onecli.sh/setup | sh
-  curl -fsSL https://onecli.sh/setup | sh -s -- --no-open --no-agent
-  curl -fsSL https://onecli.sh/setup | sh -s -- --api-host https://onecli.example.com
+  curl -fsSL https://onecli.sh/start | sh
+  curl -fsSL https://onecli.sh/start | sh -s -- --no-open --no-agent
+  curl -fsSL https://onecli.sh/start | sh -s -- --api-host https://onecli.example.com
 EOF
 }
 
