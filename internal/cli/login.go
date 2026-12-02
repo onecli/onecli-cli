@@ -222,12 +222,8 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	if s.Code == "" {
 		return "", errors.New("the server sent no sign-in code")
 	}
-	b.notify(signInNote(s.Code, s.AuthURL, b.open != nil))
-	if b.open != nil {
-		if err := b.open(s.AuthURL); err != nil {
-			b.notify("Could not open a browser; open the link above yourself.")
-		}
-	}
+	opened := b.open != nil && b.open(s.AuthURL) == nil
+	b.notify(signInNote(s.Code, s.AuthURL, opened))
 	var waited time.Duration
 	for {
 		p, err := b.client.PollCLIAuth(ctx, s.Code)
@@ -264,10 +260,11 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 // The code stands alone on its line so they can match it with the page:
 // a page that shows another code belongs to someone else's terminal. The
 // code is written as the approval page writes it. The link is last and
-// alone on its line, to copy or to hand on whole.
-func signInNote(code, link string, opening bool) string {
+// alone on its line, to copy or to hand on whole. opened says a browser
+// was started on the link: when none could be, the note says to open it.
+func signInNote(code, link string, opened bool) string {
 	lead, linkLabel := "Open the sign-in link below.", "Sign-in link:"
-	if opening {
+	if opened {
 		lead, linkLabel = "Your browser is opening.", "Browser did not open? Use this link:"
 	}
 	return fmt.Sprintf("%s Check that the page shows this code:\n\n    %s\n\n%s\n%s",

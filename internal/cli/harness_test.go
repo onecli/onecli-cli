@@ -193,6 +193,8 @@ type harness struct {
 
 	slept  []time.Duration
 	opened []string
+	// openErr is what starting a browser answers; nil: it starts.
+	openErr error
 
 	stdout, stderr *bytes.Buffer
 	// streams are the last run's streams.
@@ -230,7 +232,7 @@ func (h *harness) factory() *Factory {
 		Getenv:      os.Getenv,
 		GOOS:        h.goos,
 		Sleep:       func(d time.Duration) { h.slept = append(h.slept, d) },
-		OpenBrowser: func(u string) error { h.opened = append(h.opened, u); return nil },
+		OpenBrowser: func(u string) error { h.opened = append(h.opened, u); return h.openErr },
 		APIHost:     func() string { return h.api.srv.URL },
 		AgentAPI:    func() *agentapi.Client { return agentapi.New(h.api.srv.URL) },
 		PersonKey:   func() string { return h.key },
