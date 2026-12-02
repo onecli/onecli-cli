@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
@@ -65,9 +67,10 @@ func newLoginCmd(f *Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "login",
 		Short: "Sign in with your browser",
-		Long: `Sign in to manage your vaults, items, agents and keys. It opens the
-dashboard in your browser; once you confirm there, the server makes an API
-key for this terminal and hands it over once. The key is stored in
+		Long: `Sign in to manage your vaults, items, agents and keys. It shows a code,
+then opens the dashboard in your browser a few seconds later: check that
+the page shows the same code. Once you confirm there, the server makes an
+API key for this terminal and hands it over once. The key is stored in
 ~/.onecli/credentials/api-key (mode 0600). ONECLI_API_KEY, when set, is
 used instead.
 
@@ -158,9 +161,8 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 	}
 	if open {
 		b.open = f.OpenBrowser
-		if f.Streams.StderrIsTerminal() && !f.Printer().ForcedJSON() {
-			// Back to the line's start, clear it, write the new text.
-			b.live = func(line string) { _, _ = fmt.Fprint(f.Streams.Err, "\r\x1b[2K"+line) }
+		if f.personWatches() {
+			b.live = overwriteLine(f.Streams.Err)
 		}
 	}
 	key, err := b.run(ctx)
@@ -208,7 +210,7 @@ type browserLogin struct {
 	client    cliAuthClient
 	open      func(url string) error // nil: only print the link
 	notify    func(msg string)       // where the link and code are shown (stderr)
-	live      func(line string)      // rewrites one line in place on a terminal; nil: no terminal
+	live      func(line string)      // rewrites one line in place for a person watching; nil: notes only
 	interval  time.Duration
 	timeout   time.Duration
 	sleep     func(time.Duration)
@@ -217,7 +219,8 @@ type browserLogin struct {
 }
 
 // browserOpenDelay is how long the code stays on screen before the browser
-// opens over it. On a terminal it is counted down, a second at a time.
+// opens over it. For a person watching, it is counted down a second at a
+// time.
 const browserOpenDelay = 3 * time.Second
 
 func (b *browserLogin) run(ctx context.Context) (string, error) {
@@ -231,38 +234,8 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	if s.Code == "" {
 		return "", errors.New("the server sent no sign-in code")
 	}
-	// The code is shown first and the browser waits a moment, so the person
-	// has read the code before the page covers the terminal.
-	switch {
-	case b.open == nil:
-		b.notify(signInNote(s.Code, s.AuthURL, false))
-	case b.live == nil:
-		b.notify(signInNote(s.Code, s.AuthURL, true))
-		b.sleep(browserOpenDelay)
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		if b.open(s.AuthURL) != nil {
-			b.notify("No browser could be opened here. Open the sign-in link above.")
-		}
-	default:
-		// On a terminal the wait is counted down on one line, and the link
-		// follows once the browser was started.
-		b.notify(fmt.Sprintf("Check that the page shows this code:\n\n    %s\n", output.Clean(displayCode(s.Code))))
-		for left := int(browserOpenDelay / time.Second); left > 0; left-- {
-			b.live(fmt.Sprintf("Opening your browser in %ds...", left))
-			b.sleep(time.Second)
-			if err := ctx.Err(); err != nil {
-				b.live("")
-				return "", err
-			}
-		}
-		b.live("")
-		label := "Browser opened. If it did not, use this link:"
-		if b.open(s.AuthURL) != nil {
-			label = "No browser could be opened here. Open this sign-in link:"
-		}
-		b.notify(label + "\n" + output.Clean(s.AuthURL))
+	if err := b.show(ctx, s); err != nil {
+		return "", err
 	}
 	var waited time.Duration
 	for {
@@ -296,19 +269,77 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	}
 }
 
+// show puts the code in front of the person, then opens the sign-in page.
+// The browser waits browserOpenDelay, so the person has read the code
+// before the page covers the terminal. For a person watching (live), the
+// wait is counted down on one line and the link follows once the browser
+// was started; otherwise the whole note is printed first.
+func (b *browserLogin) show(ctx context.Context, s *api.CLIAuthSession) error {
+	switch {
+	case b.open == nil:
+		b.notify(signInNote(s.Code, s.AuthURL, false))
+		return nil
+	case b.live == nil:
+		b.notify(signInNote(s.Code, s.AuthURL, true))
+		b.sleep(browserOpenDelay)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if b.open(s.AuthURL) != nil {
+			b.notify("No browser could be opened here. Open the sign-in link above.")
+		}
+		return nil
+	}
+	b.notify(codeNote(s.Code) + "\n")
+	for left := int(browserOpenDelay / time.Second); left > 0; left-- {
+		b.live(fmt.Sprintf("Opening your browser in %ds...", left))
+		b.sleep(time.Second)
+		if err := ctx.Err(); err != nil {
+			b.live("")
+			return err
+		}
+	}
+	b.live("")
+	label := "Browser opened. If it did not, use this link:"
+	if b.open(s.AuthURL) != nil {
+		label = "No browser could be opened here. Open this sign-in link:"
+	}
+	b.notify(label + "\n" + output.Clean(s.AuthURL))
+	return nil
+}
+
+// overwriteLine returns a function that writes a line over the one it
+// wrote before: back to the line's start, the new text, then spaces over
+// what is left of the old text and back over them. Only carriage return,
+// space and backspace, which every terminal understands: no escape
+// sequence that TERM=dumb or the Windows console would print as text.
+func overwriteLine(w io.Writer) func(line string) {
+	shown := 0
+	return func(line string) {
+		width := utf8.RuneCountInString(line)
+		pad := max(shown-width, 0)
+		shown = width
+		_, _ = fmt.Fprint(w, "\r"+line+strings.Repeat(" ", pad)+strings.Repeat("\b", pad))
+	}
+}
+
 // signInNote is what the person reads while the sign-in waits for them.
-// The code stands alone on its line so they can match it with the page:
-// a page that shows another code belongs to someone else's terminal. The
-// code is written as the approval page writes it. The link is last and
-// alone on its line, to copy or to hand on whole. opens says a browser
-// is about to be started on the link: otherwise the note says to open it.
+// The link is last and alone on its line, to copy or to hand on whole.
+// opens says a browser is about to be started on the link: otherwise the
+// note says to open it.
 func signInNote(code, link string, opens bool) string {
 	lead, linkLabel := "Open the sign-in link below.", "Sign-in link:"
 	if opens {
 		lead, linkLabel = "Your browser opens in a moment.", "Browser did not open? Use this link:"
 	}
-	return fmt.Sprintf("%s Check that the page shows this code:\n\n    %s\n\n%s\n%s",
-		lead, output.Clean(displayCode(code)), linkLabel, output.Clean(link))
+	return fmt.Sprintf("%s %s\n\n%s\n%s", lead, codeNote(code), linkLabel, output.Clean(link))
+}
+
+// codeNote asks the person to match the code with the page. The code
+// stands alone on its line, written as the approval page writes it: a page
+// that shows another code belongs to someone else's terminal.
+func codeNote(code string) string {
+	return "Check that the page shows this code:\n\n    " + output.Clean(displayCode(code))
 }
 
 // displayCode is the short code as a person reads it: two groups of four

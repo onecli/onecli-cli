@@ -105,17 +105,20 @@ func (f *Factory) ownerKey() (string, error) {
 	return key, nil
 }
 
-// canPrompt reports whether a question may be asked: a person is at the
-// terminal, no agent runs the command, it is not CI, and no JSON was asked
-// for.
+// canPrompt reports whether a question may be asked: a person watches the
+// terminal (see personWatches) and can type the answer there.
 func (f *Factory) canPrompt() bool {
-	if !f.Streams.CanPrompt() || f.Printer().ForcedJSON() {
+	return f.Streams.CanPrompt() && f.personWatches()
+}
+
+// personWatches reports whether a person reads stderr as it is written:
+// it is a terminal, no JSON was asked for, it is not CI, and no agent runs
+// the command (an agent's terminal is read by a program, all at once).
+func (f *Factory) personWatches() bool {
+	if !f.Streams.StderrIsTerminal() || f.Printer().ForcedJSON() {
 		return false
 	}
-	if f.Getenv("CI") != "" || detectKind(f.Getenv) != "" {
-		return false
-	}
-	return true
+	return f.Getenv("CI") == "" && detectKind(f.Getenv) == ""
 }
 
 // storedAPIKey is the API key from ONECLI_API_KEY or the credential
