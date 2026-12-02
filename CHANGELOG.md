@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.5.0](https://github.com/onecli/onecli-cli/compare/v3.4.0...v3.5.0) (2026-12-02)
+
+
+### Features
+
+* **demo:** onecli demo open opens the sandbox's desktop ([#143](https://github.com/onecli/onecli-cli/issues/143)) ([a359912](https://github.com/onecli/onecli-cli/commit/a3599124c1e92f2c30355c111ffc5139780bc6f7))
+* **login:** say which agent signs in (--kind, else guessed) ([#141](https://github.com/onecli/onecli-cli/issues/141)) ([c6e289f](https://github.com/onecli/onecli-cli/commit/c6e289f213e0415a8160e2626402d59443d07d0c))
+* **setup:** onecli.sh/setup, one command that installs onecli and signs you in to hosted ([#142](https://github.com/onecli/onecli-cli/issues/142)) ([b47b59e](https://github.com/onecli/onecli-cli/commit/b47b59ee7215b64a958bb3b8df9d8042ab84517c))
+* **setup:** open onecli.sh/setup with the onecli banner ([#145](https://github.com/onecli/onecli-cli/issues/145)) ([fb5cda5](https://github.com/onecli/onecli-cli/commit/fb5cda515f453dd50e69991f0b5bfe120c2e0ad3))
+* **start:** serve the hosted setup at onecli.sh/start ([#148](https://github.com/onecli/onecli-cli/issues/148)) ([b6d745a](https://github.com/onecli/onecli-cli/commit/b6d745a0a29620b7b9226e5d8f49b6f1427f80e1))
+
+
+### Bug Fixes
+
+* **login:** count down only for a person at a terminal, with no escape codes ([#150](https://github.com/onecli/onecli-cli/issues/150)) ([d055d45](https://github.com/onecli/onecli-cli/commit/d055d45474f78fa5863b9abf88cc132d694f0c9f))
+* **start:** the guide's new address and signed-in account in the prompt, and a countdown before the browser opens ([#146](https://github.com/onecli/onecli-cli/issues/146)) ([5138fbe](https://github.com/onecli/onecli-cli/commit/5138fbe525ac20ae01edf53e123eb87e12291b26))
+
 ## [3.4.0](https://github.com/onecli/onecli-cli/compare/v3.3.0...v3.4.0) (2026-12-01)
 
 
