@@ -56,6 +56,8 @@ type loginOptions struct {
 	Timeout time.Duration
 	DryRun  bool
 	Quiet   string
+	// Kind is which agent signs in, from --kind or guessed (claude, ...).
+	Kind string
 }
 
 func newLoginCmd(f *Factory) *cobra.Command {
@@ -70,9 +72,13 @@ key for this terminal and hands it over once. The key is stored in
 used instead.
 
 With --api-key, it stores a key you already have instead. Give - to read
-it from standard input, so it is not in your shell history.`,
+it from standard input, so it is not in your shell history.
+
+The browser sign-in says which agent signs in (--kind, else guessed from
+the environment), so the dashboard can name the key: "Dana's Claude".`,
 		Example: `  onecli login
   onecli login --no-open
+  onecli login --no-open --kind codex
   printf '%s' "$ONECLI_KEY" | onecli login --api-key -`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -85,6 +91,7 @@ it from standard input, so it is not in your shell history.`,
 	fl.BoolVar(&o.NoOpen, "no-open", false, "Print the sign-in link without opening a browser")
 	fl.DurationVar(&o.Timeout, "timeout", loginTimeout, "How long to wait for the browser sign-in")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would happen, without signing in")
+	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent signs in: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
 	addQuietFlag(cmd, &o.Quiet)
 	return cmd
 }
@@ -95,6 +102,9 @@ func (o *loginOptions) run(ctx context.Context) error {
 	if o.keySet {
 		if o.NoOpen {
 			return validationErr("--no-open cannot be used with --api-key")
+		}
+		if o.Kind != "" {
+			return validationErr("--kind cannot be used with --api-key: it names the key a browser sign-in makes")
 		}
 		switch key {
 		case "-":
@@ -113,15 +123,22 @@ func (o *loginOptions) run(ctx context.Context) error {
 		return validationErr("--timeout must be positive")
 	}
 	host := f.APIHost()
+	if err := checkLabel("kind", o.Kind); err != nil {
+		return err
+	}
+	kind := ""
+	if key == "" {
+		kind = f.agentKind(o.Kind)
+	}
 	if o.DryRun {
-		return f.Printer().DryRun("Would sign in and store a verified API key", map[string]any{"browser": key == "", "api": host})
+		return f.Printer().DryRun("Would sign in and store a verified API key", map[string]any{"browser": key == "", "api": host, "kind": kind})
 	}
 	var res loginResult
 	var err error
 	if key != "" {
 		res, err = storeVerifiedKey(ctx, host, key, "")
 	} else {
-		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout)
+		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout, kind)
 	}
 	if err != nil {
 		return err
@@ -130,8 +147,9 @@ func (o *loginOptions) run(ctx context.Context) error {
 }
 
 // loginWithBrowser runs the browser sign-in and stores the key it gets.
-func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, timeout time.Duration) (loginResult, error) {
+func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, timeout time.Duration, kind string) (loginResult, error) {
 	b := &browserLogin{
+		kind:     kind,
 		client:   api.New(host, ""),
 		notify:   f.Printer().Stderr,
 		interval: 2 * time.Second,
@@ -175,7 +193,7 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 
 // cliAuthClient is the part of the API client the browser sign-in uses.
 type cliAuthClient interface {
-	StartCLIAuth(ctx context.Context) (*api.CLIAuthSession, error)
+	StartCLIAuth(ctx context.Context, kind string) (*api.CLIAuthSession, error)
 	PollCLIAuth(ctx context.Context, code string) (*api.CLIAuthPoll, error)
 }
 
@@ -190,10 +208,11 @@ type browserLogin struct {
 	timeout   time.Duration
 	sleep     func(time.Duration)
 	expiresAt string
+	kind      string // which agent signs in; "" for unknown
 }
 
 func (b *browserLogin) run(ctx context.Context) (string, error) {
-	s, err := b.client.StartCLIAuth(ctx)
+	s, err := b.client.StartCLIAuth(ctx, b.kind)
 	if err != nil {
 		return "", err
 	}
