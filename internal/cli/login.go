@@ -203,8 +203,7 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	if s.Code == "" {
 		return "", errors.New("the server sent no sign-in code")
 	}
-	b.notify(fmt.Sprintf("Open this link, sign in and confirm the code %s: %s",
-		output.Clean(shortCode(s.Code)), output.Clean(s.AuthURL)))
+	b.notify(signInNote(s.Code, s.AuthURL, b.open != nil))
 	if b.open != nil {
 		if err := b.open(s.AuthURL); err != nil {
 			b.notify("Could not open a browser; open the link above yourself.")
@@ -240,6 +239,20 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 		}
 		waited += b.interval
 	}
+}
+
+// signInNote is what the person reads while the sign-in waits for them.
+// The code stands alone on its line so they can match it with the page:
+// a page that shows another code belongs to someone else's terminal. The
+// code is written exactly as the approval page and older versions write
+// it. The link is last and alone on its line, to copy or to hand on whole.
+func signInNote(code, link string, opening bool) string {
+	lead, linkLabel := "Open the sign-in link below.", "Sign-in link:"
+	if opening {
+		lead, linkLabel = "Your browser is opening.", "Browser did not open? Use this link:"
+	}
+	return fmt.Sprintf("%s Check that the page shows this code:\n\n    %s\n\n%s\n%s",
+		lead, output.Clean(shortCode(code)), linkLabel, output.Clean(link))
 }
 
 // shortCode is the part of the code shown to the person, to match with the

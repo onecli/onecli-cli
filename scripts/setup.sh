@@ -123,7 +123,7 @@ main() {
   else
     [ -n "$NO_OPEN" ] || IN_BROWSER=1
     say "2/3  Signing you in. In your browser: sign in, or create your free"
-    say "     account, then approve this machine."
+    say "     account, check the code, then approve this machine."
     echo ""
     if [ -n "$NO_OPEN" ]; then
       "$ONECLI" login --no-open || fail "sign-in did not finish. Run it again with: onecli login"
