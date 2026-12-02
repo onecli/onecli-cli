@@ -211,6 +211,10 @@ type browserLogin struct {
 	kind      string // which agent signs in; "" for unknown
 }
 
+// browserOpenDelay is how long the code stays on screen before the browser
+// opens over it.
+const browserOpenDelay = 3 * time.Second
+
 func (b *browserLogin) run(ctx context.Context) (string, error) {
 	s, err := b.client.StartCLIAuth(ctx, b.kind)
 	if err != nil {
@@ -222,8 +226,18 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	if s.Code == "" {
 		return "", errors.New("the server sent no sign-in code")
 	}
-	opened := b.open != nil && b.open(s.AuthURL) == nil
-	b.notify(signInNote(s.Code, s.AuthURL, opened))
+	// The code is shown first and the browser waits a moment, so the person
+	// has read the code before the page covers the terminal.
+	b.notify(signInNote(s.Code, s.AuthURL, b.open != nil))
+	if b.open != nil {
+		b.sleep(browserOpenDelay)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if b.open(s.AuthURL) != nil {
+			b.notify("No browser could be opened here. Open the sign-in link above.")
+		}
+	}
 	var waited time.Duration
 	for {
 		p, err := b.client.PollCLIAuth(ctx, s.Code)
@@ -260,12 +274,12 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 // The code stands alone on its line so they can match it with the page:
 // a page that shows another code belongs to someone else's terminal. The
 // code is written as the approval page writes it. The link is last and
-// alone on its line, to copy or to hand on whole. opened says a browser
-// was started on the link: when none could be, the note says to open it.
-func signInNote(code, link string, opened bool) string {
+// alone on its line, to copy or to hand on whole. opens says a browser
+// is about to be started on the link: otherwise the note says to open it.
+func signInNote(code, link string, opens bool) string {
 	lead, linkLabel := "Open the sign-in link below.", "Sign-in link:"
-	if opened {
-		lead, linkLabel = "Your browser is opening.", "Browser did not open? Use this link:"
+	if opens {
+		lead, linkLabel = "Your browser opens in a moment.", "Browser did not open? Use this link:"
 	}
 	return fmt.Sprintf("%s Check that the page shows this code:\n\n    %s\n\n%s\n%s",
 		lead, output.Clean(displayCode(code)), linkLabel, output.Clean(link))
