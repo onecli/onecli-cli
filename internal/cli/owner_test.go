@@ -561,9 +561,9 @@ func TestLoginInTheBrowser(t *testing.T) {
 		opened   bool
 		wantNote string
 	}{
-		{name: "pending then ok", session: cliSession, opened: true, wantNote: "Your browser is opening. Check that the page shows this code:\n\n    abcdef01\n\nBrowser did not open? Use this link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
+		{name: "pending then ok", session: cliSession, opened: true, wantNote: "Your browser is opening. Check that the page shows this code:\n\n    abcd-ef01\n\nBrowser did not open? Use this link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
 			polls: []string{`{"status":"pending"}`, `{"status":"pending"}`, `{"status":"ok","api_key":"` + testKey + `"}`}},
-		{name: "no open only prints", session: cliSession, args: []string{"--no-open"}, wantNote: "Open the sign-in link below. Check that the page shows this code:\n\n    abcdef01\n\nSign-in link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
+		{name: "no open only prints", session: cliSession, args: []string{"--no-open"}, wantNote: "Open the sign-in link below. Check that the page shows this code:\n\n    abcd-ef01\n\nSign-in link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
 			polls: []string{`{"status":"ok","api_key":"` + testKey + `"}`}},
 		{name: "expired", session: cliSession, polls: []string{`{"status":"expired"}`}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
 		{name: "times out", session: cliSession, polls: []string{`{"status":"pending"}`}, args: []string{"--timeout", "1s"}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},

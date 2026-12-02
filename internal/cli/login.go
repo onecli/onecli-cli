@@ -244,15 +244,25 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 // signInNote is what the person reads while the sign-in waits for them.
 // The code stands alone on its line so they can match it with the page:
 // a page that shows another code belongs to someone else's terminal. The
-// code is written exactly as the approval page and older versions write
-// it. The link is last and alone on its line, to copy or to hand on whole.
+// code is written as the approval page writes it. The link is last and
+// alone on its line, to copy or to hand on whole.
 func signInNote(code, link string, opening bool) string {
 	lead, linkLabel := "Open the sign-in link below.", "Sign-in link:"
 	if opening {
 		lead, linkLabel = "Your browser is opening.", "Browser did not open? Use this link:"
 	}
 	return fmt.Sprintf("%s Check that the page shows this code:\n\n    %s\n\n%s\n%s",
-		lead, output.Clean(shortCode(code)), linkLabel, output.Clean(link))
+		lead, output.Clean(displayCode(code)), linkLabel, output.Clean(link))
+}
+
+// displayCode is the short code as a person reads it: two groups of four
+// with a dash between, the way the approval page writes it.
+func displayCode(code string) string {
+	short := shortCode(code)
+	if len(short) == 8 {
+		return short[:4] + "-" + short[4:]
+	}
+	return short
 }
 
 // shortCode is the part of the code shown to the person, to match with the
