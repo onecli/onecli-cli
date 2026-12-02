@@ -115,11 +115,13 @@ main() {
     export ONECLI_API_HOST="$API"
   fi
 
-  # 3. You. Signed in already: nothing to do.
+  # 3. You. Signed in already: nothing to do, and no browser was opened.
   echo ""
+  IN_BROWSER=""
   if "$ONECLI" whoami >/dev/null 2>&1; then
     say "2/3  You are already signed in."
   else
+    [ -n "$NO_OPEN" ] || IN_BROWSER=1
     say "2/3  Signing you in. In your browser: sign in, or create your free"
     say "     account, then approve this machine."
     echo ""
@@ -131,8 +133,16 @@ main() {
   fi
 
   echo ""
-  say "3/3  Now connect your agent. Paste this into it (Claude Code, Codex,"
-  say "     Cursor, any agent with a terminal):"
+  if [ -n "$IN_BROWSER" ]; then
+    # A new account's browser tab carries on to the same step, with a copy
+    # button and a checklist that follows the agent as it connects.
+    say "3/3  Now connect your agent. Continue in your browser, or paste this"
+    say "     into your agent (Claude Code, Codex, Cursor, any agent with a"
+    say "     terminal):"
+  else
+    say "3/3  Now connect your agent. Paste this into it (Claude Code, Codex,"
+    say "     Cursor, any agent with a terminal):"
+  fi
   echo ""
   say "  Use curl to read $QUICKSTART_URL, then follow it to set up OneCLI for me."
   [ -n "$API" ] && say "  My OneCLI API is at $API"
