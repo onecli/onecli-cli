@@ -5,25 +5,25 @@ set -e
 # Source: https://github.com/onecli/onecli-cli
 # License: Apache 2.0
 #
-# Usage: curl -fsSL https://onecli.sh/install | sh
+# Usage: curl -fsSL https://onecli.sh/setup | sh
 #
 # Installs the onecli command, signs you in through your browser (creating
 # your free account there if you have none) and ends with the one line to
 # paste into your agent. No key is typed or copied.
 #
+# To run your own OneCLI server in Docker instead, see
+# https://onecli.sh/install. This script does not touch one.
+#
 # Options go after `sh -s --`:
-#   curl -fsSL https://onecli.sh/install | sh -s -- --self-host
-#       Run your own OneCLI server in Docker on this machine instead.
-#   curl -fsSL https://onecli.sh/install | sh -s -- --api-host https://onecli.example.com
+#   curl -fsSL https://onecli.sh/setup | sh -s -- --api-host https://onecli.example.com
 #       Sign in to a OneCLI server of your own instead of onecli.sh.
-#   curl -fsSL https://onecli.sh/install | sh -s -- --no-open
+#   curl -fsSL https://onecli.sh/setup | sh -s -- --no-open
 #       Print the sign-in link without opening a browser (a server over SSH).
 
 HOSTED_API="https://api.onecli.sh"
 DEV_API="https://api-dev.onecli.sh"
 QUICKSTART_URL="https://onecli.sh/docs/agent-quickstart.md"
 CLI_INSTALL_URL="${ONECLI_CLI_INSTALL_URL:-https://onecli.sh/cli/install}"
-SELF_HOST_INSTALL_URL="${ONECLI_SELF_HOST_INSTALL_URL:-https://onecli.sh/install/self-host}"
 
 say() { printf '  %s\n' "$*"; }
 fail() {
@@ -33,10 +33,9 @@ fail() {
 
 usage() {
   cat <<'EOF'
-Usage: curl -fsSL https://onecli.sh/install | sh [-s -- OPTIONS]
+Usage: curl -fsSL https://onecli.sh/setup | sh [-s -- OPTIONS]
 
   (no option)        Install onecli and sign in to OneCLI (onecli.sh)
-  --self-host        Run your own OneCLI server in Docker instead
   --api-host URL     Sign in to a OneCLI server of your own
   --no-open          Print the sign-in link, do not open a browser
 EOF
@@ -54,11 +53,9 @@ current_onecli() {
 
 main() {
   API=""
-  SELF_HOST=""
   NO_OPEN=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --self-host) SELF_HOST=1 ;;
       --dev) API="$DEV_API" ;;
       --api-host)
         [ $# -ge 2 ] || fail "--api-host needs an address, like https://onecli.example.com"
@@ -79,11 +76,6 @@ main() {
     shift
   done
 
-  if [ -n "$SELF_HOST" ]; then
-    curl -fsSL "$SELF_HOST_INSTALL_URL" | sh
-    exit $?
-  fi
-
   API="${API%/}"
   # The address is printed back for an agent to use, so it is letters,
   # digits, dots, dashes and a port, and nothing a shell reads.
@@ -98,14 +90,6 @@ main() {
   echo ""
   say "OneCLI: your agents use your apps and keys, and never see a secret."
   echo ""
-
-  # A server of your own on this machine is left alone. This sets up the
-  # hosted OneCLI; say how to reach the other one.
-  if [ -z "$API" ] && [ -f "$HOME/.onecli/docker-compose.yml" ]; then
-    say "Note: this machine runs its own OneCLI server. To upgrade it:"
-    say "  curl -fsSL https://onecli.sh/install | sh -s -- --self-host"
-    echo ""
-  fi
 
   # 1. The command.
   ONECLI=$(current_onecli)

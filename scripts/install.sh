@@ -145,7 +145,7 @@ main() {
     *)                         VAULTS_LIST="onecli vaults list        " ;;
   esac
 
-  # The hosted installer (scripts/install-hosted.sh) runs this script and
+  # The hosted setup (scripts/setup.sh) runs this script and
   # then says its own next step.
   if [ -z "${ONECLI_INSTALL_QUIET:-}" ]; then
     echo ""
