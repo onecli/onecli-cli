@@ -7,12 +7,16 @@ used instead.
 With --api-key, it stores a key you already have instead. Give - to read
 it from standard input, so it is not in your shell history.
 
+The browser sign-in says which agent signs in (--kind, else guessed from
+the environment), so the dashboard can name the key: "Dana's Claude".
+
 Usage:
   onecli login [flags]
 
 Examples:
   onecli login
   onecli login --no-open
+  onecli login --no-open --kind codex
   printf '%s' "$ONECLI_KEY" | onecli login --api-key -
 
 Flags:

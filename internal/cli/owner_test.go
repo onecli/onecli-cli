@@ -656,3 +656,21 @@ func TestLoginRefusesAnOddKind(t *testing.T) {
 	h := ownerHarness(t)
 	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--kind", "Claude Code!")
 }
+
+// --kind names the key a browser sign-in makes. A stored key was made
+// elsewhere, so the flag would do nothing: it is refused, as --no-open is.
+func TestLoginRefusesKindWithAnAPIKey(t *testing.T) {
+	h := ownerHarness(t)
+	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--api-key", testKey, "--kind", "codex")
+}
+
+// A dry run shows the kind it would send, guessed or given.
+func TestLoginDryRunShowsTheKind(t *testing.T) {
+	h := ownerHarness(t)
+	t.Setenv("CLAUDECODE", "1")
+	h.ok("login", "--dry-run")
+	payload, _ := h.object()["payload"].(map[string]any)
+	if payload["kind"] != "claude" {
+		t.Fatalf("dry-run payload = %v, want kind claude", payload)
+	}
+}
