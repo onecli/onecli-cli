@@ -69,9 +69,11 @@ internal/validate/   # checks at the boundary: ids, URLs, keys, control characte
 
 - **No secret value is ever printed, logged or put in an error.** An item's
   value is read from stdin or a hidden prompt only, never a flag or an
-  argument; dry runs show `[hidden]` and do not read it. The one credential
-  ever printed is a new connect token, once, from `tokens create`.
-  Errors never repeat an argument that may be a secret (`shownWord`).
+  argument; dry runs show `[hidden]` and do not read it. Two credentials
+  are ever printed: a new connect token, once, from `tokens create`, and a
+  demo sandbox's desktop link from `demo open`, only when no browser
+  opened it. Errors never repeat an argument that may be a secret
+  (`shownWord`).
 - Every write takes `--dry-run`. Anything that cannot be undone asks first
   (`f.confirm`), and needs `--yes` when no person can answer (a pipe, CI,
   an agent, `--json`).

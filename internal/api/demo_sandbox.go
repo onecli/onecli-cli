@@ -34,6 +34,14 @@ type DemoSandboxExec struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// DemoSandboxDesktop is a link that opens the demo sandbox's desktop in a
+// browser, signed in already. Whoever has the link can open the desktop
+// until ExpiresAt, so it is never logged or saved.
+type DemoSandboxDesktop struct {
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expiresAt"`
+}
+
 // StartDemoSandbox makes the caller's demo sandbox, or returns the live
 // one. It is not sent again after a network error: the server may still
 // be making the first.
@@ -62,5 +70,14 @@ func (c *Client) RunInDemoSandbox(ctx context.Context, command string) (DemoSand
 	var res DemoSandboxExec
 	err := c.do(ctx, request{method: http.MethodPost, path: demoSandboxPath + "/exec",
 		body: map[string]string{"command": command}, timeout: demoSandboxTimeout}, &res)
+	return res, err
+}
+
+// OpenDemoSandboxDesktop asks for a fresh link to the desktop of the
+// caller's demo sandbox. The server refuses an Idempotency-Key here: a
+// link is never replayed.
+func (c *Client) OpenDemoSandboxDesktop(ctx context.Context) (DemoSandboxDesktop, error) {
+	var res DemoSandboxDesktop
+	err := c.do(ctx, request{method: http.MethodPost, path: demoSandboxPath + "/desktop"}, &res)
 	return res, err
 }
