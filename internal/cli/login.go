@@ -158,6 +158,10 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 	}
 	if open {
 		b.open = f.OpenBrowser
+		if f.Streams.StderrIsTerminal() && !f.Printer().ForcedJSON() {
+			// Back to the line's start, clear it, write the new text.
+			b.live = func(line string) { _, _ = fmt.Fprint(f.Streams.Err, "\r\x1b[2K"+line) }
+		}
 	}
 	key, err := b.run(ctx)
 	if err != nil {
@@ -204,12 +208,17 @@ type browserLogin struct {
 	client    cliAuthClient
 	open      func(url string) error // nil: only print the link
 	notify    func(msg string)       // where the link and code are shown (stderr)
+	live      func(line string)      // rewrites one line in place on a terminal; nil: no terminal
 	interval  time.Duration
 	timeout   time.Duration
 	sleep     func(time.Duration)
 	expiresAt string
 	kind      string // which agent signs in; "" for unknown
 }
+
+// browserOpenDelay is how long the code stays on screen before the browser
+// opens over it. On a terminal it is counted down, a second at a time.
+const browserOpenDelay = 3 * time.Second
 
 func (b *browserLogin) run(ctx context.Context) (string, error) {
 	s, err := b.client.StartCLIAuth(ctx, b.kind)
@@ -222,8 +231,39 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 	if s.Code == "" {
 		return "", errors.New("the server sent no sign-in code")
 	}
-	opened := b.open != nil && b.open(s.AuthURL) == nil
-	b.notify(signInNote(s.Code, s.AuthURL, opened))
+	// The code is shown first and the browser waits a moment, so the person
+	// has read the code before the page covers the terminal.
+	switch {
+	case b.open == nil:
+		b.notify(signInNote(s.Code, s.AuthURL, false))
+	case b.live == nil:
+		b.notify(signInNote(s.Code, s.AuthURL, true))
+		b.sleep(browserOpenDelay)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if b.open(s.AuthURL) != nil {
+			b.notify("No browser could be opened here. Open the sign-in link above.")
+		}
+	default:
+		// On a terminal the wait is counted down on one line, and the link
+		// follows once the browser was started.
+		b.notify(fmt.Sprintf("Check that the page shows this code:\n\n    %s\n", output.Clean(displayCode(s.Code))))
+		for left := int(browserOpenDelay / time.Second); left > 0; left-- {
+			b.live(fmt.Sprintf("Opening your browser in %ds...", left))
+			b.sleep(time.Second)
+			if err := ctx.Err(); err != nil {
+				b.live("")
+				return "", err
+			}
+		}
+		b.live("")
+		label := "Browser opened. If it did not, use this link:"
+		if b.open(s.AuthURL) != nil {
+			label = "No browser could be opened here. Open this sign-in link:"
+		}
+		b.notify(label + "\n" + output.Clean(s.AuthURL))
+	}
 	var waited time.Duration
 	for {
 		p, err := b.client.PollCLIAuth(ctx, s.Code)
@@ -260,12 +300,12 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 // The code stands alone on its line so they can match it with the page:
 // a page that shows another code belongs to someone else's terminal. The
 // code is written as the approval page writes it. The link is last and
-// alone on its line, to copy or to hand on whole. opened says a browser
-// was started on the link: when none could be, the note says to open it.
-func signInNote(code, link string, opened bool) string {
+// alone on its line, to copy or to hand on whole. opens says a browser
+// is about to be started on the link: otherwise the note says to open it.
+func signInNote(code, link string, opens bool) string {
 	lead, linkLabel := "Open the sign-in link below.", "Sign-in link:"
-	if opened {
-		lead, linkLabel = "Your browser is opening.", "Browser did not open? Use this link:"
+	if opens {
+		lead, linkLabel = "Your browser opens in a moment.", "Browser did not open? Use this link:"
 	}
 	return fmt.Sprintf("%s Check that the page shows this code:\n\n    %s\n\n%s\n%s",
 		lead, output.Clean(displayCode(code)), linkLabel, output.Clean(link))

@@ -26,7 +26,7 @@ set -e
 HOSTED_API="https://api.onecli.sh"
 CLI_INSTALL_URL="https://onecli.sh/cli/install"
 # The dashboard's prompt, word for word: the browser shows the same one.
-PROMPT="Curl https://onecli.sh/docs/agent-quickstart.md and sign in as me."
+PROMPT="Use curl to read https://onecli.sh/docs/quickstart.md, then follow it to set up OneCLI for me."
 
 # The coding agents this script can start with a first prompt, as
 # "command|name" lines, in the order they are offered. Each one stays an
@@ -242,6 +242,7 @@ main() {
     say "     account, check the code, then approve this machine."
     echo ""
     "$ONECLI" login ${NO_OPEN:+--no-open} || fail "sign-in did not finish. Run this setup again to retry."
+    ME=$("$ONECLI" whoami --fields email 2>/dev/null | sed -n 's/.*"email": *"\([^"]*\)".*/\1/p')
   fi
 
   # Then the agent's onecli commands go to the same server, through the
@@ -264,6 +265,14 @@ main() {
   fi
   [ "$API" = "$HOSTED_API" ] || PROMPT="$PROMPT
 My OneCLI API is at $API"
+  # The agent is told which account this terminal holds. It may know its
+  # person by another email, and then takes the sign-in for someone else's:
+  # it signs in again, or stops. Only a plain email is passed on.
+  case "$ME" in
+    "" | *[!A-Za-z0-9@._+-]*) ;;
+    *@*) PROMPT="$PROMPT
+This terminal is already signed in to OneCLI as me: $ME" ;;
+  esac
   echo ""
   say "3/3  Your agent does the rest: it acts as you in OneCLI and connects"
   say "     your other agents to vaults."
