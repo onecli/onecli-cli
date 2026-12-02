@@ -49,13 +49,13 @@ agent's own credential and the gateway's address, and a line in your shell
 profile that reads it.
 
 Three ways to connect:
-  with a connect token     copied from the vault's page, used once
+  with a connect token     from 'onecli tokens create', used once
   with --vault             with your stored API key (after onecli login)
   with neither             prints a link and a code for your person to
                            approve, then waits
 
 The connect token is sent once and never written to disk.`,
-		Example: `  # With a connect token from the vault's page
+		Example: `  # With a connect token from 'onecli tokens create'
   onecli connect oc_connect_...
 
   # Read the token from standard input, so it is not in shell history
@@ -302,7 +302,7 @@ func connectFail(err error) error {
 		case e.StatusCode == http.StatusUnauthorized:
 			return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
 				msg:    "the connect token was not accepted",
-				action: "copy a new connect command from the vault's page"}
+				action: "make a new one with 'onecli tokens create --vault <vault>'"}
 		case e.StatusCode == http.StatusConflict && e.HasIssue("agent_on_other_vault"):
 			return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 				msg:    e.Message,
