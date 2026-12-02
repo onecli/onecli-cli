@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -67,9 +67,10 @@ type demoRunOut struct {
 }
 
 // demoOpenOut is what `demo open` prints as JSON. DesktopURL signs its
-// holder in to the sandbox's desktop until ExpiresAt.
+// holder in to the sandbox's desktop until ExpiresAt, so it is printed
+// only when no browser opened it.
 type demoOpenOut struct {
-	DesktopURL string `json:"desktop_url"`
+	DesktopURL string `json:"desktop_url,omitempty"`
 	ExpiresAt  string `json:"expires_at"`
 	Opened     bool   `json:"opened"`
 }
@@ -96,8 +97,8 @@ var demoView = output.Detail(
 
 var demoOpenView = output.Message(func(o demoOpenOut, st output.Style) string {
 	if o.Opened {
-		return st.Success("Opened your demo sandbox in your browser") + "\n" +
-			st.Dim("Its terminal shows a call made around OneCLI, then through it.") + "\n"
+		return st.Success("Opened your demo sandbox's desktop in your browser") + "\n" +
+			st.Dim("Nothing opened? Print a link instead: ") + st.Cyan("onecli demo open --no-open") + "\n"
 	}
 	return "Open this link in your browser within 10 minutes:\n\n" + o.DesktopURL + "\n\n" +
 		st.Dim("It signs you in to the sandbox. Do not share it.") + "\n"
@@ -184,13 +185,14 @@ func newDemoOpenCmd(f *Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "open",
 		Short: "Open your demo sandbox's desktop in your browser",
-		Long: `Open the desktop of your demo sandbox in your browser. Its terminal shows
-one call made twice: around OneCLI, which answers 401, and through OneCLI,
-which answers 200. After that it is a terminal you can type in.
+		Long: `Open the desktop of your demo sandbox in your browser, signed in already.
 
 Each run makes a fresh link that works for 10 minutes. The link signs its
-holder in to the sandbox, so it is not saved anywhere. With --no-open, or
-where no browser can be opened, the link is printed for you to open.`,
+holder in to the sandbox, so it is printed only when it was not opened:
+with --no-open, or where no browser opens. Do not share it.
+
+As JSON it has opened, expires_at, and desktop_url when the link was not
+opened.`,
 		Example: `  onecli demo open
   onecli demo open --no-open`,
 		Args: exactArgs(),
@@ -207,15 +209,18 @@ where no browser can be opened, the link is printed for you to open.`,
 			if err != nil {
 				return demoFail(err, demoOpen)
 			}
-			// Only an https link is handed to the system's opener.
-			if u, perr := url.Parse(link.URL); perr != nil || u.Scheme != "https" || u.Host == "" {
-				return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error,
-					msg:    "the server answered a link that cannot be opened",
-					action: "try again in a minute; the dashboard's agent page has an Open sandbox button too"}
+			// The system's opener gets the link as one argument: https only, so
+			// it names no local file, other program or flag. The error never
+			// repeats the link: it holds a sign-in token.
+			if validate.URL(link.URL) != nil || !strings.HasPrefix(link.URL, "https://") {
+				return errors.New("the server sent a desktop link that is not https, so it was not opened")
 			}
-			out := demoOpenOut{DesktopURL: link.URL, ExpiresAt: link.ExpiresAt}
-			if !noOpen && f.OpenBrowser != nil {
+			out := demoOpenOut{ExpiresAt: link.ExpiresAt}
+			if !noOpen {
 				out.Opened = f.OpenBrowser(link.URL) == nil
+			}
+			if !out.Opened {
+				out.DesktopURL = link.URL
 			}
 			return f.Printer().Print(out, demoOpenView)
 		},
@@ -403,7 +408,7 @@ func demoFail(err error, call demoCall) error {
 				"the sandbox did not answer, and the command may have run: check before you try again in a minute")
 		case e.HasIssue("demo_sandbox_provider") && call == demoOpen:
 			return fail(codeDemoProvider, exitcode.Error, e.Message,
-				"the sandbox's desktop did not answer: try 'onecli demo open' again in a minute; 'onecli demo run' still works")
+				"the sandbox's desktop did not answer: try 'onecli demo open' again in a minute")
 		case e.HasIssue("demo_sandbox_provider"):
 			return fail(codeDemoProvider, exitcode.Error, e.Message,
 				"the sandbox provider failed: try again in a minute; if it keeps failing, "+actionOwnSandbox)

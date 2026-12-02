@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -126,9 +127,9 @@ func TestDemoRunAtATerminal(t *testing.T) {
 	}
 }
 
-// demo open hands the link to the browser. A program gets the link too,
-// to show its person where no browser opened. A person at a terminal sees
-// the link only when it was not opened for them.
+// demo open hands the link to the browser. The link holds a sign-in
+// token, so it is printed, as text or JSON, only when it was not opened:
+// with --no-open, or when no browser could be opened.
 func TestDemoOpen(t *testing.T) {
 	const route = "POST /v2/demo-sandbox/desktop"
 	h := ownerHarness(t)
@@ -138,8 +139,7 @@ func TestDemoOpen(t *testing.T) {
 		writeJSON(w, 200, fixDemoDesktop)
 	})
 	h.ok("demo", "open")
-	want := map[string]any{"desktop_url": fixDemoDesktop.URL, "expires_at": fixDemoDesktop.ExpiresAt, "opened": true}
-	if got := h.object(); !reflect.DeepEqual(got, want) {
+	if got := h.object(); !reflect.DeepEqual(got, map[string]any{"expires_at": fixDemoDesktop.ExpiresAt, "opened": true}) {
 		t.Fatalf("got %v", got)
 	}
 	if !reflect.DeepEqual(h.opened, []string{fixDemoDesktop.URL}) || len(h.api.callsTo(route)) != 1 {
@@ -149,40 +149,62 @@ func TestDemoOpen(t *testing.T) {
 	if len(keys) != 1 || keys[0] != "" {
 		t.Fatalf("Idempotency-Key = %q", keys)
 	}
-	h.mustNotContain(testKey)
+	h.mustNotContain(testKey, "DESKTOPTOKEN")
 
+	linkOut := map[string]any{"desktop_url": fixDemoDesktop.URL, "expires_at": fixDemoDesktop.ExpiresAt, "opened": false}
 	h.ok("demo", "open", "--no-open")
-	if got := h.object(); got["opened"] != false || got["desktop_url"] != fixDemoDesktop.URL || len(h.opened) != 1 {
+	if got := h.object(); !reflect.DeepEqual(got, linkOut) || len(h.opened) != 1 {
 		t.Fatalf("--no-open: %v, opened %v", got, h.opened)
 	}
 
+	h.openErr = errors.New("no browser")
+	h.ok("demo", "open")
+	if got := h.object(); !reflect.DeepEqual(got, linkOut) {
+		t.Fatalf("no browser: %v", got)
+	}
 	h.terminal().ok("demo", "open")
-	if out := h.stdout.String(); !strings.Contains(out, "Opened your demo sandbox in your browser") || strings.Contains(out, "DESKTOPTOKEN") {
-		t.Fatalf("stdout %s", out)
-	}
-	h.ok("demo", "open", "--no-open")
 	if out := h.stdout.String(); !strings.Contains(out, fixDemoDesktop.URL) || !strings.Contains(out, "within 10 minutes") {
-		t.Fatalf("stdout %s", out)
+		t.Fatalf("no browser at a terminal: %s", out)
 	}
+	h.openErr = nil
 
-	before := len(h.api.callsTo(route))
-	h.ok("demo", "open", "--dry-run")
-	if len(h.api.callsTo(route)) != before || len(h.opened) != 2 {
-		t.Fatalf("a dry run called the API or opened a browser")
+	h.ok("demo", "open")
+	if out := h.stdout.String(); !strings.Contains(out, "Opened your demo sandbox's desktop in your browser") || !strings.Contains(out, "onecli demo open --no-open") {
+		t.Fatalf("opened at a terminal: %s", out)
+	}
+	h.mustNotContain("DESKTOPTOKEN")
+	h.ok("demo", "open", "--no-open")
+	if out := h.stdout.String(); !strings.Contains(out, fixDemoDesktop.URL) || h.stderr.Len() != 0 {
+		t.Fatalf("--no-open at a terminal: %s, stderr %s", out, h.stderr)
+	}
+	if n := len(h.opened); n != 2 {
+		t.Fatalf("opened %d times, want 2", n)
 	}
 }
 
-// Only an https link reaches the system's opener.
+// Only an https link reaches the system's opener, and a refused link is
+// never repeated: it holds a sign-in token.
 func TestDemoOpenRefusesALinkThatIsNotHTTPS(t *testing.T) {
-	for _, link := range []string{"http://box.on.boat.dev/stream.html#token=x", "file:///etc/passwd", "javascript:alert(1)", "", "https://"} {
-		h := ownerHarness(t)
-		h.api.on("POST /v2/demo-sandbox/desktop", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, 200, api.DemoSandboxDesktop{URL: link, ExpiresAt: "2026-12-01T10:10:00Z"})
+	for _, link := range []string{
+		"http://box.on.boat.dev/stream.html#token=CANARY",
+		"file:///etc/passwd#CANARY",
+		"javascript:alert('CANARY')",
+		"-a Calculator CANARY",
+		"https://box.on.boat.dev/\x1b]52;c;CANARY\a",
+		"https://",
+		"",
+	} {
+		t.Run(link, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.api.on("POST /v2/demo-sandbox/desktop", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, 200, api.DemoSandboxDesktop{URL: link, ExpiresAt: "2026-12-01T10:10:00Z"})
+			})
+			h.fails(exitcode.CodeError, exitcode.Error, "demo", "open")
+			if len(h.opened) != 0 || h.stdout.Len() != 0 {
+				t.Fatalf("opened %v, stdout %s", h.opened, h.stdout)
+			}
+			h.mustNotContain("CANARY")
 		})
-		h.fails(exitcode.CodeUnavailable, exitcode.Error, "demo", "open")
-		if len(h.opened) != 0 || h.stdout.Len() != 0 {
-			t.Fatalf("%q: opened %v, stdout %s", link, h.opened, h.stdout)
-		}
 	}
 }
 
@@ -201,13 +223,20 @@ func TestDemoEnd(t *testing.T) {
 
 func TestDemoDryRunAndCommandChecks(t *testing.T) {
 	h := ownerHarness(t)
-	for _, tc := range []struct{ cmd, method string }{{"start", "POST"}, {"end", "DELETE"}} {
+	for _, tc := range []struct{ cmd, method, path string }{
+		{"start", "POST", "/v2/demo-sandbox"},
+		{"open", "POST", "/v2/demo-sandbox/desktop"},
+		{"end", "DELETE", "/v2/demo-sandbox"},
+	} {
 		h.ok("demo", tc.cmd, "--dry-run")
 		res := h.object()
 		payload, _ := res["payload"].(map[string]any)
-		if res["dry_run"] != true || payload["method"] != tc.method || payload["path"] != "/v2/demo-sandbox" {
+		if res["dry_run"] != true || payload["method"] != tc.method || payload["path"] != tc.path {
 			t.Fatalf("%s: %v", tc.cmd, res)
 		}
+	}
+	if len(h.opened) != 0 {
+		t.Fatalf("a dry run opened %v", h.opened)
 	}
 	// The command is never repeated in an error: it may hold a secret.
 	const canary = "sk-live-CANARY"
@@ -262,7 +291,7 @@ func TestDemoRefusals(t *testing.T) {
 		{"rate limit: run", "run", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 commands a minute"}},
 		{"rate limit: start", "start", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a few minutes", "5 calls in 10 minutes"}},
 		{"none running: open", "open", 404, "not_found", "", codeNoDemo, exitcode.NotFound, "no running demo sandbox", []string{"onecli demo start"}},
-		{"provider on open", "open", 503, "unavailable", "demo_sandbox_provider", codeDemoProvider, exitcode.Error, "Server words.", []string{"onecli demo open", "onecli demo run"}},
+		{"provider on open", "open", 503, "unavailable", "demo_sandbox_provider", codeDemoProvider, exitcode.Error, "Server words.", []string{"desktop did not answer", "onecli demo open"}},
 		{"rate limit: open", "open", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "10 links a minute"}},
 		{"rate limit: status", "status", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute, then try again"}},
 	} {

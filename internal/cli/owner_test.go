@@ -31,6 +31,8 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 		{"demo", "start"},
 		{"demo", "start", "--dry-run"},
 		{"demo", "status"},
+		{"demo", "open"},
+		{"demo", "open", "--dry-run"},
 		{"demo", "run", "--", "true"},
 		{"demo", "end"},
 		{"demo", "end", "--dry-run"},
