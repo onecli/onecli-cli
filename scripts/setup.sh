@@ -126,7 +126,7 @@ main() {
     say "2/3  You are signed in as $ME."
   else
     say "2/3  Signing you in. In your browser: sign in, or create your free"
-    say "     account, then approve this machine."
+    say "     account, check the code, then approve this machine."
     echo ""
     "$ONECLI" login ${NO_OPEN:+--no-open} || fail "sign-in did not finish. Run this setup again to retry."
   fi
