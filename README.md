@@ -37,9 +37,9 @@ onecli exec -- curl https://api.github.com/user
 ```
 
 Or connect an agent without signing in: make a token with
-`onecli tokens create --vault Production` (or on the vault's page), and on
-the agent's machine run `onecli connect oc_connect_...`. With no token,
-`onecli connect` prints a link and a code for you to approve, then waits.
+`onecli tokens create --vault Production`, and on the agent's machine run
+`onecli connect oc_connect_...`. With no token, `onecli connect` prints a
+link and a code for you to approve, then waits.
 
 ## Commands
 
