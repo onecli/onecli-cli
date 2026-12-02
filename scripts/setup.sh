@@ -8,8 +8,9 @@ set -e
 # Usage: curl -fsSL https://onecli.sh/setup | sh
 #
 # Installs the onecli command, signs you in through your browser (creating
-# your free account there if you have none) and ends with the one line to
-# paste into your agent. No key is typed or copied.
+# your free account there if you have none), then offers to start a coding
+# agent it finds here with the setup prompt already in it. With no agent it
+# knows, it copies the prompt for you to paste. No key is typed or copied.
 #
 # To run your own OneCLI server in Docker instead, see
 # https://onecli.sh/install. This script does not touch one.
@@ -19,6 +20,8 @@ set -e
 #       Sign in to a OneCLI server of your own instead of onecli.sh.
 #   curl -fsSL https://onecli.sh/setup | sh -s -- --no-open
 #       Print the sign-in link without opening a browser (a server over SSH).
+#   curl -fsSL https://onecli.sh/setup | sh -s -- --no-agent
+#       Do not offer to start an agent: only print the prompt.
 
 HOSTED_API="https://api.onecli.sh"
 DEV_API="https://api-dev.onecli.sh"
@@ -38,7 +41,56 @@ Usage: curl -fsSL https://onecli.sh/setup | sh [-s -- OPTIONS]
   (no option)        Install onecli and sign in to OneCLI (onecli.sh)
   --api-host URL     Sign in to a OneCLI server of your own
   --no-open          Print the sign-in link, do not open a browser
+  --no-agent         Do not offer to start an agent, only print the prompt
 EOF
+}
+
+# The coding agents this script can start with a first prompt, as
+# "command|name" lines, in the order they are offered. Each one stays an
+# interactive session after the prompt. An agent that is not here (or an
+# app, like the Cursor editor) gets the prompt on the clipboard instead.
+KNOWN_AGENTS="claude|Claude Code
+codex|Codex
+opencode|opencode
+cursor-agent|Cursor Agent
+gemini|Gemini CLI"
+
+# The known agents installed on this machine, as "command|name" lines.
+found_agents() {
+  printf '%s\n' "$KNOWN_AGENTS" | while IFS='|' read -r _cmd _name; do
+    if command -v "$_cmd" >/dev/null 2>&1; then
+      printf '%s|%s\n' "$_cmd" "$_name"
+    fi
+  done
+}
+
+# Start an agent with the prompt as its first message, on the person's
+# terminal: this script's own input may be the pipe from curl.
+start_agent() {
+  case "$1" in
+    opencode) exec "$1" --prompt "$2" </dev/tty ;;
+    gemini) exec "$1" -i "$2" </dev/tty ;;
+    *) exec "$1" "$2" </dev/tty ;;
+  esac
+}
+
+# Put text on the clipboard. Fails when this machine has no way to.
+copy_text() {
+  if command -v pbcopy >/dev/null 2>&1; then
+    printf '%s' "$1" | pbcopy
+  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then
+    printf '%s' "$1" | wl-copy
+  elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then
+    printf '%s' "$1" | xclip -selection clipboard
+  else
+    return 1
+  fi
+}
+
+# Is there a person at a terminal to ask? Not when an agent or a pipeline
+# runs this script.
+can_ask() {
+  [ -t 1 ] && (: </dev/tty) 2>/dev/null
 }
 
 # The newest onecli on this machine, as a path, or nothing. One from before
@@ -54,6 +106,7 @@ current_onecli() {
 main() {
   API=""
   NO_OPEN=""
+  NO_AGENT=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --dev) API="$DEV_API" ;;
@@ -64,6 +117,7 @@ main() {
         ;;
       --api-host=*) API="${1#--api-host=}" ;;
       --no-open) NO_OPEN=1 ;;
+      --no-agent) NO_AGENT=1 ;;
       -h | --help)
         usage
         exit 0
@@ -132,22 +186,73 @@ main() {
     fi
   fi
 
+  PROMPT="Use curl to read $QUICKSTART_URL, then follow it to set up OneCLI for me."
+  [ -n "$API" ] && PROMPT="$PROMPT
+My OneCLI API is at $API"
+
+  # 4. The agent does the rest. Start one that is here, with the prompt in
+  # it, or hand the prompt over.
   echo ""
-  if [ -n "$IN_BROWSER" ]; then
-    # A new account's browser tab carries on to the same step, with a copy
-    # button and a checklist that follows the agent as it connects.
-    say "3/3  Now connect your agent. Continue in your browser, or paste this"
-    say "     into your agent (Claude Code, Codex, Cursor, any agent with a"
-    say "     terminal):"
+  say "3/3  Your agent does the rest: it asks where your agents run and"
+  say "     connects them."
+  echo ""
+  AGENT=""
+  if [ -z "$NO_AGENT" ] && can_ask; then
+    AGENTS=$(found_agents)
+    COUNT=$(printf '%s' "$AGENTS" | grep -c . || true)
+    if [ "$COUNT" -eq 1 ]; then
+      printf '  Start %s now and let it finish the setup? [Y/n] ' "${AGENTS#*|}"
+      read -r _answer </dev/tty || _answer=n
+      case "$_answer" in
+        "" | y | Y | yes | Yes | YES) AGENT="$AGENTS" ;;
+      esac
+      echo ""
+    elif [ "$COUNT" -gt 1 ]; then
+      say "Which agent should finish the setup?"
+      echo ""
+      printf '%s\n' "$AGENTS" | awk -F'|' '{ printf "    %d) %s\n", NR, $2 }'
+      say "  $((COUNT + 1))) None of these, I will paste the prompt myself"
+      echo ""
+      printf '  Pick a number [1]: '
+      read -r _answer </dev/tty || _answer=0
+      [ -n "$_answer" ] || _answer=1
+      case "$_answer" in
+        *[!0-9]*) ;;
+        *)
+          if [ "$_answer" -ge 1 ] && [ "$_answer" -le "$COUNT" ]; then
+            AGENT=$(printf '%s\n' "$AGENTS" | sed -n "${_answer}p")
+          fi
+          ;;
+      esac
+      echo ""
+    fi
+  fi
+
+  if [ -n "$AGENT" ]; then
+    # The agent runs onecli, so it must find the command just installed.
+    case ":$PATH:" in
+      *":${ONECLI%/onecli}:"*) ;;
+      *) export PATH="${ONECLI%/onecli}:$PATH" ;;
+    esac
+    say "Starting ${AGENT#*|}..."
+    echo ""
+    start_agent "${AGENT%%|*}" "$PROMPT"
+  fi
+
+  # Only a person has a use for the clipboard.
+  if can_ask && copy_text "$PROMPT" 2>/dev/null; then
+    say "The prompt is copied. Paste it into your agent (Claude Code, Codex,"
+    say "Cursor, any agent with a terminal):"
   else
-    say "3/3  Now connect your agent. Paste this into it (Claude Code, Codex,"
-    say "     Cursor, any agent with a terminal):"
+    say "Paste this into your agent (Claude Code, Codex, Cursor, any agent"
+    say "with a terminal):"
   fi
   echo ""
-  say "  Use curl to read $QUICKSTART_URL, then follow it to set up OneCLI for me."
-  [ -n "$API" ] && say "  My OneCLI API is at $API"
-  echo ""
-  say "It asks where your agent runs and connects it there."
+  printf '%s\n' "$PROMPT" | while IFS= read -r _line; do say "  $_line"; done
+  if [ -n "$IN_BROWSER" ]; then
+    echo ""
+    say "Your browser tab follows along as the agent connects."
+  fi
   case ":$PATH:" in
     *":${ONECLI%/onecli}:"*) ;;
     *)
