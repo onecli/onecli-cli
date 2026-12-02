@@ -26,7 +26,7 @@ set -e
 HOSTED_API="https://api.onecli.sh"
 CLI_INSTALL_URL="https://onecli.sh/cli/install"
 # The dashboard's prompt, word for word: the browser shows the same one.
-PROMPT="Curl https://onecli.sh/docs/agent-quickstart.md and sign in as me."
+PROMPT="Use curl to read https://onecli.sh/docs/quickstart.md, then follow it to set up OneCLI for me."
 
 # The coding agents this script can start with a first prompt, as
 # "command|name" lines, in the order they are offered. Each one stays an
@@ -271,7 +271,7 @@ My OneCLI API is at $API"
   case "$ME" in
     "" | *[!A-Za-z0-9@._+-]*) ;;
     *@*) PROMPT="$PROMPT
-This terminal is already signed in to OneCLI as me: $ME. Carry on with the rest of that guide." ;;
+This terminal is already signed in to OneCLI as me: $ME" ;;
   esac
   echo ""
   say "3/3  Your agent does the rest: it acts as you in OneCLI and connects"
