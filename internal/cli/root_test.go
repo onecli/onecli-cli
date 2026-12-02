@@ -176,6 +176,7 @@ func TestVersion(t *testing.T) {
 	if !strings.HasPrefix(h.stdout.String(), "onecli 3.4.0-test (") {
 		t.Fatalf("text = %q", h.stdout)
 	}
+	// scripts/setup.sh reads the version from this line.
 	h.ok("--version")
 	if h.stdout.String() != "onecli 3.4.0-test\n" {
 		t.Fatalf("--version = %q", h.stdout)
