@@ -193,6 +193,8 @@ type harness struct {
 
 	slept  []time.Duration
 	opened []string
+	// openErr, when set, is what the browser opener answers: nothing opens.
+	openErr error
 
 	stdout, stderr *bytes.Buffer
 	// streams are the last run's streams.
@@ -230,11 +232,21 @@ func (h *harness) factory() *Factory {
 		Getenv:      os.Getenv,
 		GOOS:        h.goos,
 		Sleep:       func(d time.Duration) { h.slept = append(h.slept, d) },
-		OpenBrowser: func(u string) error { h.opened = append(h.opened, u); return nil },
+		OpenBrowser: h.openBrowser,
 		APIHost:     func() string { return h.api.srv.URL },
 		AgentAPI:    func() *agentapi.Client { return agentapi.New(h.api.srv.URL) },
 		PersonKey:   func() string { return h.key },
 	}
+}
+
+// openBrowser stands in for the system's opener: it records the link, or
+// answers openErr and opens nothing.
+func (h *harness) openBrowser(u string) error {
+	if h.openErr != nil {
+		return h.openErr
+	}
+	h.opened = append(h.opened, u)
+	return nil
 }
 
 // ok runs a command line that must succeed.

@@ -132,17 +132,21 @@ and it is not in the command list. It uses the key `onecli login` saved.
 ```bash
 onecli demo start
 onecli demo status
+onecli demo open
 onecli demo run -- curl -s https://httpbin.org/bearer
 onecli demo run -- 'echo one && echo two'
 onecli demo end
 ```
 
 `start` answers once the sandbox is connected, and shows the running one
-when you have one already. `status`, `run` and `end` answer
-`NO_DEMO_SANDBOX` when you have none. `run` runs one shell command: the
-words after `--` joined with spaces, or one quoted string, at most 4,000
-characters. A command still running after 45 seconds is stopped and exits
-124. At a terminal `run` prints the command's output; otherwise it prints
+when you have one already. `status`, `open`, `run` and `end` answer
+`NO_DEMO_SANDBOX` when you have none. `open` opens the sandbox's desktop in
+your browser, signed in already. Each run makes a fresh link that works for
+10 minutes; it is printed only with `--no-open`, or where no browser opens,
+since it signs its holder in. `run` runs one shell command: the words after
+`--` joined with spaces, or one quoted string, at most 4,000 characters. A
+command still running after 45 seconds is stopped and exits 124. At a
+terminal `run` prints the command's output; otherwise it prints
 `exit_code`, `stdout`, `stderr` and `truncated`. Either way it **exits with
 the command's own exit code** when the call itself worked. A refused call
 prints nothing on stdout, and on stderr an error whose code says why:
@@ -151,8 +155,8 @@ prints nothing on stdout, and on stderr an error whose code says why:
 `DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
 `DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
 sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
-minutes, 30 `run` calls a minute). `demo end` ends the sandbox at once;
-`start` and `end` take `--dry-run`.
+minutes, 10 `open` links and 30 `run` calls a minute). `demo end` ends the
+sandbox at once; `start`, `open` and `end` take `--dry-run`.
 
 ## What changed in 3.4
 

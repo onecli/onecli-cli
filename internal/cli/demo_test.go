@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -50,7 +52,7 @@ func TestDemoStartAtATerminal(t *testing.T) {
 	h := ownerHarness(t).terminal()
 	h.ok("demo", "start")
 	out := h.stdout.String()
-	for _, want := range []string{"Sandbox", "dsb_1", "demo-sandbox", "boat", "onecli demo run -- <command>", "onecli demo end"} {
+	for _, want := range []string{"Sandbox", "dsb_1", "demo-sandbox", "boat", "onecli demo open", "onecli demo run -- <command>", "onecli demo end"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("no %q in:\n%s", want, out)
 		}
@@ -125,6 +127,87 @@ func TestDemoRunAtATerminal(t *testing.T) {
 	}
 }
 
+// demo open hands the link to the browser. The link holds a sign-in
+// token, so it is printed, as text or JSON, only when it was not opened:
+// with --no-open, or when no browser could be opened.
+func TestDemoOpen(t *testing.T) {
+	const route = "POST /v2/demo-sandbox/desktop"
+	h := ownerHarness(t)
+	var keys []string
+	h.api.on(route, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		writeJSON(w, 200, fixDemoDesktop)
+	})
+	h.ok("demo", "open")
+	if got := h.object(); !reflect.DeepEqual(got, map[string]any{"expires_at": fixDemoDesktop.ExpiresAt, "opened": true}) {
+		t.Fatalf("got %v", got)
+	}
+	if !reflect.DeepEqual(h.opened, []string{fixDemoDesktop.URL}) || len(h.api.callsTo(route)) != 1 {
+		t.Fatalf("opened %v, calls %d", h.opened, len(h.api.callsTo(route)))
+	}
+	// A link is never replayed: no Idempotency-Key goes with the call.
+	if len(keys) != 1 || keys[0] != "" {
+		t.Fatalf("Idempotency-Key = %q", keys)
+	}
+	h.mustNotContain(testKey, "DESKTOPTOKEN")
+
+	linkOut := map[string]any{"desktop_url": fixDemoDesktop.URL, "expires_at": fixDemoDesktop.ExpiresAt, "opened": false}
+	h.ok("demo", "open", "--no-open")
+	if got := h.object(); !reflect.DeepEqual(got, linkOut) || len(h.opened) != 1 {
+		t.Fatalf("--no-open: %v, opened %v", got, h.opened)
+	}
+
+	h.openErr = errors.New("no browser")
+	h.ok("demo", "open")
+	if got := h.object(); !reflect.DeepEqual(got, linkOut) {
+		t.Fatalf("no browser: %v", got)
+	}
+	h.terminal().ok("demo", "open")
+	if out := h.stdout.String(); !strings.Contains(out, fixDemoDesktop.URL) || !strings.Contains(out, "within 10 minutes") {
+		t.Fatalf("no browser at a terminal: %s", out)
+	}
+	h.openErr = nil
+
+	h.ok("demo", "open")
+	if out := h.stdout.String(); !strings.Contains(out, "Opened your demo sandbox's desktop in your browser") || !strings.Contains(out, "onecli demo open --no-open") {
+		t.Fatalf("opened at a terminal: %s", out)
+	}
+	h.mustNotContain("DESKTOPTOKEN")
+	h.ok("demo", "open", "--no-open")
+	if out := h.stdout.String(); !strings.Contains(out, fixDemoDesktop.URL) || h.stderr.Len() != 0 {
+		t.Fatalf("--no-open at a terminal: %s, stderr %s", out, h.stderr)
+	}
+	if n := len(h.opened); n != 2 {
+		t.Fatalf("opened %d times, want 2", n)
+	}
+}
+
+// Only an https link reaches the system's opener, and a refused link is
+// never repeated: it holds a sign-in token.
+func TestDemoOpenRefusesALinkThatIsNotHTTPS(t *testing.T) {
+	for _, link := range []string{
+		"http://box.on.boat.dev/stream.html#token=CANARY",
+		"file:///etc/passwd#CANARY",
+		"javascript:alert('CANARY')",
+		"-a Calculator CANARY",
+		"https://box.on.boat.dev/\x1b]52;c;CANARY\a",
+		"https://",
+		"",
+	} {
+		t.Run(link, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.api.on("POST /v2/demo-sandbox/desktop", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, 200, api.DemoSandboxDesktop{URL: link, ExpiresAt: "2026-12-01T10:10:00Z"})
+			})
+			h.fails(exitcode.CodeError, exitcode.Error, "demo", "open")
+			if len(h.opened) != 0 || h.stdout.Len() != 0 {
+				t.Fatalf("opened %v, stdout %s", h.opened, h.stdout)
+			}
+			h.mustNotContain("CANARY")
+		})
+	}
+}
+
 // demo end ends at once, at a terminal or not: nothing is asked.
 func TestDemoEnd(t *testing.T) {
 	h := ownerHarness(t)
@@ -140,13 +223,20 @@ func TestDemoEnd(t *testing.T) {
 
 func TestDemoDryRunAndCommandChecks(t *testing.T) {
 	h := ownerHarness(t)
-	for _, tc := range []struct{ cmd, method string }{{"start", "POST"}, {"end", "DELETE"}} {
+	for _, tc := range []struct{ cmd, method, path string }{
+		{"start", "POST", "/v2/demo-sandbox"},
+		{"open", "POST", "/v2/demo-sandbox/desktop"},
+		{"end", "DELETE", "/v2/demo-sandbox"},
+	} {
 		h.ok("demo", tc.cmd, "--dry-run")
 		res := h.object()
 		payload, _ := res["payload"].(map[string]any)
-		if res["dry_run"] != true || payload["method"] != tc.method || payload["path"] != "/v2/demo-sandbox" {
+		if res["dry_run"] != true || payload["method"] != tc.method || payload["path"] != tc.path {
 			t.Fatalf("%s: %v", tc.cmd, res)
 		}
+	}
+	if len(h.opened) != 0 {
+		t.Fatalf("a dry run opened %v", h.opened)
 	}
 	// The command is never repeated in an error: it may hold a secret.
 	const canary = "sk-live-CANARY"
@@ -200,6 +290,9 @@ func TestDemoRefusals(t *testing.T) {
 		{"bad command", "run", 422, "validation_failed", "", exitcode.CodeValidation, exitcode.Error, "Server words.", []string{"4000 characters"}},
 		{"rate limit: run", "run", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 commands a minute"}},
 		{"rate limit: start", "start", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a few minutes", "5 calls in 10 minutes"}},
+		{"none running: open", "open", 404, "not_found", "", codeNoDemo, exitcode.NotFound, "no running demo sandbox", []string{"onecli demo start"}},
+		{"provider on open", "open", 503, "unavailable", "demo_sandbox_provider", codeDemoProvider, exitcode.Error, "Server words.", []string{"desktop did not answer", "onecli demo open"}},
+		{"rate limit: open", "open", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "10 links a minute"}},
 		{"rate limit: status", "status", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute, then try again"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +313,8 @@ func TestDemoRefusals(t *testing.T) {
 				h.api.on("POST /v2/demo-sandbox", handler)
 			case "status":
 				h.api.on("GET /v2/demo-sandbox", handler)
+			case "open":
+				h.api.on("POST /v2/demo-sandbox/desktop", handler)
 			case "end":
 				h.api.on("DELETE /v2/demo-sandbox", handler)
 			}

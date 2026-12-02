@@ -11,6 +11,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -65,6 +66,15 @@ type demoRunOut struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// demoOpenOut is what `demo open` prints as JSON. DesktopURL signs its
+// holder in to the sandbox's desktop until ExpiresAt, so it is printed
+// only when no browser opened it.
+type demoOpenOut struct {
+	DesktopURL string `json:"desktop_url,omitempty"`
+	ExpiresAt  string `json:"expires_at"`
+	Opened     bool   `json:"opened"`
+}
+
 // demoEndedOut is what `demo end` prints as JSON.
 type demoEndedOut struct {
 	Deleted bool `json:"deleted"`
@@ -80,8 +90,18 @@ var demoView = output.Detail(
 	output.Column{Title: "Started", Key: "created_at", Time: true},
 	output.Column{Title: "Ends", Key: "ends_at", Time: true},
 ).Footer(func(_ any, st output.Style) string {
-	return "Run a command in it: " + st.Cyan("onecli demo run -- <command>") + "\n" +
-		"End it:               " + st.Cyan("onecli demo end") + "\n"
+	return "Open its desktop:    " + st.Cyan("onecli demo open") + "\n" +
+		"Run a command in it: " + st.Cyan("onecli demo run -- <command>") + "\n" +
+		"End it:              " + st.Cyan("onecli demo end") + "\n"
+})
+
+var demoOpenView = output.Message(func(o demoOpenOut, st output.Style) string {
+	if o.Opened {
+		return st.Success("Opened your demo sandbox's desktop in your browser") + "\n" +
+			st.Dim("Nothing opened? Print a link instead: ") + st.Cyan("onecli demo open --no-open") + "\n"
+	}
+	return "Open this link in your browser within 10 minutes:\n\n" + o.DesktopURL + "\n\n" +
+		st.Dim("It signs you in to the sandbox. Do not share it.") + "\n"
 })
 
 var demoEndedView = output.Message(func(_ demoEndedOut, st output.Style) string {
@@ -90,7 +110,7 @@ var demoEndedView = output.Message(func(_ demoEndedOut, st output.Style) string 
 
 func newDemoCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("demo", "Preview: your free hosted demo sandbox",
-		newDemoStartCmd(f), newDemoStatusCmd(f), newDemoRunCmd(f), newDemoEndCmd(f))
+		newDemoStartCmd(f), newDemoStatusCmd(f), newDemoOpenCmd(f), newDemoRunCmd(f), newDemoEndCmd(f))
 	cmd.Hidden = true
 	cmd.Long = `Your free hosted demo sandbox, where this OneCLI offers one: a box that is
 already connected as an agent to your Personal vault, to try OneCLI in.
@@ -98,6 +118,7 @@ Each person gets one, once. It uses the key 'onecli login' saved.
 
 This is a preview: it may change or be removed.`
 	cmd.Example = `  onecli demo start
+  onecli demo open
   onecli demo run -- curl -s https://httpbin.org/bearer
   onecli demo end`
 	return cmd
@@ -157,6 +178,56 @@ func newDemoStatusCmd(f *Factory) *cobra.Command {
 			return f.Printer().Print(toDemoOut(sb), demoView)
 		},
 	}
+}
+
+func newDemoOpenCmd(f *Factory) *cobra.Command {
+	var noOpen, dryRun bool
+	cmd := &cobra.Command{
+		Use:   "open",
+		Short: "Open your demo sandbox's desktop in your browser",
+		Long: `Open the desktop of your demo sandbox in your browser, signed in already.
+
+Each run makes a fresh link that works for 10 minutes. The link signs its
+holder in to the sandbox, so it is printed only when it was not opened:
+with --no-open, or where no browser opens. Do not share it.
+
+As JSON it has opened, expires_at, and desktop_url when the link was not
+opened.`,
+		Example: `  onecli demo open
+  onecli demo open --no-open`,
+		Args: exactArgs(),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			client, err := f.ownerClient()
+			if err != nil {
+				return err
+			}
+			if dryRun {
+				return f.Printer().DryRun("Would make a link to your demo sandbox's desktop",
+					map[string]any{"method": http.MethodPost, "path": "/v2/demo-sandbox/desktop"})
+			}
+			link, err := client.OpenDemoSandboxDesktop(cmd.Context())
+			if err != nil {
+				return demoFail(err, demoOpen)
+			}
+			// The system's opener gets the link as one argument: https only, so
+			// it names no local file, other program or flag. The error never
+			// repeats the link: it holds a sign-in token.
+			if validate.URL(link.URL) != nil || !strings.HasPrefix(link.URL, "https://") {
+				return errors.New("the server sent a desktop link that is not https, so it was not opened")
+			}
+			out := demoOpenOut{ExpiresAt: link.ExpiresAt}
+			if !noOpen {
+				out.Opened = f.OpenBrowser(link.URL) == nil
+			}
+			if !out.Opened {
+				out.DesktopURL = link.URL
+			}
+			return f.Printer().Print(out, demoOpenView)
+		},
+	}
+	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Print the link without opening a browser")
+	addDryRunFlag(cmd, &dryRun)
+	return cmd
 }
 
 func newDemoRunCmd(f *Factory) *cobra.Command {
@@ -274,6 +345,7 @@ const (
 	demoStart demoCall = iota
 	demoRead
 	demoRun
+	demoOpen
 )
 
 // demoFail turns a refusal from /v2/demo-sandbox into an error with a code
@@ -319,6 +391,8 @@ func demoFail(err error, call demoCall) error {
 			wait, limit = "wait a few minutes", ": start allows 5 calls in 10 minutes"
 		case demoRun:
 			limit = ": run allows 30 commands a minute"
+		case demoOpen:
+			limit = ": open allows 10 links a minute"
 		}
 		return fail(exitcode.CodeRateLimited, exitcode.Error, e.Message, waitAction(e.RetryAfter, wait)+", then try again"+limit)
 	case http.StatusServiceUnavailable:
@@ -332,6 +406,9 @@ func demoFail(err error, call demoCall) error {
 		case e.HasIssue("demo_sandbox_provider") && call == demoRun:
 			return fail(codeDemoProvider, exitcode.Error, e.Message,
 				"the sandbox did not answer, and the command may have run: check before you try again in a minute")
+		case e.HasIssue("demo_sandbox_provider") && call == demoOpen:
+			return fail(codeDemoProvider, exitcode.Error, e.Message,
+				"the sandbox's desktop did not answer: try 'onecli demo open' again in a minute")
 		case e.HasIssue("demo_sandbox_provider"):
 			return fail(codeDemoProvider, exitcode.Error, e.Message,
 				"the sandbox provider failed: try again in a minute; if it keeps failing, "+actionOwnSandbox)
