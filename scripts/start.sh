@@ -271,7 +271,7 @@ My OneCLI API is at $API"
   case "$ME" in
     "" | *[!A-Za-z0-9@._+-]*) ;;
     *@*) PROMPT="$PROMPT
-This terminal is already signed in to OneCLI as me: $ME" ;;
+This terminal is already signed in to OneCLI as me: $ME. Carry on with the rest of that guide." ;;
   esac
   echo ""
   say "3/3  Your agent does the rest: it acts as you in OneCLI and connects"
