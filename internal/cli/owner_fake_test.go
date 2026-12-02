@@ -42,6 +42,8 @@ var (
 	}
 	fixDemo = api.DemoSandbox{ID: "dsb_1", State: "connected", AgentID: "agt_9", AgentName: "demo-sandbox", VaultID: "vlt_1",
 		Provider: "boat", CreatedAt: "2026-12-01T10:00:00Z", EndsAt: "2026-12-02T10:00:00Z"}
+	fixDemoDesktop = api.DemoSandboxDesktop{URL: "https://box-1-desktop.on.boat.dev/stream.html?hostId=1#token=DESKTOPTOKEN",
+		ExpiresAt: "2026-12-01T10:10:00Z"}
 )
 
 // testConnectToken is the value of a connect token the fake makes.
@@ -216,6 +218,9 @@ func (f *fakeAPI) serveOwner() {
 	handle("POST /v2/demo-sandbox", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, fixDemo) })
 	handle("GET /v2/demo-sandbox", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, fixDemo) })
 	handle("DELETE /v2/demo-sandbox", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	handle("POST /v2/demo-sandbox/desktop", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, fixDemoDesktop)
+	})
 	handle("POST /v2/demo-sandbox/exec", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, api.DemoSandboxExec{Stdout: "ran: " + body(r)["command"].(string) + "\n"})
 	})

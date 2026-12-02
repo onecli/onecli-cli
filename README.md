@@ -132,14 +132,18 @@ and it is not in the command list. It uses the key `onecli login` saved.
 ```bash
 onecli demo start
 onecli demo status
+onecli demo open
 onecli demo run -- curl -s https://httpbin.org/bearer
 onecli demo run -- 'echo one && echo two'
 onecli demo end
 ```
 
 `start` answers once the sandbox is connected, and shows the running one
-when you have one already. `status`, `run` and `end` answer
-`NO_DEMO_SANDBOX` when you have none. `run` runs one shell command: the
+when you have one already. `status`, `open`, `run` and `end` answer
+`NO_DEMO_SANDBOX` when you have none. `open` opens the sandbox's desktop in
+your browser, where a terminal shows one call made around OneCLI (401) and
+through it (200). Each run makes a fresh link that works for 10 minutes;
+with `--no-open`, or where no browser opens, it prints the link. `run` runs one shell command: the
 words after `--` joined with spaces, or one quoted string, at most 4,000
 characters. A command still running after 45 seconds is stopped and exits
 124. At a terminal `run` prints the command's output; otherwise it prints

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -50,7 +51,7 @@ func TestDemoStartAtATerminal(t *testing.T) {
 	h := ownerHarness(t).terminal()
 	h.ok("demo", "start")
 	out := h.stdout.String()
-	for _, want := range []string{"Sandbox", "dsb_1", "demo-sandbox", "boat", "onecli demo run -- <command>", "onecli demo end"} {
+	for _, want := range []string{"Sandbox", "dsb_1", "demo-sandbox", "boat", "onecli demo open", "onecli demo run -- <command>", "onecli demo end"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("no %q in:\n%s", want, out)
 		}
@@ -122,6 +123,66 @@ func TestDemoRunAtATerminal(t *testing.T) {
 	errOut := h.stderr.String()
 	if !strings.HasPrefix(errOut, "warn over\n") || !strings.Contains(errOut, "cut at 64 KB") || strings.ContainsAny(errOut, "\x1b\r") {
 		t.Fatalf("stderr = %q", errOut)
+	}
+}
+
+// demo open hands the link to the browser. A program gets the link too,
+// to show its person where no browser opened. A person at a terminal sees
+// the link only when it was not opened for them.
+func TestDemoOpen(t *testing.T) {
+	const route = "POST /v2/demo-sandbox/desktop"
+	h := ownerHarness(t)
+	var keys []string
+	h.api.on(route, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		writeJSON(w, 200, fixDemoDesktop)
+	})
+	h.ok("demo", "open")
+	want := map[string]any{"desktop_url": fixDemoDesktop.URL, "expires_at": fixDemoDesktop.ExpiresAt, "opened": true}
+	if got := h.object(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	if !reflect.DeepEqual(h.opened, []string{fixDemoDesktop.URL}) || len(h.api.callsTo(route)) != 1 {
+		t.Fatalf("opened %v, calls %d", h.opened, len(h.api.callsTo(route)))
+	}
+	// A link is never replayed: no Idempotency-Key goes with the call.
+	if len(keys) != 1 || keys[0] != "" {
+		t.Fatalf("Idempotency-Key = %q", keys)
+	}
+	h.mustNotContain(testKey)
+
+	h.ok("demo", "open", "--no-open")
+	if got := h.object(); got["opened"] != false || got["desktop_url"] != fixDemoDesktop.URL || len(h.opened) != 1 {
+		t.Fatalf("--no-open: %v, opened %v", got, h.opened)
+	}
+
+	h.terminal().ok("demo", "open")
+	if out := h.stdout.String(); !strings.Contains(out, "Opened your demo sandbox in your browser") || strings.Contains(out, "DESKTOPTOKEN") {
+		t.Fatalf("stdout %s", out)
+	}
+	h.ok("demo", "open", "--no-open")
+	if out := h.stdout.String(); !strings.Contains(out, fixDemoDesktop.URL) || !strings.Contains(out, "within 10 minutes") {
+		t.Fatalf("stdout %s", out)
+	}
+
+	before := len(h.api.callsTo(route))
+	h.ok("demo", "open", "--dry-run")
+	if len(h.api.callsTo(route)) != before || len(h.opened) != 2 {
+		t.Fatalf("a dry run called the API or opened a browser")
+	}
+}
+
+// Only an https link reaches the system's opener.
+func TestDemoOpenRefusesALinkThatIsNotHTTPS(t *testing.T) {
+	for _, link := range []string{"http://box.on.boat.dev/stream.html#token=x", "file:///etc/passwd", "javascript:alert(1)", "", "https://"} {
+		h := ownerHarness(t)
+		h.api.on("POST /v2/demo-sandbox/desktop", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, api.DemoSandboxDesktop{URL: link, ExpiresAt: "2026-12-01T10:10:00Z"})
+		})
+		h.fails(exitcode.CodeUnavailable, exitcode.Error, "demo", "open")
+		if len(h.opened) != 0 || h.stdout.Len() != 0 {
+			t.Fatalf("%q: opened %v, stdout %s", link, h.opened, h.stdout)
+		}
 	}
 }
 
@@ -200,6 +261,9 @@ func TestDemoRefusals(t *testing.T) {
 		{"bad command", "run", 422, "validation_failed", "", exitcode.CodeValidation, exitcode.Error, "Server words.", []string{"4000 characters"}},
 		{"rate limit: run", "run", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "30 commands a minute"}},
 		{"rate limit: start", "start", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a few minutes", "5 calls in 10 minutes"}},
+		{"none running: open", "open", 404, "not_found", "", codeNoDemo, exitcode.NotFound, "no running demo sandbox", []string{"onecli demo start"}},
+		{"provider on open", "open", 503, "unavailable", "demo_sandbox_provider", codeDemoProvider, exitcode.Error, "Server words.", []string{"onecli demo open", "onecli demo run"}},
+		{"rate limit: open", "open", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute", "10 links a minute"}},
 		{"rate limit: status", "status", 429, "rate_limited", "", exitcode.CodeRateLimited, exitcode.Error, "Server words.", []string{"wait a minute, then try again"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +284,8 @@ func TestDemoRefusals(t *testing.T) {
 				h.api.on("POST /v2/demo-sandbox", handler)
 			case "status":
 				h.api.on("GET /v2/demo-sandbox", handler)
+			case "open":
+				h.api.on("POST /v2/demo-sandbox/desktop", handler)
 			case "end":
 				h.api.on("DELETE /v2/demo-sandbox", handler)
 			}
