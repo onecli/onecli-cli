@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	_ "embed"
@@ -255,8 +256,15 @@ func (c *runOptions) run(ctx context.Context) error {
 			if home, err := os.UserHomeDir(); err == nil {
 				var placeholder bool
 				if env, placeholder = claudeGatewayLogin(env, home); placeholder {
-					for _, line := range f.claudeVaultNote(ctx) {
+					note := f.claudeVaultNote(ctx)
+					for _, line := range note {
 						out.Stderr(output.Clean(line))
+					}
+					// Claude Code clears the screen when it starts, so on a
+					// terminal the note waits to be read.
+					if len(note) > 0 && f.Streams.StdinIsTerminal() && f.Streams.StderrIsTerminal() {
+						out.Stderr("onecli: press Enter to start Claude Code anyway, or Ctrl+C to stop.")
+						_, _ = bufio.NewReader(f.Streams.In).ReadString('\n')
 					}
 				}
 			}
