@@ -145,20 +145,16 @@ main() {
     *)                         VAULTS_LIST="onecli vaults list        " ;;
   esac
 
-  # The hosted setup (scripts/setup.sh) runs this script and
-  # then says its own next step.
-  if [ -z "${ONECLI_INSTALL_QUIET:-}" ]; then
-    echo ""
-    echo "Get started:"
-    echo "  Easiest: paste the prompt from your OneCLI dashboard into your agent. It runs the rest."
-    echo ""
-    echo "  Or by hand, on the agent's machine:"
-    echo "  onecli login                    # sign in once: it prints a link to approve in your browser"
-    echo "  $VAULTS_LIST      # your vaults and their ids"
-    echo "  onecli connect --vault <id>     # connect this machine's agent to a vault"
-    echo "  onecli status                   # connected, and to which vault"
-    echo "  onecli items                    # what the agent can use"
-  fi
+  echo ""
+  echo "Get started:"
+  echo "  Easiest: paste the prompt from your OneCLI dashboard into your agent. It runs the rest."
+  echo ""
+  echo "  Or by hand, on the agent's machine:"
+  echo "  onecli login                    # sign in once: it prints a link to approve in your browser"
+  echo "  $VAULTS_LIST      # your vaults and their ids"
+  echo "  onecli connect --vault <id>     # connect this machine's agent to a vault"
+  echo "  onecli status                   # connected, and to which vault"
+  echo "  onecli items                    # what the agent can use"
 
   # Remind user to reload shell if PATH was just added
   if [ -n "$PATH_ADDED" ] && [ -n "$SHELL_RC" ]; then
