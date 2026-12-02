@@ -82,6 +82,11 @@ can_ask() {
   [ -t 1 ] && (: </dev/tty) 2>/dev/null
 }
 
+# signed_in_email prints the email $ONECLI is signed in as, or nothing.
+signed_in_email() {
+  "$ONECLI" whoami --fields email 2>/dev/null | sed -n 's/.*"email": *"\([^"]*\)".*/\1/p'
+}
+
 # choose_agent sets AGENT to the "command|name" line of the known agent
 # installed here that the person picks, or to nothing.
 choose_agent() {
@@ -234,7 +239,7 @@ main() {
   # pointed at before.
   export ONECLI_API_HOST="$API"
   echo ""
-  ME=$("$ONECLI" whoami --fields email 2>/dev/null | sed -n 's/.*"email": *"\([^"]*\)".*/\1/p')
+  ME=$(signed_in_email)
   if [ -n "$ME" ]; then
     say "2/3  You are signed in as $ME."
   else
@@ -242,7 +247,7 @@ main() {
     say "     account, check the code, then approve this machine."
     echo ""
     "$ONECLI" login ${NO_OPEN:+--no-open} || fail "sign-in did not finish. Run this setup again to retry."
-    ME=$("$ONECLI" whoami --fields email 2>/dev/null | sed -n 's/.*"email": *"\([^"]*\)".*/\1/p')
+    ME=$(signed_in_email)
   fi
 
   # Then the agent's onecli commands go to the same server, through the

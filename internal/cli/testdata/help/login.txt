@@ -1,6 +1,7 @@
-Sign in to manage your vaults, items, agents and keys. It opens the
-dashboard in your browser; once you confirm there, the server makes an API
-key for this terminal and hands it over once. The key is stored in
+Sign in to manage your vaults, items, agents and keys. It shows a code,
+then opens the dashboard in your browser a few seconds later: check that
+the page shows the same code. Once you confirm there, the server makes an
+API key for this terminal and hands it over once. The key is stored in
 ~/.onecli/credentials/api-key (mode 0600). ONECLI_API_KEY, when set, is
 used instead.
 
