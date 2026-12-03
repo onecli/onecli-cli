@@ -24,18 +24,26 @@ func listServer(t *testing.T, status int, header map[string]string, body string)
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	return &Updater{HTTP: srv.Client(), API: srv.URL, UserAgent: "onecli-cli/3.5.0", Now: time.Now}, got
+	return &Updater{HTTP: srv.Client(), API: srv.URL, OS: "linux", Arch: "arm64", UserAgent: "onecli-cli/3.5.0", Now: time.Now}, got
 }
 
-func TestReleasesListsPublishedStableReleasesNewestVersionFirst(t *testing.T) {
+// signed is a release's asset list with its signed checksums and the
+// linux/arm64 archive.
+func signed(v string) string {
+	return `[{"name":"checksums.txt"},{"name":"checksums.txt.sig"},{"name":"onecli_` + v + `_linux_arm64.tar.gz"}]`
+}
+
+func TestReleasesListsInstallableReleasesNewestVersionFirst(t *testing.T) {
 	t.Parallel()
 	u, reqs := listServer(t, 200, nil, `[
-		{"tag_name":"v3.4.1","published_at":"2026-12-03T09:00:00Z"},
-		{"tag_name":"v3.6.0","published_at":"2026-12-02T09:00:00Z","prerelease":true},
-		{"tag_name":"v3.5.0","published_at":"2026-12-02T08:00:00Z"},
-		{"tag_name":"v3.7.0","draft":true,"published_at":null},
-		{"tag_name":"nightly","published_at":"2026-12-02T07:00:00Z"},
-		{"tag_name":"v3.10.0","published_at":"2026-12-01T07:00:00Z"}
+		{"tag_name":"v3.4.1","published_at":"2026-12-03T09:00:00Z","assets":`+signed("3.4.1")+`},
+		{"tag_name":"v3.6.0","published_at":"2026-12-02T09:00:00Z","prerelease":true,"assets":`+signed("3.6.0")+`},
+		{"tag_name":"v3.5.0","published_at":"2026-12-02T08:00:00Z","assets":`+signed("3.5.0")+`},
+		{"tag_name":"v3.7.0","draft":true,"published_at":null,"assets":`+signed("3.7.0")+`},
+		{"tag_name":"v3.8.0","published_at":"2026-12-02T08:00:00Z","assets":[{"name":"checksums.txt"},{"name":"onecli_3.8.0_linux_arm64.tar.gz"}]},
+		{"tag_name":"v3.9.0","published_at":"2026-12-02T08:00:00Z","assets":[{"name":"checksums.txt"},{"name":"checksums.txt.sig"},{"name":"onecli_3.9.0_linux_amd64.tar.gz"}]},
+		{"tag_name":"nightly","published_at":"2026-12-02T07:00:00Z","assets":[]},
+		{"tag_name":"v3.10.0","published_at":"2026-12-01T07:00:00Z","assets":`+signed("3.10.0")+`}
 	]`)
 	rs, err := u.releases(context.Background())
 	if err != nil {

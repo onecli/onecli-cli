@@ -71,6 +71,13 @@ const (
 // replaces.
 const tempPrefix = ".onecli-update-"
 
+// Every release carries checksums.txt, the SHA-256 of each archive, and
+// checksums.txt.sig, its signature by a release key.
+const (
+	checksumsFile = "checksums.txt"
+	signatureFile = checksumsFile + ".sig"
+)
+
 var (
 	// ErrNotRelease is a binary built from source: it has no release version
 	// to update from.
@@ -142,14 +149,14 @@ func New(current, dir string, client *http.Client) (*Updater, error) {
 	}, nil
 }
 
-// Newest returns the newest published release.
+// Newest returns the newest release this binary can install.
 func (u *Updater) Newest(ctx context.Context) (Release, error) {
 	rs, err := u.releases(ctx)
 	if err != nil {
 		return Release{}, err
 	}
 	if len(rs) == 0 {
-		return Release{}, ErrNotFound
+		return Release{}, fmt.Errorf("%w: none is signed for %s/%s", ErrNotFound, u.OS, u.Arch)
 	}
 	return rs[0], nil
 }
@@ -180,14 +187,14 @@ func (u *Updater) Install(ctx context.Context, v Version) error {
 		}
 	}()
 
-	sums, err := u.download(ctx, v, "checksums.txt", maxChecksumsBytes)
+	sums, err := u.download(ctx, v, checksumsFile, maxChecksumsBytes)
 	if errors.Is(err, errMissing) {
 		return fmt.Errorf("%w: %s", ErrNotFound, v)
 	}
 	if err != nil {
 		return err
 	}
-	sig, err := u.download(ctx, v, "checksums.txt.sig", maxSignatureBytes)
+	sig, err := u.download(ctx, v, signatureFile, maxSignatureBytes)
 	if errors.Is(err, errMissing) {
 		return fmt.Errorf("%w: %s", ErrUnsigned, v)
 	}

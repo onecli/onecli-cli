@@ -29,15 +29,33 @@ func (e *RateLimitError) Error() string {
 
 // githubRelease is the part of GitHub's release object read here.
 type githubRelease struct {
-	Tag        string    `json:"tag_name"`
-	Draft      bool      `json:"draft"`
-	Prerelease bool      `json:"prerelease"`
-	Published  time.Time `json:"published_at"`
+	Tag        string        `json:"tag_name"`
+	Draft      bool          `json:"draft"`
+	Prerelease bool          `json:"prerelease"`
+	Published  time.Time     `json:"published_at"`
+	Assets     []githubAsset `json:"assets"`
 }
 
-// releases lists the newest published releases, newest version first.
-// Drafts and pre-releases are left out: marking a release as a pre-release
-// is how a bad one is held back from every update.
+// githubAsset is one file of a release.
+type githubAsset struct {
+	Name string `json:"name"`
+}
+
+// has reports whether the release carries every file named.
+func (r githubRelease) has(names ...string) bool {
+	for _, name := range names {
+		if !slices.ContainsFunc(r.Assets, func(a githubAsset) bool { return a.Name == name }) {
+			return false
+		}
+	}
+	return true
+}
+
+// releases lists the newest published releases this binary can install,
+// newest version first. Drafts and pre-releases are left out: marking a
+// release as a pre-release is how a bad one is held back from every update.
+// So is a release without its signed checksums or this platform's archive:
+// one still uploading, or one from before signing began.
 func (u *Updater) releases(ctx context.Context) ([]Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, listTimeout)
 	defer cancel()
@@ -67,7 +85,8 @@ func (u *Updater) releases(ctx context.Context) ([]Release, error) {
 	var out []Release
 	for _, r := range listed {
 		v, err := ParseVersion(r.Tag)
-		if err != nil || r.Draft || r.Prerelease || r.Published.IsZero() {
+		if err != nil || r.Draft || r.Prerelease || r.Published.IsZero() ||
+			!r.has(checksumsFile, signatureFile, assetName(v, u.OS, u.Arch)) {
 			continue
 		}
 		out = append(out, Release{Version: v, Published: r.Published})

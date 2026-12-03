@@ -166,7 +166,7 @@ func TestCheckInAutoModeKeepsAFailedInstallForTheNotice(t *testing.T) {
 	t.Parallel()
 	c := &clock{now: time.Now()}
 	srv := updatetest.New(t)
-	srv.Publish(t, updatetest.Release{Version: "3.6.0", Published: c.now.Add(-48 * time.Hour), Unsigned: true})
+	srv.Publish(t, updatetest.Release{Version: "3.6.0", Published: c.now.Add(-48 * time.Hour), Tamper: true})
 	u := installed(t, srv, "3.5.0")
 	u.Now = c.Now
 	if _, ok := u.Notice(Auto); ok {
@@ -176,7 +176,7 @@ func TestCheckInAutoModeKeepsAFailedInstallForTheNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.5.0" {
-		t.Fatalf("installed an unsigned release: %s", got)
+		t.Fatalf("installed a changed archive: %s", got)
 	}
 	if v, ok := u.Notice(Auto); !ok || v != (Version{3, 6, 0}) {
 		t.Fatalf("notice = %v, %v; want 3.6.0 after the install failed", v, ok)
@@ -238,6 +238,28 @@ func TestNotice(t *testing.T) {
 	u.Current = Version{3, 7, 0} // by now 3.7.0 has settled too
 	if _, ok := u.Notice(Notify); ok {
 		t.Fatal("a notice of the release already running")
+	}
+}
+
+// A release not yet installable, unsigned or with files still uploading, is
+// left out: no install is tried and no one is told.
+func TestCheckPassesOverAReleaseNotYetInstallable(t *testing.T) {
+	t.Parallel()
+	c := &clock{now: time.Now()}
+	srv := updatetest.New(t)
+	srv.Publish(t, updatetest.Release{Version: "3.6.0", Published: c.now.Add(-48 * time.Hour)})
+	srv.Publish(t, updatetest.Release{Version: "3.7.0", Published: c.now.Add(-48 * time.Hour), Unsigned: true})
+	srv.Publish(t, updatetest.Release{Version: "3.8.0", Published: c.now.Add(-48 * time.Hour), OS: "plan9"})
+	u := installed(t, srv, "3.5.0")
+	u.Now = c.Now
+	if err := u.Check(context.Background(), Auto); err != nil {
+		t.Fatal(err)
+	}
+	if got := updatetest.Says(t, u.Target); got != "3.6.0" {
+		t.Fatalf("binary at %s, want 3.6.0, the newest it can install", got)
+	}
+	if st := u.readState(); st.Failed != "" || len(st.Releases) != 1 {
+		t.Fatalf("state %+v", st)
 	}
 }
 

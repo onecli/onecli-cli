@@ -323,7 +323,7 @@ func TestNoticeInAutoModeAfterAFailedInstall(t *testing.T) {
 		t.Fatalf("a notice after a good install: %q", h.stderr)
 	}
 
-	srv.Publish(t, updatetest.Release{Version: "3.7.0", Published: time.Now().Add(-48 * time.Hour), Unsigned: true})
+	srv.Publish(t, updatetest.Release{Version: "3.7.0", Published: time.Now().Add(-48 * time.Hour), Tamper: true})
 	h.updater.Current = update.Version{Major: 3, Minor: 6}
 	if err := h.updater.Check(context.Background(), update.Auto); err != nil {
 		t.Fatal(err)

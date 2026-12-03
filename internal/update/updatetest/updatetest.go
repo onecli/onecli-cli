@@ -50,6 +50,11 @@ type listed struct {
 	Draft      bool      `json:"draft"`
 	Prerelease bool      `json:"prerelease"`
 	Published  time.Time `json:"published_at"`
+	Assets     []asset   `json:"assets"`
+}
+
+type asset struct {
+	Name string `json:"name"`
 }
 
 // New starts a server, closed when the test ends.
@@ -205,7 +210,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s.listed)
+		_ = json.NewEncoder(w).Encode(s.withAssets())
 		return
 	}
 	data, ok := s.files[strings.TrimPrefix(r.URL.Path, "/releases/download/")]
@@ -214,6 +219,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(data)
+}
+
+// withAssets is the release list with the files each release serves now,
+// as GitHub lists them.
+func (s *Server) withAssets() []listed {
+	out := slices.Clone(s.listed)
+	for i := range out {
+		for path := range s.files {
+			if name, ok := strings.CutPrefix(path, out[i].Tag+"/"); ok {
+				out[i].Assets = append(out[i].Assets, asset{Name: name})
+			}
+		}
+	}
+	return out
 }
 
 func or[T comparable](v, fallback T) T {
