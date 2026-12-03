@@ -326,8 +326,9 @@ type signupOptions struct {
 	Quiet     string
 }
 
-// newSignupCmd is the hidden `onecli signup`, kept because the skill the
-// server serves still names it. `onecli connect` with no token does the same.
+// newSignupCmd is the hidden `onecli signup`, kept for agents that still
+// run it from an older copy of the server's skill. The skill now names
+// `onecli connect` with no token, which does the same.
 func newSignupCmd(f *Factory) *cobra.Command {
 	o := &signupOptions{f: f}
 	cmd := &cobra.Command{
