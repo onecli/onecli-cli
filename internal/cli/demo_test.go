@@ -350,18 +350,18 @@ func TestDemoStartRouteMissing(t *testing.T) {
 	h.fails(codeDemoNotOffered, exitcode.NotFound, "demo", "start")
 }
 
-// The demo is a preview: it stays out of the command list, its help reads
-// like every other command's, and its words never steer the machine that
-// holds the person's key into connecting itself.
-func TestDemoIsAHiddenPreview(t *testing.T) {
+// The demo is a preview: it is listed as one with the owner commands, its
+// help reads like every other command's, and its words never steer the
+// machine that holds the person's key into connecting itself.
+func TestDemoIsAListedPreview(t *testing.T) {
 	h := newHarness(t)
 	h.ok("--help")
-	if strings.Contains(h.stdout.String(), "demo") {
-		t.Fatalf("demo is in the command list:\n%s", h.stdout)
+	if !strings.Contains(h.stdout.String(), "demo        Try OneCLI in a free hosted demo sandbox (preview)") {
+		t.Fatalf("demo is not listed as a preview:\n%s", h.stdout)
 	}
 	root := NewRootCmd(h.factory())
 	demo, _, err := root.Find([]string{"demo"})
-	if err != nil || demo.Name() != "demo" || !demo.Hidden {
+	if err != nil || demo.Name() != "demo" || demo.Hidden || demo.GroupID != groupOwner {
 		t.Fatalf("demo: %v", err)
 	}
 	for _, c := range append(demo.Commands(), demo) {

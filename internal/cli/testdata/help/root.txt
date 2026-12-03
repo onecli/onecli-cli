@@ -24,6 +24,7 @@ Owner commands (sign in first with onecli login):
   agents      Manage connected agents
   tokens      Make one-use connect tokens
   keys        See and revoke your API keys
+  demo        Try OneCLI in a free hosted demo sandbox (preview)
 
 Other commands:
   config      Read and change settings
@@ -42,8 +43,10 @@ Flags:
   -v, --version       Show the version
 
 Learn more:
-  onecli <command> --help  Flags and examples for one command
-  onecli help output       How answers are printed: text, JSON, --fields
-  onecli help exit-codes   What each exit code and error code means
-  onecli help environment  The environment variables onecli reads
+  onecli <command> --help     Flags and examples for one command
+  onecli help output          How answers are printed: text, JSON, --fields
+  onecli help exit-codes      What each exit code and error code means
+  onecli help environment     The environment variables onecli reads
+  https://onecli.sh/llms.txt  Where an agent starts reading about OneCLI
+  https://onecli.sh/auth.md   How an agent with no credential gets one
   https://onecli.sh/docs/cli/onecli-cli

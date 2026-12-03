@@ -18,7 +18,7 @@ import (
 // `onecli demo` is the signed-in person's free hosted demo sandbox, over
 // /v2/demo-sandbox: a box already connected as one agent to their Personal
 // vault. It is a showcase for a first run, not a way to manage sandboxes:
-// a preview that may change or be removed, hidden from the command list.
+// a preview that may change or be removed, listed as one.
 
 // demoCommandMax is the longest command `demo run` sends, in characters.
 const demoCommandMax = 4000
@@ -109,9 +109,8 @@ var demoEndedView = output.Message(func(_ demoEndedOut, st output.Style) string 
 })
 
 func newDemoCmd(f *Factory) *cobra.Command {
-	cmd := newGroupCmd("demo", "Preview: your free hosted demo sandbox",
+	cmd := newGroupCmd("demo", "Try OneCLI in a free hosted demo sandbox (preview)",
 		newDemoStartCmd(f), newDemoStatusCmd(f), newDemoOpenCmd(f), newDemoRunCmd(f), newDemoEndCmd(f))
-	cmd.Hidden = true
 	cmd.Long = `Your free hosted demo sandbox, where this OneCLI offers one: a box that is
 already connected as an agent to your Personal vault, to try OneCLI in.
 Each person gets one, once. It uses the key 'onecli login' saved.

@@ -13,6 +13,13 @@ import (
 // docsURL is the CLI's page in the OneCLI docs.
 const docsURL = "https://onecli.sh/docs/cli/onecli-cli"
 
+// agentsURL is the index an agent reads first, and authURL the page that
+// says how an agent with no credential gets one.
+const (
+	agentsURL = "https://onecli.sh/llms.txt"
+	authURL   = "https://onecli.sh/auth.md"
+)
+
 // renderHelp is a command's help: what it does, how to call it, examples,
 // flags, and where to read more. It is short on purpose: each command owns
 // its own help, so an agent reads only what it needs.
@@ -55,6 +62,8 @@ func renderHelp(cmd *cobra.Command, st output.Style) string {
 			{"onecli help output", "How answers are printed: text, JSON, --fields"},
 			{"onecli help exit-codes", "What each exit code and error code means"},
 			{"onecli help environment", "The environment variables onecli reads"},
+			{agentsURL, "Where an agent starts reading about OneCLI"},
+			{authURL, "How an agent with no credential gets one"},
 		}, st)
 		b.WriteString("  " + docsURL + "\n")
 	case group:
