@@ -182,10 +182,14 @@ func Installed(t *testing.T, version string) string {
 	return target
 }
 
-// Says runs the binary at path and returns the version it reports.
+// Says runs the binary at path and returns the version it reports. Its own
+// update check is off, so a real onecli touches neither the home folder nor
+// the network (update.ModeVar: this package cannot import update).
 func Says(t *testing.T, path string) string {
 	t.Helper()
-	out, err := exec.Command(path, "version", "--json").Output()
+	cmd := exec.Command(path, "version", "--json")
+	cmd.Env = append(os.Environ(), "ONECLI_UPDATE=off")
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("running %s: %v", path, err)
 	}
