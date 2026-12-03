@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.7.0](https://github.com/onecli/onecli-cli/compare/v3.6.0...v3.7.0) (2026-12-03)
+
+
+### Features
+
+* start.ps1 and install.ps1 for Windows ([#157](https://github.com/onecli/onecli-cli/issues/157)) ([ca5ce2e](https://github.com/onecli/onecli-cli/commit/ca5ce2e35404949c955518964f6bcd4e48e1556e))
+
+
+### Bug Fixes
+
+* **sandbox:** audit probes leave no trace, and their tests run in a throwaway home ([#154](https://github.com/onecli/onecli-cli/issues/154)) ([d4284b4](https://github.com/onecli/onecli-cli/commit/d4284b44ead0c0e2a924b7ba3200bc6b25250eea))
+* **sandbox:** skip the docker-socket check when Docker is not running ([#156](https://github.com/onecli/onecli-cli/issues/156)) ([e4b7a56](https://github.com/onecli/onecli-cli/commit/e4b7a567f9ca6b5353801ac8b85b61751d38f66f))
+* **setup:** Windows install keeps the user PATH's variables and shows why it failed ([#160](https://github.com/onecli/onecli-cli/issues/160)) ([c7d10f5](https://github.com/onecli/onecli-cli/commit/c7d10f56124f15e3799da8bd37ab1219bb97a96b))
+
 ## [3.6.0](https://github.com/onecli/onecli-cli/compare/v3.5.0...v3.6.0) (2026-12-03)
 
 
