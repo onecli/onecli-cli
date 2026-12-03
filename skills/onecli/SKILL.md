@@ -22,6 +22,8 @@ key's value, and no onecli command prints one.
   and `onecli run` exit with the command's own code.
 - `onecli <command> --help` is short and has examples. `onecli help
   exit-codes` lists every error code.
+- onecli updates itself in the background. If a command or flag shown here
+  is missing, `onecli update` installs the newest release.
 
 ## Connect, then work
 

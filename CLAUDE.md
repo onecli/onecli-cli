@@ -37,6 +37,7 @@ internal/cli/        # the command tree, one file per command family
   vaults.go vault_items.go agents.go tokens.go keys.go login.go  # owner commands
   compat.go          #   hidden aliases from before 3.4 (manager …, auth …) and 2.x REMOVED stubs
   demo.go            #   hidden preview: the person's free hosted demo sandbox (/v2/demo-sandbox)
+  update.go          #   onecli update, the background check it starts, and the notice after a command
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key)
 internal/agentapi/   # client for an agent's own calls (agent credential)
@@ -44,8 +45,22 @@ internal/agentenv/   # agent.env, the CA bundle, the shell profile line
 internal/auth/       # the stored API key (~/.onecli/credentials/api-key, 0600)
 internal/config/     # ~/.onecli/config.json and the ONECLI_* variables
 internal/exitcode/   # exit codes and error codes
+internal/update/     # self-update: releases, signature and checksum checks, the swap, the daily check
+  keys/              #   the release public keys (Ed25519 PEM) a release must be signed by
+  updatetest/        #   a fake release server for tests
 internal/validate/   # checks at the boundary: ids, URLs, keys, control characters
 ```
+
+## Releases
+
+release-please tags `vX.Y.Z`; `publish.yml` runs goreleaser in the `release`
+environment, which holds `RELEASE_SIGNING_KEY` (the private half of
+`internal/update/keys/release-1.pem`; `release-2.pem` is its offline
+backup). goreleaser signs `checksums.txt` into `checksums.txt.sig`, and
+`actions/attest` adds build provenance. `onecli update` installs nothing
+without that signature. To rotate the key, ship a release that trusts the
+new public key first, then sign with it. CI's `release` job builds and signs
+a snapshot with a throwaway key on every PR.
 
 ## Output contract
 
@@ -95,7 +110,10 @@ API (`h.api`, `httptest`), buffers for the streams, and `h.ok(...)` /
 terminal; `h.in` is stdin, `h.secret` what a hidden prompt reads.
 `ownerHarness(t)` signs in and serves the owner routes from fixtures.
 Use the `canary` value for anything secret, and assert it appears in the
-request body and nowhere else (`h.mustNotContain`).
+request body and nowhere else (`h.mustNotContain`). For updates,
+`h.releases()` gives the run a stand-in 3.5.0 binary and a fake release
+server (`internal/update/updatetest`); `detached(t)` records the background
+check instead of starting it.
 
 ## Skills
 

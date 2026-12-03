@@ -24,6 +24,9 @@ or build it:
 go install github.com/onecli/onecli-cli/v3/cmd/onecli@latest
 ```
 
+onecli keeps itself up to date (see [Updates](#updates)); a build from
+source does not.
+
 ## Quick start
 
 On the agent's machine:
@@ -74,7 +77,7 @@ onecli keys list | get | revoke
 A `<vault>` is its id, or its exact name or slug. A name in another case
 is offered as a hint, never used.
 
-**Other:** `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
+**Other:** `onecli update`, `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
 `onecli completion bash|zsh|fish|powershell`, and the help topics
 `onecli help output`, `onecli help exit-codes`, `onecli help environment`.
 
@@ -191,10 +194,50 @@ The agent commands (`connect`, `status`, `items`, `check`, `request`,
 | The shell profile that reads agent.env | `ONECLI_PROFILE` | |
 | The agent `onecli run` starts as (setups before 3.0) | `ONECLI_AGENT` | `agent` |
 | `dev`: keep a second key and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
+| Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 
 The variable wins over the setting. Your key is stored in
 `~/.onecli/credentials/api-key` (mode 0600), settings in
 `~/.onecli/config.json`.
+
+## Updates
+
+onecli checks for a new release once a day, in the background, and
+installs it once it has been out a day, so a bad release can be pulled
+before it reaches you. `onecli update` installs the newest release now,
+`onecli update 3.6.0` a given one (older ones too), and
+`onecli update --dry-run` shows what it would install.
+
+```bash
+onecli config set update notify   # tell me instead, at most once a day
+onecli config set update off      # neither
+```
+
+`ONECLI_UPDATE=auto|notify|off` wins over the setting. In CI
+(`CI` set) onecli never checks or updates on its own, and the notice
+never shows when an agent runs onecli, with `--json`, or off a terminal.
+A onecli in a folder you cannot write to (installed with `sudo`) is
+updated with `sudo onecli update`.
+
+A release is installed only when its `checksums.txt` carries a signature
+by a OneCLI release key (the public keys are in
+[`internal/update/keys`](internal/update/keys)), the archive matches its
+checksum there, and the new binary runs and reports the version asked
+for. The old binary is swapped out in one rename, so a failed update
+leaves it as it was.
+
+To check a download yourself:
+
+```bash
+# Built by this repository's release workflow, from its tag
+gh attestation verify onecli_3.6.0_linux_amd64.tar.gz --repo onecli/onecli-cli
+
+# Signed by the release key (OpenSSL 3), and the archive matches
+curl -fsSLO https://raw.githubusercontent.com/onecli/onecli-cli/main/internal/update/keys/release-1.pem
+openssl pkeyutl -verify -rawin -pubin -inkey release-1.pem \
+  -in checksums.txt -sigfile checksums.txt.sig
+sha256sum --ignore-missing -c checksums.txt
+```
 
 ## License
 
