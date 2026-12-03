@@ -66,3 +66,75 @@ jobs:
           openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/pub.pem"
           openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/pub.pem" \
             -in dist/checksums.txt -sigfile dist/checksums.txt.sig
+
+  # The Windows scripts (scripts/*.ps1), on Windows: in Windows PowerShell 5.1
+  # and PowerShell 7, as a file and piped into iex the way a person runs them.
+  # install.ps1 installs the latest release for real. start.ps1 runs against a
+  # stand-in onecli that is already signed in, since a sign-in needs a browser.
+  windows-scripts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Lint the scripts
+        shell: pwsh
+        run: |
+          $found = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error
+          $found | Format-Table -AutoSize
+          if ($found) { exit 1 }
+
+      - name: install.ps1, as a file, in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          ./scripts/install.ps1
+          $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
+          if (-not (Test-Path $bin)) { throw "onecli.exe was not installed" }
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { throw "the installed onecli does not run" }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($userPath -split ';') -notcontains "$env:LOCALAPPDATA\Programs\onecli") { throw "the user PATH was not updated" }
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli"
+
+      - name: install.ps1, piped into iex, in PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Get-Content -Raw scripts/install.ps1 | Invoke-Expression
+          if ($ErrorActionPreference -ne 'Continue') { throw "the script changed the session's ErrorActionPreference" }
+          & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "the installed onecli does not run" }
+
+      - name: install.ps1 refuses a bad version and installs nothing
+        shell: powershell
+        run: |
+          $env:ONECLI_VERSION = '0.0.0'
+          & powershell -NoProfile -File scripts/install.ps1
+          if ($LASTEXITCODE -eq 0) { throw "a version that does not exist should fail" }
+          $env:ONECLI_VERSION = '3.6.0; calc'
+          & powershell -NoProfile -File scripts/install.ps1
+          if ($LASTEXITCODE -eq 0) { throw "a version with other characters should fail" }
+
+      - name: start.ps1 with a signed-in onecli (5.1 and 7)
+        shell: pwsh
+        run: |
+          # A stand-in onecli: new enough, signed in, pointed at the hosted API.
+          $stub = Join-Path $env:RUNNER_TEMP 'stub'
+          New-Item -ItemType Directory -Path $stub | Out-Null
+          @(
+            '@echo off'
+            'if "%1"=="--version" echo onecli 3.6.0'
+            'if "%1"=="whoami" echo {"email": "ci@example.com"}'
+            'if "%1"=="config" if "%2"=="get" echo https://api.onecli.sh'
+            'exit /b 0'
+          ) | Set-Content -Encoding ascii (Join-Path $stub 'onecli.cmd')
+          $env:Path = "$stub;$env:Path"
+          foreach ($shell in 'powershell', 'pwsh') {
+            $out = & $shell -NoProfile -File scripts/start.ps1 -NoAgent 6>&1 | Out-String
+            Write-Host $out
+            if ($LASTEXITCODE -ne 0) { throw "start.ps1 failed in $shell" }
+            foreach ($want in 'is already installed', 'You are signed in as ci@example.com', 'Use curl to read https://onecli.sh/docs/quickstart.md', 'already signed in to OneCLI as me: ci@example.com') {
+              if ($out -notmatch [regex]::Escape($want)) { throw "start.ps1 in $shell did not print: $want" }
+            }
+            $bad = & $shell -NoProfile -File scripts/start.ps1 -NoAgent -ApiHost 'ftp://example.com' 6>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { throw "start.ps1 in $shell accepted a bad -ApiHost" }
+          }
