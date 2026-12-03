@@ -195,6 +195,29 @@ jobs:
           }
           exit 0
 
+      # The agent question, in a console of its own, with an agent installed
+      # by npm (claude, claude.cmd and claude.ps1), under the Restricted policy.
+      # A runner is a service, so UserInteractive is false whatever the
+      # console: the copy run here drops that check, and Read-Host answers
+      # Enter.
+      - name: start.ps1 starts the agent with the prompt
+        run: |
+          $agents = Join-Path $env:RUNNER_TEMP 'agents'
+          New-Item -ItemType Directory -Path $agents | Out-Null
+          Set-Content -Encoding ascii "$agents\claude" '#!/bin/sh'
+          Set-Content -Encoding ascii "$agents\claude.ps1" 'exit 1'
+          Set-Content -Encoding ascii "$agents\claude.cmd" '@echo off', 'echo %*> "%RUNNER_TEMP%\agent.txt"'
+          $env:Path = "$env:RUNNER_TEMP\stub;$agents;$env:Path"
+          $copy = "$env:RUNNER_TEMP\start.ps1"
+          (Get-Content -Raw scripts/start.ps1).Replace('[Environment]::UserInteractive -and ', '') | Set-Content $copy
+          foreach ($shell in 'powershell', 'pwsh') {
+            Remove-Item "$env:RUNNER_TEMP\agent.txt" -ErrorAction SilentlyContinue
+            Start-Process $shell -Wait -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Restricted', '-Command', "function Read-Host { '' }; Get-Content -Raw '$copy' | Invoke-Expression"
+            $got = "$(Get-Content -Raw "$env:RUNNER_TEMP\agent.txt" -ErrorAction SilentlyContinue)"
+            Write-Host "$shell started the agent with: $got"
+            if ($got -notmatch 'Use curl to read https://onecli\.sh/docs/quickstart\.md.* as me: ci@example\.com') { throw "start.ps1 in $shell did not start the agent with the prompt" }
+          }
+
       # The real onecli, not signed in, with an older one first on the PATH:
       # start.ps1 passes the old one over, and a server that does not answer
       # stops the setup with the reason, leaving the config as it was.
