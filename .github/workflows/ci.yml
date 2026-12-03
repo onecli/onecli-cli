@@ -49,7 +49,7 @@ jobs:
 
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: "~> v2"
+          version: v2.20.3 # the version Publish runs
           install-only: true
 
       - name: Check the config
