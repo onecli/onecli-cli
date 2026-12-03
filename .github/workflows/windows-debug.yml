@@ -9,16 +9,28 @@ jobs:
   debug:
     runs-on: windows-latest
     steps:
-      - name: install.ps1 from the site, as a block, in 5.1
+      - name: version call in 5.1 with redirected handles
         shell: pwsh
-        continue-on-error: true
         run: |
-          powershell -NoProfile -Command "`$t = irm https://onecli.sh/cli/install.ps1; Write-Host ('type=' + `$t.GetType().FullName + ' len=' + `$t.Length + ' first=' + [int][char]`$t[0]); & ([scriptblock]::Create(`$t))"
-          exit 0
-      - name: the same with errors stopping and output hidden, as start.ps1 does
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli" -ErrorAction SilentlyContinue
-          powershell -NoProfile -Command "`$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; `$t = Invoke-RestMethod -UseBasicParsing -Uri https://onecli.sh/cli/install.ps1; try { & ([scriptblock]::Create(`$t)) *> `$env:TEMP\i.log } catch { Write-Host ('CAUGHT: ' + `$_) }; Get-Content `$env:TEMP\i.log; Test-Path `$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
+          @'
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $t = Invoke-RestMethod -UseBasicParsing -Uri https://onecli.sh/cli/install.ps1
+          try { & ([scriptblock]::Create($t)) *> $null; Write-Host "install block returned" } catch { Write-Host "INSTALL THREW: $_" }
+          $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
+          Write-Host "exists: $(Test-Path $bin)"
+          $c = Get-Command onecli -ErrorAction SilentlyContinue | Select-Object -First 1
+          Write-Host "get-command: $($c.Source)"
+          $ErrorActionPreference = 'Continue'
+          try { $a = & $bin '--version' 2>$null; Write-Host "A: [$a] code=$LASTEXITCODE" } catch { Write-Host "A THREW: $_" }
+          try { $b = & $bin '--version'; Write-Host "B: [$b] code=$LASTEXITCODE" } catch { Write-Host "B THREW: $_" }
+          try { $args2 = @('--version'); $d = & $bin @args2 2>$null; Write-Host "D: [$d]" } catch { Write-Host "D THREW: $_" }
+          function Inv([string]$bin, [string[]]$arguments) { $before = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { return (& $bin @arguments 2>$null) } catch { Write-Host "INV THREW: $_"; return $null } finally { $ErrorActionPreference = $before } }
+          $ErrorActionPreference = 'Stop'
+          $e = Inv $bin @('--version') | Select-Object -First 1
+          Write-Host "E: [$e]"
+          '@ | Set-Content "$env:RUNNER_TEMP\d.ps1"
+          $log = "$env:RUNNER_TEMP\d.log"
+          $p = Start-Process powershell -PassThru -NoNewWindow -Wait -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP\d.ps1" -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          Get-Content $log; Write-Host '--- stderr'; Get-Content "$log.err"
           exit 0
