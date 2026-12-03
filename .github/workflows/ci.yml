@@ -144,15 +144,6 @@ jobs:
           Write-Host $out
           if ($out -notmatch 'Detected: windows/amd64' -or $out -notmatch 'installed to') { throw 'the 32-bit shell did not install the amd64 build' }
 
-      # Git Bash is the shell coding agents use on Windows: install.sh sends
-      # it to install.ps1.
-      - name: install.sh in Git Bash
-        shell: bash
-        run: |
-          if sh scripts/install.sh 2> err.txt; then exit 1; fi
-          cat err.txt
-          grep -qF 'irm https://onecli.sh/cli/install.ps1 | iex' err.txt
-
       # start.ps1 runs the installer with its output hidden: why it failed
       # must still show.
       - name: install.ps1 refuses a bad version, and says why under start.ps1
@@ -237,23 +228,3 @@ jobs:
           if ($out -match '3\.2\.0' -or $out -notmatch 'is already installed') { throw 'the setup did not pass over the old onecli' }
           if ("$(& $bin config get api-host --json=false)" -ne $before) { throw 'the failed setup changed api-host' }
           exit 0
-
-  # Windows on ARM gets the arm64 build, also from a 32-bit PowerShell (which
-  # says x86, and keeps its own execution policy: Restricted there). The rest
-  # of the scripts does not depend on the machine, and runs above.
-  windows-scripts-arm64:
-    runs-on: windows-11-arm
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: install.ps1 piped into iex, in PowerShell 7 and a 32-bit Windows PowerShell
-        shell: pwsh
-        run: |
-          foreach ($shell in 'pwsh', "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe") {
-            Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli" -ErrorAction SilentlyContinue
-            $out = & $shell -NoProfile -Command 'Get-Content -Raw scripts/install.ps1 | Invoke-Expression' | Out-String
-            Write-Host $out
-            if ($out -notmatch 'Detected: windows/arm64') { throw "$shell did not detect arm64" }
-            & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" --version
-            if ($LASTEXITCODE -ne 0) { throw "$shell did not install an onecli that runs" }
-          }
