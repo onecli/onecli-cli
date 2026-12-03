@@ -66,7 +66,7 @@ variable overrides the setting. In CI, onecli never updates on its own.`,
 			return f.runUpdate(cmd.Context(), want, dryRun)
 		},
 	}
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show the release that would be installed, without installing it")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Check the release that would be installed, without installing it")
 	return cmd
 }
 
@@ -96,6 +96,9 @@ func (f *Factory) runUpdate(ctx context.Context, want string, dryRun bool) error
 	}
 	next := updateResult{Status: "updated", Version: v.String(), Previous: u.Current.String(), Path: u.Target}
 	if dryRun {
+		if err := u.Verify(ctx, v); err != nil {
+			return updateFail(err, want, v.String())
+		}
 		return f.Printer().DryRun("update onecli from "+next.Previous+" to "+next.Version, next)
 	}
 	if err := u.Install(ctx, v); err != nil {

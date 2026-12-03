@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,8 +112,10 @@ func TestUpdateDryRunChangesNothing(t *testing.T) {
 	if v := updatetest.Says(t, h.updater.Target); v != "3.5.0" {
 		t.Fatalf("a dry run installed %s", v)
 	}
-	if slices.ContainsFunc(srv.Requests(), func(p string) bool { return strings.Contains(p, "/download/") }) {
-		t.Fatalf("a dry run downloaded %v", srv.Requests())
+	if slices.ContainsFunc(srv.Requests(), func(p string) bool {
+		return strings.HasSuffix(p, ".tar.gz") || strings.HasSuffix(p, ".zip")
+	}) {
+		t.Fatalf("a dry run downloaded the archive: %v", srv.Requests())
 	}
 }
 
@@ -130,6 +131,10 @@ func TestUpdateFails(t *testing.T) {
 	}{
 		{"not a version", []string{"update", "latest"}, nil, exitcode.CodeValidation, exitcode.Error, ""},
 		{"not published", []string{"update", "9.9.9"}, nil, exitcode.CodeNotFound, exitcode.NotFound, "github.com/onecli/onecli-cli/releases"},
+		{"dry run of a release not published", []string{"update", "9.9.9", "--dry-run"}, nil, exitcode.CodeNotFound, exitcode.NotFound, "github.com/onecli/onecli-cli/releases"},
+		{"dry run of an unsigned release", []string{"update", "3.7.0", "--dry-run"}, func(h *harness, srv *updatetest.Server) {
+			srv.Publish(h.t, updatetest.Release{Version: "3.7.0", Unsigned: true})
+		}, exitcode.CodeError, exitcode.Error, "ONECLI_VERSION=3.7.0 sh"},
 		{"unsigned", []string{"update", "3.7.0"}, func(h *harness, srv *updatetest.Server) {
 			srv.Publish(h.t, updatetest.Release{Version: "3.7.0", Unsigned: true})
 		}, exitcode.CodeError, exitcode.Error, "curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.7.0 sh"},
@@ -259,7 +264,7 @@ func noticeAfterCheck(t *testing.T) *harness {
 	detached(t)
 	h := newHarness(t).terminal()
 	h.releases()
-	if err := h.updater.Check(context.Background(), update.Notify); err != nil {
+	if err := h.updater.Check(t.Context(), update.Notify); err != nil {
 		t.Fatal(err)
 	}
 	return h
@@ -315,7 +320,7 @@ func TestNoticeInAutoModeAfterAFailedInstall(t *testing.T) {
 	detached(t)
 	h := newHarness(t).terminal()
 	srv := h.releases()
-	if err := h.updater.Check(context.Background(), update.Auto); err != nil {
+	if err := h.updater.Check(t.Context(), update.Auto); err != nil {
 		t.Fatal(err)
 	}
 	h.ok("version")
@@ -325,7 +330,7 @@ func TestNoticeInAutoModeAfterAFailedInstall(t *testing.T) {
 
 	srv.Publish(t, updatetest.Release{Version: "3.7.0", Published: time.Now().Add(-48 * time.Hour), Tamper: true})
 	h.updater.Current = update.Version{Major: 3, Minor: 6}
-	if err := h.updater.Check(context.Background(), update.Auto); err != nil {
+	if err := h.updater.Check(t.Context(), update.Auto); err != nil {
 		t.Fatal(err)
 	}
 	h.ok("version")

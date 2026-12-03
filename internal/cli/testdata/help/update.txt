@@ -16,7 +16,7 @@ Examples:
   onecli update 3.6.0
 
 Flags:
-      --dry-run   Show the release that would be installed, without
+      --dry-run   Check the release that would be installed, without
                   installing it
 
 Global flags:

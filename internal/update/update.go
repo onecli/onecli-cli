@@ -187,25 +187,7 @@ func (u *Updater) Install(ctx context.Context, v Version) error {
 		}
 	}()
 
-	sums, err := u.download(ctx, v, checksumsFile, maxChecksumsBytes)
-	if errors.Is(err, errMissing) {
-		return fmt.Errorf("%w: %s", ErrNotFound, v)
-	}
-	if err != nil {
-		return err
-	}
-	sig, err := u.download(ctx, v, signatureFile, maxSignatureBytes)
-	if errors.Is(err, errMissing) {
-		return fmt.Errorf("%w: %s", ErrUnsigned, v)
-	}
-	if err != nil {
-		return err
-	}
-	if err := verifySignature(sums, sig, u.Keys); err != nil {
-		return err
-	}
-	asset := assetName(v, u.OS, u.Arch)
-	want, err := checksumOf(sums, asset)
+	asset, want, err := u.signedChecksum(ctx, v)
 	if err != nil {
 		return err
 	}
@@ -230,6 +212,41 @@ func (u *Updater) Install(ctx context.Context, v Version) error {
 	}
 	installed = true
 	return nil
+}
+
+// Verify checks that release v is published, signed by a OneCLI release
+// key, and has an archive for this platform, without downloading the
+// archive: what a dry run can tell before an install.
+func (u *Updater) Verify(ctx context.Context, v Version) error {
+	_, _, err := u.signedChecksum(ctx, v)
+	return err
+}
+
+// signedChecksum reads release v's checksums.txt, checks that a release key
+// signed it, and returns this platform's archive and its SHA-256 there.
+func (u *Updater) signedChecksum(ctx context.Context, v Version) (asset string, sum []byte, err error) {
+	sums, err := u.download(ctx, v, checksumsFile, maxChecksumsBytes)
+	if errors.Is(err, errMissing) {
+		return "", nil, fmt.Errorf("%w: %s", ErrNotFound, v)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	sig, err := u.download(ctx, v, signatureFile, maxSignatureBytes)
+	if errors.Is(err, errMissing) {
+		return "", nil, fmt.Errorf("%w: %s", ErrUnsigned, v)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if err := verifySignature(sums, sig, u.Keys); err != nil {
+		return "", nil, err
+	}
+	asset = assetName(v, u.OS, u.Arch)
+	if sum, err = checksumOf(sums, asset); err != nil {
+		return "", nil, err
+	}
+	return asset, sum, nil
 }
 
 // download reads one file of release v, at most limit bytes.

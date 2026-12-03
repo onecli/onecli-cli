@@ -1,7 +1,6 @@
 package update
 
 import (
-	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -53,7 +52,7 @@ func TestInstallReplacesTheBinary(t *testing.T) {
 	srv := updatetest.New(t)
 	srv.Publish(t, updatetest.Release{Version: "3.6.0"})
 	u := installed(t, srv, "3.5.0")
-	if err := u.Install(context.Background(), Version{3, 6, 0}); err != nil {
+	if err := u.Install(t.Context(), Version{3, 6, 0}); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.6.0" {
@@ -71,7 +70,7 @@ func TestInstallFromAZip(t *testing.T) {
 	srv.Publish(t, updatetest.Release{Version: "3.6.0", OS: "windows", Arch: "amd64"})
 	u := installed(t, srv, "3.5.0")
 	u.OS, u.Arch = "windows", "amd64"
-	if err := u.Install(context.Background(), Version{3, 6, 0}); err != nil {
+	if err := u.Install(t.Context(), Version{3, 6, 0}); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.6.0" {
@@ -103,7 +102,7 @@ func TestInstallRefuses(t *testing.T) {
 			tc.release.Version = "3.6.0"
 			srv.Publish(t, tc.release)
 			u := installed(t, srv, "3.5.0")
-			err := u.Install(context.Background(), Version{3, 6, 0})
+			err := u.Install(t.Context(), Version{3, 6, 0})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("err = %v, want %v", err, tc.want)
 			}
@@ -111,11 +110,40 @@ func TestInstallRefuses(t *testing.T) {
 				t.Fatalf("binary says %s after a refused update", got)
 			}
 			onlyTarget(t, u)
-			fetched := slices.ContainsFunc(srv.Requests(), func(p string) bool { return strings.HasSuffix(p, ".tar.gz") || strings.HasSuffix(p, ".zip") })
+			fetched := slices.ContainsFunc(srv.Requests(), isArchive)
 			if fetched && !tc.archive {
 				t.Error("downloaded the archive of a release already refused")
 			}
+			if !tc.archive {
+				if err := u.Verify(t.Context(), Version{3, 6, 0}); !errors.Is(err, tc.want) {
+					t.Errorf("Verify: err = %v, want %v", err, tc.want)
+				}
+			}
 		})
+	}
+}
+
+// isArchive reports whether a request path is a release archive.
+func isArchive(path string) bool {
+	return strings.HasSuffix(path, ".tar.gz") || strings.HasSuffix(path, ".zip")
+}
+
+func TestVerifyDownloadsNoArchive(t *testing.T) {
+	t.Parallel()
+	srv := updatetest.New(t)
+	srv.Publish(t, updatetest.Release{Version: "3.6.0"})
+	u := installed(t, srv, "3.5.0")
+	if err := u.Verify(t.Context(), Version{3, 6, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Verify(t.Context(), Version{9, 9, 9}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	if slices.ContainsFunc(srv.Requests(), isArchive) {
+		t.Fatalf("downloaded %v", srv.Requests())
+	}
+	if got := updatetest.Says(t, u.Target); got != "3.5.0" {
+		t.Fatalf("binary says %s after Verify", got)
 	}
 }
 
@@ -123,7 +151,7 @@ func TestInstallOfAReleaseThatIsNotPublished(t *testing.T) {
 	t.Parallel()
 	srv := updatetest.New(t)
 	u := installed(t, srv, "3.5.0")
-	if err := u.Install(context.Background(), Version{9, 9, 9}); !errors.Is(err, ErrNotFound) {
+	if err := u.Install(t.Context(), Version{9, 9, 9}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -134,7 +162,7 @@ func TestInstallRefusesAnOversizedFile(t *testing.T) {
 	srv.Publish(t, updatetest.Release{Version: "3.6.0"})
 	srv.File("v3.6.0/checksums.txt.sig", make([]byte, maxSignatureBytes+1))
 	u := installed(t, srv, "3.5.0")
-	if err := u.Install(context.Background(), Version{3, 6, 0}); !errors.Is(err, ErrVerify) {
+	if err := u.Install(t.Context(), Version{3, 6, 0}); !errors.Is(err, ErrVerify) {
 		t.Fatalf("err = %v, want ErrVerify", err)
 	}
 }
@@ -154,7 +182,7 @@ func TestInstallIntoAFolderItCannotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(bin, 0o755) })
-	err := u.Install(context.Background(), Version{3, 6, 0})
+	err := u.Install(t.Context(), Version{3, 6, 0})
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("err = %v, want a permission error", err)
 	}
@@ -179,7 +207,7 @@ func TestInstallRemovesWhatAnInterruptedInstallLeft(t *testing.T) {
 	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if err := u.Install(context.Background(), Version{3, 6, 0}); err != nil {
+	if err := u.Install(t.Context(), Version{3, 6, 0}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
@@ -198,11 +226,11 @@ func TestNewestIsTheHighestVersion(t *testing.T) {
 	srv.Publish(t, updatetest.Release{Version: "3.9.0", Published: now})
 	srv.Publish(t, updatetest.Release{Version: "4.0.0", Published: now, Prerelease: true})
 	u := installed(t, srv, "3.5.0")
-	r, err := u.Newest(context.Background())
+	r, err := u.Newest(t.Context())
 	if err != nil || r.Version != (Version{3, 10, 0}) {
 		t.Fatalf("newest = %v, %v; want 3.10.0", r.Version, err)
 	}
-	if _, err := installed(t, updatetest.New(t), "3.5.0").Newest(context.Background()); !errors.Is(err, ErrNotFound) {
+	if _, err := installed(t, updatetest.New(t), "3.5.0").Newest(t.Context()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no releases: err = %v, want ErrNotFound", err)
 	}
 }

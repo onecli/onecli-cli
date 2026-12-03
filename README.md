@@ -206,7 +206,8 @@ onecli checks for a new release once a day, in the background, and
 installs it once it has been out a day, so a bad release can be pulled
 before it reaches you. `onecli update` installs the newest release now,
 `onecli update 3.6.0` a given one (older ones too), and
-`onecli update --dry-run` shows what it would install.
+`onecli update --dry-run` checks the release it would install, signature
+included, without installing it.
 
 ```bash
 onecli config set update notify   # tell me instead, at most once a day
