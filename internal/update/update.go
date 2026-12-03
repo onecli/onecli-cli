@@ -83,6 +83,9 @@ var (
 	// ErrVerify is a release whose signature, checksum or binary is not what
 	// it should be. Nothing is installed.
 	ErrVerify = errors.New("the release failed verification")
+	// ErrUnreachable is a release list or file that could not be read: no
+	// network, a timeout, or a server error.
+	ErrUnreachable = errors.New("cannot read the releases from GitHub")
 )
 
 // errMissing is a release file that is not there (404).
@@ -233,7 +236,7 @@ func (u *Updater) download(ctx context.Context, v Version, name string, limit in
 	req.Header.Set("User-Agent", u.UserAgent)
 	resp, err := u.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s: %w", name, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
@@ -241,11 +244,11 @@ func (u *Updater) download(ctx context.Context, v Version, name string, limit in
 	case http.StatusNotFound:
 		return nil, errMissing
 	default:
-		return nil, fmt.Errorf("downloading %s: %s", name, resp.Status)
+		return nil, fmt.Errorf("%w: %s: %s", ErrUnreachable, name, resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("downloading %s: %w", name, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrUnreachable, name, err)
 	}
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("%w: %s is larger than a release file can be", ErrVerify, name)

@@ -139,6 +139,9 @@ func TestUpdateFails(t *testing.T) {
 		{"rate limited", []string{"update"}, func(_ *harness, srv *updatetest.Server) {
 			srv.RateLimit(time.Now().Add(time.Hour))
 		}, exitcode.CodeRateLimited, exitcode.Error, "onecli update <version>"},
+		{"no network", []string{"update", "3.6.0"}, func(h *harness, _ *updatetest.Server) {
+			h.updater.Downloads = "http://127.0.0.1:1" // nothing listens there
+		}, exitcode.CodeUnavailable, exitcode.Error, "check the network, then run 'onecli update 3.6.0' again"},
 		{"built from source", []string{"update"}, func(h *harness, _ *updatetest.Server) {
 			h.updater = nil
 		}, exitcode.CodeError, exitcode.Error, "curl -fsSL https://onecli.sh/cli/install | sh"},

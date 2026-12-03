@@ -99,6 +99,9 @@ func TestReleasesRateLimit(t *testing.T) {
 			if limited && !rl.Until.Equal(tc.until(now)) {
 				t.Fatalf("until %v, want %v", rl.Until, tc.until(now))
 			}
+			if !limited && !errors.Is(err, ErrUnreachable) {
+				t.Fatalf("err = %v, want ErrUnreachable", err)
+			}
 		})
 	}
 }
@@ -106,8 +109,8 @@ func TestReleasesRateLimit(t *testing.T) {
 func TestReleasesRefusesAnAnswerThatIsNotAList(t *testing.T) {
 	t.Parallel()
 	u, _ := listServer(t, 200, nil, `{"message":"Not Found"}`)
-	if _, err := u.releases(context.Background()); err == nil {
-		t.Fatal("an object read as a release list")
+	if _, err := u.releases(context.Background()); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
 }
 

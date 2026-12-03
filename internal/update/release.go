@@ -51,18 +51,18 @@ func (u *Updater) releases(ctx context.Context) ([]Release, error) {
 	req.Header.Set("User-Agent", u.UserAgent)
 	resp, err := u.HTTP.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("listing releases: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if until, limited := rateLimited(resp, u.Now()); limited {
 		return nil, &RateLimitError{Until: until}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("listing releases: %s", resp.Status)
+		return nil, fmt.Errorf("%w: the release list: %s", ErrUnreachable, resp.Status)
 	}
 	var listed []githubRelease
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxListBytes)).Decode(&listed); err != nil {
-		return nil, fmt.Errorf("reading the release list: %w", err)
+		return nil, fmt.Errorf("%w: the release list: %w", ErrUnreachable, err)
 	}
 	var out []Release
 	for _, r := range listed {

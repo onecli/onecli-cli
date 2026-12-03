@@ -110,7 +110,10 @@ func (f *Factory) runUpdate(ctx context.Context, want string, dryRun bool) error
 // the release asked for ("" for the newest) and version the one being
 // installed, once known.
 func updateFail(err error, want, version string) error {
+	retry := strings.TrimSpace("onecli update " + want)
 	switch {
+	case errors.Is(err, context.Canceled):
+		return err // Ctrl-C: report says so
 	case errors.Is(err, update.ErrNotRelease):
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error(),
 			action: "install a release: " + installCommand("")}
@@ -127,7 +130,10 @@ func updateFail(err error, want, version string) error {
 			action: "nothing was installed; try again later"}
 	case errors.Is(err, fs.ErrPermission):
 		return &cliError{code: exitcode.CodeForbidden, exit: exitcode.Forbidden, msg: err.Error(),
-			action: "sudo " + strings.TrimSpace("onecli update "+want)}
+			action: "sudo " + retry}
+	case errors.Is(err, update.ErrUnreachable):
+		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: err.Error(),
+			action: "check the network, then run '" + retry + "' again"}
 	}
 	if rl, ok := errors.AsType[*update.RateLimitError](err); ok {
 		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: rl.Error(),
