@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
@@ -301,9 +302,7 @@ func finish(tmp *os.File, target string) error {
 func probe(ctx context.Context, path string, v Version) error {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "version", "--json")
-	cmd.Env = append(os.Environ(), ModeVar+"="+string(Off))
-	out, err := cmd.Output()
+	out, err := firstRun(ctx, path, "version", "--json")
 	if err != nil {
 		return fmt.Errorf("%w: the new binary does not run: %w", ErrVerify, err)
 	}
@@ -314,6 +313,27 @@ func probe(ctx context.Context, path string, v Version) error {
 		return fmt.Errorf("%w: the new binary does not say it is %s", ErrVerify, v)
 	}
 	return nil
+}
+
+// firstRun runs a binary just written, with its update check off, and
+// returns what it printed. Linux refuses to start a file while any process
+// holds it open for writing ("text file busy"), and a process forked while
+// it was being written holds it until that process starts its own program.
+// So a busy file is tried again for a moment, as Go's own toolchain does.
+func firstRun(ctx context.Context, path string, args ...string) ([]byte, error) {
+	for wait := 10 * time.Millisecond; ; wait *= 2 {
+		cmd := exec.CommandContext(ctx, path, args...)
+		cmd.Env = append(os.Environ(), ModeVar+"="+string(Off))
+		out, err := cmd.Output()
+		if !errors.Is(err, syscall.ETXTBSY) || wait > time.Second {
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
 }
 
 // removeStaleTemps deletes binaries an interrupted install left next to the

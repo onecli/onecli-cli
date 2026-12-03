@@ -153,11 +153,11 @@ func TestCheckInAutoModeInstallsTheNewestSettledRelease(t *testing.T) {
 	if err := u.Check(t.Context(), Auto); err != nil {
 		t.Fatal(err)
 	}
-	if got := updatetest.Says(t, u.Target); got != "3.6.0" {
-		t.Fatalf("auto mode left the binary at %s, want 3.6.0", got)
-	}
 	if st := u.readState(); st.Failed != "" {
 		t.Fatalf("recorded a failure: %s", st.Failed)
+	}
+	if got := updatetest.Says(t, u.Target); got != "3.6.0" {
+		t.Fatalf("auto mode left the binary at %s, want 3.6.0", got)
 	}
 }
 

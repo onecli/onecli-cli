@@ -218,6 +218,28 @@ func TestInstallRemovesWhatAnInterruptedInstallLeft(t *testing.T) {
 	}
 }
 
+// Linux will not start a file a process holds open for writing. The first
+// run of a new binary waits for it to be let go instead of refusing it.
+func TestFirstRunWaitsForABusyFile(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux refuses to start a file open for writing")
+	}
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "onecli")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("#!/bin/sh\necho ok\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { _ = f.Close() })
+	out, err := firstRun(t.Context(), path)
+	if err != nil || string(out) != "ok\n" {
+		t.Fatalf("first run = %q, %v", out, err)
+	}
+}
+
 func TestNewestIsTheHighestVersion(t *testing.T) {
 	t.Parallel()
 	srv := updatetest.New(t)
