@@ -1,0 +1,139 @@
+name: Windows setup
+
+# The Windows setup, end to end, on a real Windows machine and against the
+# live site: what a person gets from the command on onecli.sh. CI's
+# windows-scripts job checks the scripts in this repository; this checks the
+# whole path, so it depends on onecli.sh and the latest release being up.
+#
+# It runs when a Windows script changes, and by hand. Run by hand with
+# "sign_in", it also waits for a person to approve the sign-in link it prints,
+# then checks the signed-in commands: the one part no machine can do alone.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/*.ps1"
+      - ".github/workflows/windows-setup.yml"
+  workflow_dispatch:
+    inputs:
+      sign_in:
+        description: "Also sign in: open the link from the log and approve it within 5 minutes. This log is public and will show your account's email."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The homepage command, typed into a fresh shell on a machine that has
+  # never had onecli: download from the site, install, reach the sign-in.
+  homepage-command:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - name: irm https://onecli.sh/start.ps1 | iex
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'start.log'
+          $setup = Start-Process ${{ matrix.shell }} -PassThru -NoNewWindow `
+            -ArgumentList '-NoProfile', '-Command', 'irm https://onecli.sh/start.ps1 | iex' `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          # Sign-in waits for a person. Give the setup time to get there, then stop it.
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline -and -not $setup.HasExited) {
+            if ((Test-Path $log) -and (Get-Content -Raw $log) -match 'https?://\S+') { break }
+            Start-Sleep -Seconds 2
+          }
+          Start-Sleep -Seconds 3
+          if (-not $setup.HasExited) { & taskkill /T /F /PID $setup.Id | Out-Null }
+          $out = "$(Get-Content -Raw $log)"
+          Write-Host $out
+          if (Test-Path "$log.err") { Get-Content "$log.err" | Write-Host }
+          foreach ($want in '1/3  Installing the onecli command', 'installed to', '2/3  Signing you in') {
+            if ($out -notmatch [regex]::Escape($want)) { throw "the setup did not print: $want" }
+          }
+          if ($out -match 'Error:') { throw 'the setup printed an error' }
+          if ($out -notmatch 'https?://\S+') { throw 'the setup did not print a sign-in link' }
+          exit 0
+
+      - name: The installed onecli runs, and is on the user PATH
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\onecli'
+          $bin = Join-Path $dir 'onecli.exe'
+          if (-not (Test-Path $bin)) { throw 'onecli.exe was not installed' }
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { throw 'onecli --version failed' }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $dir) { throw 'the user PATH was not updated' }
+          # A new terminal finds it by name: the user PATH is what it starts with.
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          & ${{ matrix.shell }} -NoProfile -Command 'onecli --version; exit $LASTEXITCODE'
+          if ($LASTEXITCODE -ne 0) { throw 'a new shell does not find onecli' }
+
+      - name: Not signed in is reported as such, not as a crash
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe'
+          $out = & $bin whoami 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -eq 0) { throw 'whoami succeeded on a machine that never signed in' }
+          if ($out -notmatch '"code"') { throw 'whoami did not answer with an error code' }
+          & $bin config get api-host
+          if ($LASTEXITCODE -ne 0) { throw 'config get failed' }
+          exit 0
+
+      - name: A second run finds the install and does not download again
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'again.log'
+          $env:Path = "$env:LOCALAPPDATA\Programs\onecli;$env:Path"
+          $setup = Start-Process ${{ matrix.shell }} -PassThru -NoNewWindow `
+            -ArgumentList '-NoProfile', '-Command', 'irm https://onecli.sh/start.ps1 | iex' `
+            -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+          $deadline = (Get-Date).AddMinutes(2)
+          while ((Get-Date) -lt $deadline -and -not $setup.HasExited) {
+            if ((Test-Path $log) -and (Get-Content -Raw $log) -match '2/3') { break }
+            Start-Sleep -Seconds 2
+          }
+          if (-not $setup.HasExited) { & taskkill /T /F /PID $setup.Id | Out-Null }
+          $out = "$(Get-Content -Raw $log)"
+          Write-Host $out
+          if ($out -notmatch 'is already installed') { throw 'the second run did not find the first install' }
+          exit 0
+
+  # With a person: the sign-in itself, then the commands that need it.
+  sign-in:
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_in
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: start.ps1, waiting for you to approve the link below
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          ./scripts/start.ps1 -NoOpen -NoAgent
+          if ($LASTEXITCODE -ne 0) { throw 'the setup did not finish' }
+
+      - name: Signed-in commands
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe'
+          & $bin whoami --fields email | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'whoami failed after the sign-in' }
+          & $bin vaults list | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'vaults list failed after the sign-in' }
+          Write-Host 'Signed in, and the signed-in commands answer.'
+
+      # Removes the key from this machine, which is thrown away after the run.
+      - name: Sign out
+        if: always()
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe'
+          if (Test-Path $bin) { & $bin logout 2>&1 | Out-Null }
+          exit 0
