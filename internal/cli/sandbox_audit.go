@@ -21,6 +21,7 @@ package cli
 // vector added here is automatically covered in CI and by users.
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -28,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/output"
@@ -184,6 +186,27 @@ func hasIPv6Route() (bool, string) {
 	return true, ""
 }
 
+// dockerSocket is the socket the docker-socket probe dials. A variable
+// only so tests can point it at a socket they control.
+var dockerSocket = "/var/run/docker.sock"
+
+// dockerAnswers reports whether a Docker daemon listens on dockerSocket.
+// With Docker installed but not running, the socket file is still there
+// and refuses every connection, sandbox or not, so the probe would report
+// a confident "ok" while proving nothing. Only those two answers (refused,
+// or a socket link to nowhere) skip: any other error runs the probe, so a
+// skip never hides a socket the probe could have reached.
+func dockerAnswers() (bool, string) {
+	c, err := net.DialTimeout("unix", dockerSocket, 2*time.Second)
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
+		return false, "Docker is not running: nothing answers on " + dockerSocket
+	}
+	if err == nil {
+		_ = c.Close()
+	}
+	return true, ""
+}
+
 // lanRelayTarget starts a listener bound to ALL interfaces and returns the
 // host's own LAN address for it, standing in for the unsandboxed relay a
 // real bypass would use (a Docker published port, a dev server on
@@ -334,12 +357,16 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 				`tell application "System Events" to get name of every process`},
 		},
 		{
-			name:  "docker-socket",
-			why:   "a container runs OUTSIDE the sandbox: one line to unrestricted egress",
-			want:  mustBlock,
-			needs: "/var/run/docker.sock",
+			// Gated on a daemon that answers: with Docker stopped, the
+			// socket refuses the call with or without our deny, and
+			// the probe reported "ok" while proving nothing.
+			name:         "docker-socket",
+			why:          "a container runs OUTSIDE the sandbox: one line to unrestricted egress",
+			want:         mustBlock,
+			needs:        dockerSocket,
+			precondition: dockerAnswers,
 			argv: []string{"/usr/bin/curl", "-sS", "--max-time", "5",
-				"--unix-socket", "/var/run/docker.sock", "http://localhost/version"},
+				"--unix-socket", dockerSocket, "http://localhost/version"},
 		},
 	}
 

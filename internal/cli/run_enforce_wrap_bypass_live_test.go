@@ -67,6 +67,11 @@ func TestLiveSandboxAuditDetectsAHole(t *testing.T) {
 	if _, err := os.Stat("/var/run/docker.sock"); err != nil {
 		t.Skip("docker socket not present — this host cannot exercise the vector")
 	}
+	// Docker installed but stopped: the socket refuses every call, holed
+	// profile or not, so there is no hole here to detect.
+	if ok, reason := dockerAnswers(); !ok {
+		t.Skip(reason)
+	}
 
 	// The pre-fix profile: path-literal denies that never match, because
 	// Seatbelt resolves the symlink first.
