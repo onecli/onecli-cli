@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
 func TestEnvDefault(t *testing.T) {
@@ -237,5 +239,49 @@ func TestGetConfigValueDefaultWhenNoFile(t *testing.T) {
 	}
 	if val != "https://api.onecli.sh" {
 		t.Errorf("got %q, want default", val)
+	}
+}
+
+func TestUpdateMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, file string
+		want            update.Mode
+	}{
+		{"default", "", "", update.Auto},
+		{"from the config file", "", "notify", update.Notify},
+		{"the variable over the file", "off", "notify", update.Off},
+		{"a variable that is not a mode", "false", "auto", update.Off},
+		{"a file value that is not a mode", "", "never", update.Off},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("ONECLI_ENV", "")
+			t.Setenv(update.ModeVar, tc.env)
+			if tc.file != "" {
+				// Written by hand: config set takes only a mode.
+				path := filepath.Join(dir, ".onecli", "config.json")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(`{"update":"`+tc.file+`"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := UpdateMode(); got != tc.want {
+				t.Errorf("UpdateMode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSetConfigValueUpdateTakesOnlyAMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ONECLI_ENV", "")
+	if err := SetConfigValue("update", "sometimes"); !errors.Is(err, ErrInvalidConfigValue) {
+		t.Fatalf("err = %v, want ErrInvalidConfigValue", err)
+	}
+	if err := SetConfigValue("update", "notify"); err != nil {
+		t.Fatal(err)
 	}
 }

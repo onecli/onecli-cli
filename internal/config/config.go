@@ -86,17 +86,23 @@ func Agent() string {
 
 // UpdateMode is what the CLI does about newer releases on its own.
 // Precedence: ONECLI_UPDATE env var > config file > auto. A value that is
-// not a mode is passed over.
+// not a mode turns updates off: whoever set it meant to change them, and
+// off is the choice that changes nothing on its own.
 func UpdateMode() update.Mode {
-	if m, err := update.ParseMode(os.Getenv(update.ModeVar)); err == nil {
-		return m
-	}
-	if cfg, err := readConfig(); err == nil {
-		if m, err := update.ParseMode(cfg["update"]); err == nil {
-			return m
+	v := os.Getenv(update.ModeVar)
+	if v == "" {
+		if cfg, err := readConfig(); err == nil {
+			v = cfg["update"]
 		}
 	}
-	return update.Auto
+	if v == "" {
+		return update.Auto
+	}
+	m, err := update.ParseMode(v)
+	if err != nil {
+		return update.Off
+	}
+	return m
 }
 
 // UpdateDir returns the absolute path to the folder the update check keeps

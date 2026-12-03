@@ -213,9 +213,10 @@ onecli config set update notify   # tell me instead, at most once a day
 onecli config set update off      # neither
 ```
 
-`ONECLI_UPDATE=auto|notify|off` wins over the setting. In CI
-(`CI` set) onecli never checks or updates on its own, and the notice
-never shows when an agent runs onecli, with `--json`, or off a terminal.
+`ONECLI_UPDATE=auto|notify|off` wins over the setting, and any other value
+turns updates off. In CI (`CI` set) onecli never checks or updates on its
+own, and the notice never shows when an agent runs onecli, with `--json`,
+or off a terminal.
 A onecli in a folder you cannot write to (installed with `sudo`) is
 updated with `sudo onecli update`.
 

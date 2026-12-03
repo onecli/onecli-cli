@@ -1,9 +1,13 @@
 package update
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"slices"
 	"testing"
@@ -25,10 +29,13 @@ func TestReleaseKeysParse(t *testing.T) {
 
 func TestParseKeysRefusesWhatIsNotAnEd25519Key(t *testing.T) {
 	t.Parallel()
+	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecDER, _ := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
 	for name, data := range map[string]string{
-		"not PEM":     "hello",
-		"private key": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n",
-		"bad DER":     "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n",
+		"not PEM":       "hello",
+		"a certificate": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+		"bad DER":       "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n",
+		"an ECDSA key":  string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: ecDER})),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parseKeys(fstest.MapFS{"keys/a.pem": {Data: []byte(data)}}); err == nil {

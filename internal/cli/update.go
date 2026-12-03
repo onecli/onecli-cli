@@ -139,7 +139,8 @@ func updateFail(err error, want, version string) error {
 		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: rl.Error(),
 			action: "wait, or name the release: onecli update <version>"}
 	}
-	return err
+	return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error(),
+		action: "run '" + retry + "' again, or reinstall: " + installCommand("")}
 }
 
 // newUpdater is the updater of this binary: its releases are read and
