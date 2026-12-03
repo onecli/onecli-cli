@@ -132,7 +132,7 @@ func TestUpdateFails(t *testing.T) {
 		{"not published", []string{"update", "9.9.9"}, nil, exitcode.CodeNotFound, exitcode.NotFound, "github.com/onecli/onecli-cli/releases"},
 		{"unsigned", []string{"update", "3.7.0"}, func(h *harness, srv *updatetest.Server) {
 			srv.Publish(h.t, updatetest.Release{Version: "3.7.0", Unsigned: true})
-		}, exitcode.CodeError, exitcode.Error, "ONECLI_VERSION=<version> sh"},
+		}, exitcode.CodeError, exitcode.Error, "curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.7.0 sh"},
 		{"tampered", []string{"update", "3.7.0"}, func(h *harness, srv *updatetest.Server) {
 			srv.Publish(h.t, updatetest.Release{Version: "3.7.0", Tamper: true})
 		}, exitcode.CodeError, exitcode.Error, "nothing was installed"},
@@ -141,7 +141,7 @@ func TestUpdateFails(t *testing.T) {
 		}, exitcode.CodeRateLimited, exitcode.Error, "onecli update <version>"},
 		{"built from source", []string{"update"}, func(h *harness, _ *updatetest.Server) {
 			h.updater = nil
-		}, exitcode.CodeError, exitcode.Error, installScript},
+		}, exitcode.CodeError, exitcode.Error, "curl -fsSL https://onecli.sh/cli/install | sh"},
 		{"folder it cannot write", []string{"update"}, func(h *harness, _ *updatetest.Server) {
 			if os.Geteuid() == 0 {
 				h.t.Skip("root writes to any folder")

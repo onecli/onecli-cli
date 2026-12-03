@@ -32,3 +32,34 @@ jobs:
       - uses: golangci/golangci-lint-action@v7
         with:
           version: v2.10
+
+  # The release as Publish builds it, Windows included, signed with a
+  # throwaway key: proves .goreleaser.yaml still makes a signature that
+  # checks out, before a real release depends on it.
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2"
+          install-only: true
+
+      - name: Check the config
+        run: goreleaser check
+
+      - name: Build and sign a snapshot
+        run: |
+          key="$RUNNER_TEMP/key.pem"
+          openssl genpkey -algorithm ed25519 -out "$key"
+          RELEASE_SIGNING_KEY="$(cat "$key")" goreleaser release --snapshot --clean --skip=before,publish
+          openssl pkey -in "$key" -pubout -out "$RUNNER_TEMP/pub.pem"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/pub.pem" \
+            -in dist/checksums.txt -sigfile dist/checksums.txt.sig

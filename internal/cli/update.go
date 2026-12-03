@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/config"
@@ -20,8 +21,14 @@ import (
 // handles it before the command tree, so it never shows in help.
 const updateCheckArg = "__update-check"
 
-// installScript installs a release when onecli cannot update itself.
-const installScript = "curl -fsSL https://onecli.sh/cli/install | sh"
+// installCommand is the install script's command line, for when onecli
+// cannot update itself: it installs release version, or the newest with "".
+func installCommand(version string) string {
+	if version != "" {
+		version = "ONECLI_VERSION=" + version + " "
+	}
+	return "curl -fsSL https://onecli.sh/cli/install | " + version + "sh"
+}
 
 // updateResult is what `onecli update` prints.
 type updateResult struct {
@@ -39,13 +46,14 @@ func newUpdateCmd(f *Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "update [<version>]",
 		Short: "Update onecli to the newest release",
-		Long: `Replace this onecli with the newest release, or with the release named
-(older ones too). A release is installed only when it is signed by a
-OneCLI release key and matches its checksum, and the new binary runs.
+		Long: `Replace this onecli with the newest release, or with the release named,
+older ones included. A release is installed only when it is signed by a
+OneCLI release key, matches its checksum, and runs.
 
-onecli also checks once a day, in the background, and installs a release
-once it has been out a day. 'onecli config set update notify' tells you
-instead; 'off' does neither (ONECLI_UPDATE wins).`,
+onecli also checks for releases once a day in the background, and installs
+one once it has been out a day. To be told instead, run
+'onecli config set update notify'; to do neither, 'off'. The ONECLI_UPDATE
+variable overrides the setting. In CI, onecli never updates on its own.`,
 		Example: `  onecli update
   onecli update --dry-run
   onecli update 3.6.0`,
@@ -58,19 +66,15 @@ instead; 'off' does neither (ONECLI_UPDATE wins).`,
 			return f.runUpdate(cmd.Context(), want, dryRun)
 		},
 	}
-	addDryRunFlag(cmd, &dryRun)
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show the release that would be installed, without installing it")
 	return cmd
 }
 
 // runUpdate installs release want, or the newest with want "".
 func (f *Factory) runUpdate(ctx context.Context, want string, dryRun bool) error {
-	retry := "onecli update"
-	if want != "" {
-		retry += " " + want
-	}
 	u, err := f.Updater()
 	if err != nil {
-		return updateFail(err, retry)
+		return updateFail(err, want, "")
 	}
 	var v update.Version
 	if want != "" {
@@ -80,7 +84,7 @@ func (f *Factory) runUpdate(ctx context.Context, want string, dryRun bool) error
 	} else {
 		newest, err := u.Newest(ctx)
 		if err != nil {
-			return updateFail(err, retry)
+			return updateFail(err, want, "")
 		}
 		v = newest.Version
 	}
@@ -95,32 +99,35 @@ func (f *Factory) runUpdate(ctx context.Context, want string, dryRun bool) error
 		return f.Printer().DryRun("update onecli from "+next.Previous+" to "+next.Version, next)
 	}
 	if err := u.Install(ctx, v); err != nil {
-		return updateFail(err, retry)
+		return updateFail(err, want, v.String())
 	}
 	return f.Printer().Print(next, output.Message(func(r updateResult, st output.Style) string {
 		return st.Success("Updated onecli "+r.Previous+" → "+r.Version) + "\n"
 	}))
 }
 
-// updateFail says why an update failed and what to do about it. retry is
-// the command line that was run.
-func updateFail(err error, retry string) error {
+// updateFail says why an update failed and what to do about it. want is
+// the release asked for ("" for the newest) and version the one being
+// installed, once known.
+func updateFail(err error, want, version string) error {
 	switch {
 	case errors.Is(err, update.ErrNotRelease):
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error(),
-			action: "install a release: " + installScript}
+			action: "install a release: " + installCommand("")}
 	case errors.Is(err, update.ErrNotFound):
 		return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound, msg: err.Error(),
 			action: "see the releases: https://github.com/onecli/onecli-cli/releases"}
 	case errors.Is(err, update.ErrUnsigned):
+		// Releases before signing began: the install script still installs
+		// them, checked against their checksums only.
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error(),
-			action: "a release from before signing installs with: curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=<version> sh"}
+			action: "install it with the install script: " + installCommand(version)}
 	case errors.Is(err, update.ErrVerify):
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error(),
 			action: "nothing was installed; try again later"}
 	case errors.Is(err, fs.ErrPermission):
 		return &cliError{code: exitcode.CodeForbidden, exit: exitcode.Forbidden, msg: err.Error(),
-			action: "sudo " + retry}
+			action: "sudo " + strings.TrimSpace("onecli update "+want)}
 	}
 	if rl, ok := errors.AsType[*update.RateLimitError](err); ok {
 		return &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: rl.Error(),

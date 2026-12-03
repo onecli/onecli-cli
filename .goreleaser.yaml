@@ -34,6 +34,18 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+# checksums.txt.sig: an Ed25519 signature of checksums.txt by the release key
+# (RELEASE_SIGNING_KEY, a PEM private key). `onecli update` installs a release
+# only when this signature checks out against a key in internal/update/keys,
+# and the archive matches its line in checksums.txt.
+signs:
+  - id: release-key
+    artifacts: checksum
+    cmd: openssl
+    args: ["pkeyutl", "-sign", "-rawin", "-inkey", "/dev/stdin", "-in", "${artifact}", "-out", "${signature}"]
+    stdin: "{{ .Env.RELEASE_SIGNING_KEY }}"
+    signature: "${artifact}.sig"
+
 changelog:
   sort: asc
   filters:

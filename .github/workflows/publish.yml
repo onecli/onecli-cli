@@ -5,12 +5,18 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: write
-
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    # The release environment holds RELEASE_SIGNING_KEY and only v* tags may
+    # deploy to it.
+    environment: release
+    permissions:
+      contents: write
+      # Build provenance (actions/attest): a Sigstore certificate from the
+      # workflow's OIDC token, kept as the repository's attestation.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -20,9 +26,30 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # A key that does not match the one onecli trusts would publish a
+      # release no onecli installs: stop before anything is published.
+      - name: Check the signing key
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          probe="$RUNNER_TEMP/key-check"
+          echo "onecli release key check ${GITHUB_SHA}" > "$probe"
+          printf '%s\n' "$RELEASE_SIGNING_KEY" |
+            openssl pkeyutl -sign -rawin -inkey /dev/stdin -in "$probe" -out "$probe.sig"
+          openssl pkeyutl -verify -rawin -pubin -inkey internal/update/keys/release-1.pem \
+            -in "$probe" -sigfile "$probe.sig"
+
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+
+      # Every archive gets GitHub build provenance: `gh attestation verify
+      # <archive> --repo onecli/onecli-cli` shows it was built here, by this
+      # workflow, from this tag.
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: dist/checksums.txt
