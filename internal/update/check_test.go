@@ -1,7 +1,6 @@
 package update
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -65,7 +64,7 @@ func TestManyRunsAtOnceCheckOnce(t *testing.T) {
 		for range 20 {
 			wg.Go(func() {
 				if u.ClaimCheck() {
-					_ = u.Check(context.Background(), Notify)
+					_ = u.Check(t.Context(), Notify)
 				}
 			})
 		}
@@ -130,7 +129,7 @@ func TestCheckInNotifyModeOnlyReads(t *testing.T) {
 	t.Parallel()
 	u, _, c := checking(t)
 	u.ClaimCheck()
-	if err := u.Check(context.Background(), Notify); err != nil {
+	if err := u.Check(t.Context(), Notify); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.5.0" {
@@ -151,7 +150,7 @@ func TestCheckInNotifyModeOnlyReads(t *testing.T) {
 func TestCheckInAutoModeInstallsTheNewestSettledRelease(t *testing.T) {
 	t.Parallel()
 	u, _, _ := checking(t)
-	if err := u.Check(context.Background(), Auto); err != nil {
+	if err := u.Check(t.Context(), Auto); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.6.0" {
@@ -172,7 +171,7 @@ func TestCheckInAutoModeKeepsAFailedInstallForTheNotice(t *testing.T) {
 	if _, ok := u.Notice(Auto); ok {
 		t.Fatal("a notice before any check")
 	}
-	if err := u.Check(context.Background(), Auto); err != nil {
+	if err := u.Check(t.Context(), Auto); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.5.0" {
@@ -186,14 +185,14 @@ func TestCheckInAutoModeKeepsAFailedInstallForTheNotice(t *testing.T) {
 func TestCheckRetriesAfterAFailedRead(t *testing.T) {
 	t.Parallel()
 	u, srv, c := checking(t)
-	if err := u.Check(context.Background(), Notify); err != nil {
+	if err := u.Check(t.Context(), Notify); err != nil {
 		t.Fatal(err)
 	}
 
 	c.add(checkInterval)
 	reset := c.now.Add(3 * time.Hour)
 	srv.RateLimit(reset)
-	if err := u.Check(context.Background(), Notify); err == nil {
+	if err := u.Check(t.Context(), Notify); err == nil {
 		t.Fatal("a rate-limited check reported no error")
 	}
 	st := u.readState()
@@ -203,7 +202,7 @@ func TestCheckRetriesAfterAFailedRead(t *testing.T) {
 
 	srv.RateLimit(time.Time{})
 	u.API = "http://127.0.0.1:1" // nothing listens there
-	if err := u.Check(context.Background(), Notify); err == nil {
+	if err := u.Check(t.Context(), Notify); err == nil {
 		t.Fatal("an unreachable server reported no error")
 	}
 	if st := u.readState(); !st.NextCheck.Equal(c.now.Add(retryInterval)) {
@@ -214,7 +213,7 @@ func TestCheckRetriesAfterAFailedRead(t *testing.T) {
 func TestNotice(t *testing.T) {
 	t.Parallel()
 	u, _, c := checking(t)
-	if err := u.Check(context.Background(), Notify); err != nil {
+	if err := u.Check(t.Context(), Notify); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := u.Notice(Off); ok {
@@ -252,7 +251,7 @@ func TestCheckPassesOverAReleaseNotYetInstallable(t *testing.T) {
 	srv.Publish(t, updatetest.Release{Version: "3.8.0", Published: c.now.Add(-48 * time.Hour), OS: "plan9"})
 	u := installed(t, srv, "3.5.0")
 	u.Now = c.Now
-	if err := u.Check(context.Background(), Auto); err != nil {
+	if err := u.Check(t.Context(), Auto); err != nil {
 		t.Fatal(err)
 	}
 	if got := updatetest.Says(t, u.Target); got != "3.6.0" {

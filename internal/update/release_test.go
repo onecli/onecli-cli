@@ -45,7 +45,7 @@ func TestReleasesListsInstallableReleasesNewestVersionFirst(t *testing.T) {
 		{"tag_name":"nightly","published_at":"2026-12-02T07:00:00Z","assets":[]},
 		{"tag_name":"v3.10.0","published_at":"2026-12-01T07:00:00Z","assets":`+signed("3.10.0")+`}
 	]`)
-	rs, err := u.releases(context.Background())
+	rs, err := u.releases(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestReleasesRateLimit(t *testing.T) {
 			now := time.Now().Truncate(time.Second)
 			u, _ := listServer(t, tc.status, tc.header, "")
 			u.Now = func() time.Time { return now }
-			_, err := u.releases(context.Background())
+			_, err := u.releases(t.Context())
 			if err == nil {
 				t.Fatal("no error")
 			}
@@ -117,7 +117,7 @@ func TestReleasesRateLimit(t *testing.T) {
 func TestReleasesRefusesAnAnswerThatIsNotAList(t *testing.T) {
 	t.Parallel()
 	u, _ := listServer(t, 200, nil, `{"message":"Not Found"}`)
-	if _, err := u.releases(context.Background()); !errors.Is(err, ErrUnreachable) {
+	if _, err := u.releases(t.Context()); !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("err = %v, want ErrUnreachable", err)
 	}
 }
