@@ -1,0 +1,30 @@
+Replace this onecli with the newest release, or with the release named,
+older ones included. A release is installed only when it is signed by a
+OneCLI release key, matches its checksum, and runs.
+
+onecli also checks for releases once a day in the background, and installs
+one once it has been out a day. To be told instead, run
+'onecli config set update notify'; to do neither, 'off'. The ONECLI_UPDATE
+variable overrides the setting. In CI, onecli never updates on its own.
+
+Usage:
+  onecli update [<version>] [flags]
+
+Examples:
+  onecli update
+  onecli update --dry-run
+  onecli update 3.6.0
+
+Flags:
+      --dry-run   Check the release that would be installed, without
+                  installing it
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

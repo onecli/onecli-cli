@@ -9,8 +9,9 @@ set -e
 #        curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
 #
 # This script downloads the latest onecli binary (or the version named by
-# ONECLI_VERSION) from GitHub Releases, installs it to /usr/local/bin (or
-# ~/.local/bin), and verifies the install.
+# ONECLI_VERSION) from GitHub Releases, checks it against the release's
+# checksums, installs it to /usr/local/bin (or ~/.local/bin), and verifies
+# the install. onecli then keeps itself up to date (onecli update).
 
 REPO="onecli/onecli-cli"
 BINARY="onecli"
@@ -80,6 +81,26 @@ main() {
     echo "Check available releases at https://github.com/$REPO/releases" >&2
     exit 1
   fi
+
+  # Check the archive against the release's checksums.txt
+  if ! curl -fsSL -o "$TMPDIR/checksums.txt" "https://github.com/$REPO/releases/download/$LATEST/checksums.txt"; then
+    echo "Error: failed to download checksums.txt" >&2
+    exit 1
+  fi
+  WANT=$(awk -v f="$ARCHIVE" '$2 == f { print $1 }' "$TMPDIR/checksums.txt")
+  if command -v sha256sum >/dev/null 2>&1; then
+    GOT=$(sha256sum "$TMPDIR/$ARCHIVE" | awk '{ print $1 }')
+  elif command -v shasum >/dev/null 2>&1; then
+    GOT=$(shasum -a 256 "$TMPDIR/$ARCHIVE" | awk '{ print $1 }')
+  else
+    echo "Error: sha256sum or shasum is needed to check the download" >&2
+    exit 1
+  fi
+  if [ -z "$WANT" ] || [ "$GOT" != "$WANT" ]; then
+    echo "Error: $ARCHIVE does not match its checksum, nothing was installed" >&2
+    exit 1
+  fi
+  echo "Checksum verified"
 
   # Extract binary
   tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR"

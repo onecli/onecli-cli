@@ -3,7 +3,7 @@
 package cli
 
 // Unix implementations of the detached-child helpers shared by the
-// enforce-mode forwarder and the pg session sidecar.
+// enforce-mode forwarder and the background update check.
 
 import "syscall"
 

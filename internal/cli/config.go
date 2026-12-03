@@ -12,13 +12,15 @@ import (
 // configKeys are the keys a person sets. "project" (a 2.x setting) is
 // still taken, so a script that sets it keeps working, but nothing reads
 // it any more, so it is not offered.
-var configKeys = []string{"api-host", "agent"}
+var configKeys = []string{"api-host", "agent", "update"}
 
 const configKeysHelp = `Keys:
   api-host   The OneCLI API (default https://api.onecli.sh;
              ONECLI_API_HOST wins)
   agent      The agent 'onecli run' starts as, for a setup from before 3.0
-             (ONECLI_AGENT wins)`
+             (ONECLI_AGENT wins)
+  update     auto (default): install a release once it is a day old;
+             notify: say when one is out; off (ONECLI_UPDATE wins)`
 
 type configValue struct {
 	Key   string `json:"key"`
