@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -53,7 +54,7 @@ func parseKeys(fsys fs.FS) ([]ed25519.PublicKey, error) {
 		keys = append(keys, key)
 	}
 	if len(keys) == 0 {
-		return nil, fmt.Errorf("no release key")
+		return nil, errors.New("no release key")
 	}
 	return keys, nil
 }
