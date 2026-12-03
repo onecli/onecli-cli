@@ -36,7 +36,7 @@ jobs:
         shell: [powershell, pwsh]
     steps:
       - name: irm https://onecli.sh/start.ps1 | iex
-        shell: pwsh
+        shell: ${{ matrix.shell }}
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'start.log'
           $setup = Start-Process ${{ matrix.shell }} -PassThru -NoNewWindow `
@@ -45,14 +45,14 @@ jobs:
           # Sign-in waits for a person. Give the setup time to get there, then stop it.
           $deadline = (Get-Date).AddMinutes(3)
           while ((Get-Date) -lt $deadline -and -not $setup.HasExited) {
-            if ((Test-Path $log) -and (Get-Content -Raw $log) -match 'https?://\S+') { break }
+            # onecli prints the link with its other messages, on stderr.
+            if ((Test-Path "$log.err") -and "$(Get-Content -Raw "$log.err")" -match 'https?://\S+') { break }
             Start-Sleep -Seconds 2
           }
           Start-Sleep -Seconds 3
           if (-not $setup.HasExited) { & taskkill /T /F /PID $setup.Id | Out-Null }
-          $out = "$(Get-Content -Raw $log)"
+          $out = "$(Get-Content -Raw $log)`n$(Get-Content -Raw "$log.err")"
           Write-Host $out
-          if (Test-Path "$log.err") { Get-Content "$log.err" | Write-Host }
           foreach ($want in '1/3  Installing the onecli command', 'installed to', '2/3  Signing you in') {
             if ($out -notmatch [regex]::Escape($want)) { throw "the setup did not print: $want" }
           }
@@ -61,7 +61,7 @@ jobs:
           exit 0
 
       - name: The installed onecli runs, and is on the user PATH
-        shell: pwsh
+        shell: ${{ matrix.shell }}
         run: |
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\onecli'
           $bin = Join-Path $dir 'onecli.exe'
@@ -75,9 +75,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'a new shell does not find onecli' }
 
       - name: Not signed in is reported as such, not as a crash
-        shell: pwsh
+        shell: ${{ matrix.shell }}
         run: |
           $bin = Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe'
+          $ErrorActionPreference = 'Continue' # 5.1 turns a native command's stderr into an error otherwise
           $out = & $bin whoami 2>&1 | Out-String
           Write-Host $out
           if ($LASTEXITCODE -eq 0) { throw 'whoami succeeded on a machine that never signed in' }
@@ -87,7 +88,7 @@ jobs:
           exit 0
 
       - name: A second run finds the install and does not download again
-        shell: pwsh
+        shell: ${{ matrix.shell }}
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'again.log'
           $env:Path = "$env:LOCALAPPDATA\Programs\onecli;$env:Path"
