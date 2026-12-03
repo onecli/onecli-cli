@@ -38,12 +38,28 @@ type state struct {
 // it back when the check could not start. A claim never given back (the
 // check died) lapses after claimTTL.
 func (u *Updater) ClaimCheck() bool {
+	if !u.due() || !u.claim() {
+		return false
+	}
+	// Read again under the claim: a check that ended between the first read
+	// and the claim has done this one's work.
+	if !u.due() {
+		u.ReleaseCheck()
+		return false
+	}
+	return true
+}
+
+// due reports whether the background check is due.
+func (u *Updater) due() bool {
 	now := u.Now()
 	next := u.readState().NextCheck
 	// A next check further off than one interval means the clock went back.
-	if now.Before(next) && !next.After(now.Add(checkInterval)) {
-		return false
-	}
+	return !now.Before(next) || next.After(now.Add(checkInterval))
+}
+
+// claim creates the claim file, or takes it over once it has lapsed.
+func (u *Updater) claim() bool {
 	if err := os.MkdirAll(u.Dir, 0o700); err != nil {
 		return false
 	}
@@ -54,7 +70,7 @@ func (u *Updater) ClaimCheck() bool {
 			return f.Close() == nil
 		}
 		fi, statErr := os.Stat(path)
-		if !errors.Is(err, fs.ErrExist) || statErr != nil || now.Sub(fi.ModTime()) < claimTTL {
+		if !errors.Is(err, fs.ErrExist) || statErr != nil || u.Now().Sub(fi.ModTime()) < claimTTL {
 			return false
 		}
 		_ = os.Remove(path) // a check that died: take its claim over

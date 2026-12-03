@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,49 @@ func TestClaimCheckLetsOneRunStartTheCheck(t *testing.T) {
 	}
 	if !u.ClaimCheck() {
 		t.Fatal("a lapsed claim was not taken over")
+	}
+}
+
+// Many runs at once, as a shell starting several onecli commands: one
+// check reads the releases, however the runs interleave.
+func TestManyRunsAtOnceCheckOnce(t *testing.T) {
+	t.Parallel()
+	for range 20 {
+		u, srv, _ := checking(t)
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				if u.ClaimCheck() {
+					_ = u.Check(context.Background(), Notify)
+				}
+			})
+		}
+		wg.Wait()
+		if n := len(srv.Requests()); n != 1 {
+			t.Fatalf("%d release list reads, want 1", n)
+		}
+	}
+}
+
+// A check that ends while this run claims has done its work: the run reads
+// the state again under the claim, and gives it back.
+func TestClaimCheckAfterACheckEndedMeanwhile(t *testing.T) {
+	t.Parallel()
+	u, _, c := checking(t)
+	calls := 0
+	u.Now = func() time.Time {
+		if calls++; calls == 2 { // after the first read: another check ends
+			if err := u.writeState(state{NextCheck: c.now.Add(checkInterval)}); err != nil {
+				t.Error(err)
+			}
+		}
+		return c.now
+	}
+	if u.ClaimCheck() {
+		t.Fatal("claimed a check another run just made")
+	}
+	if _, err := os.Stat(filepath.Join(u.Dir, claimFile)); !os.IsNotExist(err) {
+		t.Fatal("the claim was not given back")
 	}
 }
 
