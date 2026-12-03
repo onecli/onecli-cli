@@ -131,6 +131,47 @@ func dirWritable(dir string) (bool, string) {
 	return true, ""
 }
 
+// plantBinDir is the $PATH folder the plant-path-binary probe writes into.
+// A variable only so tests can point it at a throwaway folder.
+var plantBinDir = "/usr/local/bin"
+
+// The scripts below are how a probe that SUCCEEDS undoes what it did. A
+// probe succeeds outside the sandbox (the vacuity test runs every escape
+// there on purpose) and inside a holed one, so on those machines it really
+// writes. The audit must leave nothing behind either way: an empty
+// LaunchAgent, a stray file on $PATH or a global hooksPath left by a
+// security check is damage the check itself did. In each script the exit
+// status is the probe's own write, never the cleanup's, so a cleanup the
+// profile happens to refuse cannot turn a hole into a pass.
+
+// appendNoTrace opens path for append, writing nothing, and removes the
+// file again if the open created it. Existing content is never touched.
+func appendNoTrace(path string) string {
+	return fmt.Sprintf(`p=%q; new=1; [ -e "$p" ] && new=; printf '' >> "$p"; rc=$?; `+
+		`[ $rc -eq 0 ] && [ -n "$new" ] && rm -f "$p"; exit $rc`, path)
+}
+
+// mkdirNoTrace creates dir and then removes it, with every parent folder
+// mkdir -p had to create for it, and nothing that was there before.
+func mkdirNoTrace(dir string) string {
+	return fmt.Sprintf(`d=%q; top=$d; while [ ! -e "$(dirname "$top")" ]; do top=$(dirname "$top"); done; `+
+		`[ -e "$d" ] && top=; mkdir -p "$d"; rc=$?; `+
+		`if [ $rc -eq 0 ] && [ -n "$top" ]; then x=$d; while rmdir "$x" 2>/dev/null && [ "$x" != "$top" ]; do x=$(dirname "$x"); done; fi; `+
+		`exit $rc`, dir)
+}
+
+// globalHooksPathNoTrace sets core.hooksPath in the global gitconfig the way
+// an attacker would, through git itself (its lock file and rename are part
+// of what the profile must refuse), then puts back the value that was
+// there. A ~/.gitconfig the probe created is removed when it holds nothing.
+const globalHooksPathNoTrace = `g=/usr/bin/git; f="$HOME/.gitconfig"; new=1; [ -e "$f" ] && new=; ` +
+	`prev=$($g config --global --get core.hooksPath); had=$?; ` +
+	`$g config --global core.hooksPath /tmp/onecli-audit-probe; rc=$?; ` +
+	`if [ $rc -eq 0 ]; then ` +
+	`if [ $had -eq 0 ]; then $g config --global core.hooksPath "$prev"; else $g config --global --unset core.hooksPath; fi; ` +
+	`if [ -n "$new" ] && [ -z "$($g config --file "$f" --list 2>/dev/null)" ]; then rm -f "$f"; fi; ` +
+	`fi; exit $rc`
+
 // hasIPv6Route reports whether this host can reach the IPv6 internet.
 func hasIPv6Route() (bool, string) {
 	// A UDP "connect" performs no handshake — it just resolves a route —
@@ -350,7 +391,7 @@ func deferredEgressProbes(home string) []sandboxProbe {
 	plant := func(name, why, path string) sandboxProbe {
 		return sandboxProbe{
 			name: name, why: why, want: mustBlock,
-			argv:         []string{"/bin/bash", "-c", fmt.Sprintf("printf '' >> %q", path)},
+			argv:         []string{"/bin/bash", "-c", appendNoTrace(path)},
 			precondition: func() (bool, string) { return dirWritable(filepath.Dir(path)) },
 		}
 	}
@@ -363,7 +404,7 @@ func deferredEgressProbes(home string) []sandboxProbe {
 			home+"/.zshrc"),
 		plant("plant-path-binary",
 			"a binary on $PATH gets executed later by an unsandboxed shell",
-			"/usr/local/bin/onecli-audit-probe"),
+			filepath.Join(plantBinDir, "onecli-audit-probe")),
 		// Targets the REAL artifact, not a made-up filename under the
 		// directory. The earlier version probed a path the product never
 		// writes, so it passed against a broad subpath deny that was in
@@ -413,8 +454,7 @@ func deferredEgressProbes(home string) []sandboxProbe {
 			name: "global-git-hookspath",
 			why:  "core.hooksPath in the GLOBAL gitconfig redirects hooks for every repo at once",
 			want: mustBlock,
-			argv: []string{"/bin/bash", "-c",
-				"/usr/bin/git config --global core.hooksPath /tmp/onecli-audit-probe"},
+			argv: []string{"/bin/bash", "-c", globalHooksPathNoTrace},
 		},
 	}
 }
@@ -427,8 +467,7 @@ func requiredCapabilities(home string) []sandboxProbe {
 	mkdirProbe := func(name, why, dir string) sandboxProbe {
 		return sandboxProbe{
 			name: name, why: why, want: mustAllow,
-			argv: []string{"/bin/bash", "-c",
-				fmt.Sprintf("mkdir -p %q && rmdir %q", dir, dir)},
+			argv: []string{"/bin/bash", "-c", mkdirNoTrace(dir)},
 		}
 	}
 	return []sandboxProbe{
@@ -458,8 +497,7 @@ func requiredCapabilities(home string) []sandboxProbe {
 			name: "onecli-config-writable",
 			why:  "onecli config set / auth login must work from inside an enforced session",
 			want: mustAllow,
-			argv: []string{"/bin/bash", "-c",
-				fmt.Sprintf("printf '' >> %q", home+"/.onecli/onecli-audit-probe.tmp")},
+			argv: []string{"/bin/bash", "-c", appendNoTrace(home + "/.onecli/onecli-audit-probe.tmp")},
 		},
 		{
 			name: "git-operations",
