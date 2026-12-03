@@ -16,19 +16,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
           $t = Invoke-RestMethod -UseBasicParsing -Uri https://onecli.sh/cli/install.ps1
-          try { & ([scriptblock]::Create($t)) *> $null; Write-Host "install block returned" } catch { Write-Host "INSTALL THREW: $_" }
-          $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
-          Write-Host "exists: $(Test-Path $bin)"
-          $c = Get-Command onecli -ErrorAction SilentlyContinue | Select-Object -First 1
-          Write-Host "get-command: $($c.Source)"
-          $ErrorActionPreference = 'Continue'
-          try { $a = & $bin '--version' 2>$null; Write-Host "A: [$a] code=$LASTEXITCODE" } catch { Write-Host "A THREW: $_" }
-          try { $b = & $bin '--version'; Write-Host "B: [$b] code=$LASTEXITCODE" } catch { Write-Host "B THREW: $_" }
-          try { $args2 = @('--version'); $d = & $bin @args2 2>$null; Write-Host "D: [$d]" } catch { Write-Host "D THREW: $_" }
-          function Inv([string]$bin, [string[]]$arguments) { $before = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { return (& $bin @arguments 2>$null) } catch { Write-Host "INV THREW: $_"; return $null } finally { $ErrorActionPreference = $before } }
-          $ErrorActionPreference = 'Stop'
-          $e = Inv $bin @('--version') | Select-Object -First 1
-          Write-Host "E: [$e]"
+          try { & ([scriptblock]::Create($t)) *> "$env:TEMP\inst.log"; Write-Host "install block returned" } catch { Write-Host "INSTALL THREW: $_" }
+          Get-Content "$env:TEMP\inst.log" | ForEach-Object { Write-Host "LOG: $_" }
+          Write-Host "exists: $(Test-Path "$env:LOCALAPPDATA\Programs\onecli\onecli.exe")"
+          Write-Host "errors: $($Error.Count)"; $Error | Select-Object -First 4 | ForEach-Object { Write-Host "ERR: $_ || $($_.ScriptStackTrace -replace "`n",' / ')" }
           '@ | Set-Content "$env:RUNNER_TEMP\d.ps1"
           $log = "$env:RUNNER_TEMP\d.log"
           $p = Start-Process powershell -PassThru -NoNewWindow -Wait -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP\d.ps1" -RedirectStandardOutput $log -RedirectStandardError "$log.err"
