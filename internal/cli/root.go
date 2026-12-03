@@ -32,6 +32,11 @@ func Main(version string, args []string) int {
 		runEnforceForwarder(pid)
 		return 0
 	}
+	// Hidden too: the background update check (see startUpdateCheck).
+	if len(args) == 1 && args[0] == updateCheckArg {
+		runUpdateCheck(version)
+		return 0
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -54,7 +59,11 @@ func Run(ctx context.Context, f *Factory, args []string) int {
 		// --json still says how the error is written.
 		_ = f.applyOutputFlags(cmd, output.ModeAuto)
 	}
-	return f.report(ctx, err)
+	code := f.report(ctx, err)
+	if code == exitcode.Success {
+		f.noticeUpdate()
+	}
+	return code
 }
 
 // NewRootCmd builds the whole command tree.
@@ -101,7 +110,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f),
 		newVaultsCmd(f), newAgentsCmd(f), newTokensCmd(f), newKeysCmd(f),
 	)
-	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f))
+	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
 	root.AddCommand(newSignupCmd(f), newDemoCmd(f))
 	addCompatCmds(f, root)
 
@@ -141,6 +150,7 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return usageErr(cmd, err.Error())
 	}
+	f.startUpdateCheck(cmd)
 	return nil
 }
 

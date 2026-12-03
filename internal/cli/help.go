@@ -214,11 +214,12 @@ Error codes, the "code" of a JSON error:
   ONECLI_PROFILE             the shell profile that reads agent.env
   ONECLI_AGENT               the agent 'onecli run' starts as (before 3.0)
   ONECLI_ENV                 dev: keep the key and settings apart (~/.onecli/*-dev)
+  ONECLI_UPDATE              auto (default), notify or off: updates on their own
   NO_COLOR                   any value: no color
-  CI                         any value: never ask a question
+  CI                         any value: never ask, never update on its own
 
-Settings saved with 'onecli config set' (api-host, agent) are read when
-the variable is not set.
+Settings saved with 'onecli config set' (api-host, agent, update) are read
+when the variable is not set.
 `,
 }
 

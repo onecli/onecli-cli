@@ -50,16 +50,23 @@ func (c *Client) BaseURL() string { return c.baseURL }
 
 func buildHTTPClient() *http.Client {
 	// Every call names this client (OneCLI-Client), on whichever transport.
+	return &http.Client{Timeout: 30 * time.Second, Transport: clientid.Wrap(Transport())}
+}
+
+// Transport is the transport for a person's calls: through the proxy the
+// environment names, except the OneCLI gateway (see apiProxy), and trusting
+// the certificates SSL_CERT_FILE holds on top of the system's. The update
+// check uses it too, so release downloads never ride an agent's gateway.
+func Transport() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = apiProxy
-	client := &http.Client{Timeout: 30 * time.Second, Transport: clientid.Wrap(tr)}
 	f := os.Getenv("SSL_CERT_FILE")
 	if f == "" {
-		return client
+		return tr
 	}
 	data, err := os.ReadFile(f)
 	if err != nil {
-		return client
+		return tr
 	}
 	pool, err := x509.SystemCertPool()
 	if err != nil {
@@ -67,7 +74,7 @@ func buildHTTPClient() *http.Client {
 	}
 	pool.AppendCertsFromPEM(data)
 	tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-	return client
+	return tr
 }
 
 // envProxy is the environment's proxy choice. Go reads the environment

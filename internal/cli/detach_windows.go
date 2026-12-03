@@ -3,21 +3,24 @@
 package cli
 
 // Windows implementations of the detached-child helpers. The features
-// that spawn detached helpers (enforce-mode forwarder, pg sidecar) are
-// effectively Unix-only today — `onecli run` relies on syscall.Exec,
-// which returns EWINDOWS on Windows — but the package must COMPILE for
-// windows so goreleaser can ship the other commands.
+// that spawn detached helpers are the enforce-mode forwarder, effectively
+// Unix-only today (`onecli run` relies on syscall.Exec, which returns
+// EWINDOWS on Windows), and the background update check, which runs on
+// Windows too.
 
 import (
 	"os"
 	"syscall"
 )
 
-// detachedSysProcAttr: no setsid on Windows. CREATE_NEW_PROCESS_GROUP
-// is the closest analogue — the child does not share the console
-// Ctrl-C group with the parent.
+// detachedProcess is Windows' DETACHED_PROCESS creation flag: the child
+// has no console, so none opens and closing the parent's does not end it.
+const detachedProcess = 0x00000008
+
+// detachedSysProcAttr: no setsid on Windows. The child gets no console
+// (DETACHED_PROCESS) and its own Ctrl-C group (CREATE_NEW_PROCESS_GROUP).
 func detachedSysProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+	return &syscall.SysProcAttr{CreationFlags: detachedProcess | syscall.CREATE_NEW_PROCESS_GROUP}
 }
 
 // processAliveByPID: on Windows os.FindProcess actually opens a handle

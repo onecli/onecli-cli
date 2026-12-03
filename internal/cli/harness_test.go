@@ -18,6 +18,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/agentapi"
 	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
 const (
@@ -195,6 +196,8 @@ type harness struct {
 	opened []string
 	// openErr, when set, is what the browser opener answers: nothing opens.
 	openErr error
+	// updater is the run's updater; nil acts as a build from source.
+	updater *update.Updater
 
 	stdout, stderr *bytes.Buffer
 	// streams are the last run's streams.
@@ -236,7 +239,17 @@ func (h *harness) factory() *Factory {
 		APIHost:     func() string { return h.api.srv.URL },
 		AgentAPI:    func() *agentapi.Client { return agentapi.New(h.api.srv.URL) },
 		PersonKey:   func() string { return h.key },
+		Updater:     h.newUpdater,
 	}
+}
+
+// newUpdater stands in for the binary's updater: h.updater, or a build
+// from source with none.
+func (h *harness) newUpdater() (*update.Updater, error) {
+	if h.updater == nil {
+		return nil, update.ErrNotRelease
+	}
+	return h.updater, nil
 }
 
 // openBrowser stands in for the system's opener: it records the link, or
@@ -320,6 +333,7 @@ func agentEnv(t *testing.T) (home, dir string) {
 	t.Setenv("ONECLI_API_HOST", "")
 	t.Setenv("ONECLI_API_KEY", "")
 	t.Setenv("CI", "")
+	t.Setenv(update.ModeVar, "")
 	for _, k := range agentKindSigns {
 		for _, sign := range k.signs {
 			t.Setenv(sign, "")

@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var update = flag.Bool("update", false, "rewrite the help golden files in testdata/help")
+var updateGolden = flag.Bool("update", false, "rewrite the help golden files in testdata/help")
 
 // The help a person reads, pinned: a change to it shows in review.
 func TestHelpGolden(t *testing.T) {
@@ -39,7 +39,7 @@ func TestHelpGolden(t *testing.T) {
 			h := newHarness(t).terminal()
 			h.ok(args...)
 			golden := filepath.Join("testdata", "help", name+".txt")
-			if *update {
+			if *updateGolden {
 				if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
 					t.Fatal(err)
 				}

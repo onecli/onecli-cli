@@ -11,6 +11,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/update"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
@@ -36,12 +37,19 @@ type Factory struct {
 	AgentAPI func() *agentapi.Client
 	// PersonKey is the person's stored API key, or "".
 	PersonKey func() string
+	// Updater is what replaces this binary with another release. It fails
+	// with update.ErrNotRelease for a build from source.
+	Updater func() (*update.Updater, error)
 
 	printer *output.Printer
 	// outputSet is true once --json and --fields were read.
 	outputSet bool
 	// args is the command line, so a flag error can hide what it repeats.
 	args []string
+	// updates and updateMode are set when this run checks for updates, for
+	// the notice after the command (see startUpdateCheck).
+	updates    *update.Updater
+	updateMode update.Mode
 }
 
 // NewFactory returns the factory of a real run.
@@ -56,6 +64,7 @@ func NewFactory(version string) *Factory {
 		APIHost:     config.APIHost,
 		AgentAPI:    func() *agentapi.Client { return agentapi.New(agentAPIHost()) },
 		PersonKey:   storedAPIKey,
+		Updater:     func() (*update.Updater, error) { return newUpdater(version) },
 	}
 }
 

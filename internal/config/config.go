@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/onecli/onecli-cli/v3/internal/update"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
@@ -27,6 +28,8 @@ const (
 
 	configFileProd = ".onecli/config.json"
 	configFileDev  = ".onecli/config-dev.json"
+
+	updateDir = ".onecli/update"
 )
 
 // Env returns the current environment name: "production" or "dev".
@@ -81,6 +84,31 @@ func Agent() string {
 	return cfg["agent"]
 }
 
+// UpdateMode is what the CLI does about newer releases on its own.
+// Precedence: ONECLI_UPDATE env var > config file > auto. A value that is
+// not a mode is passed over.
+func UpdateMode() update.Mode {
+	if m, err := update.ParseMode(os.Getenv(update.ModeVar)); err == nil {
+		return m
+	}
+	if cfg, err := readConfig(); err == nil {
+		if m, err := update.ParseMode(cfg["update"]); err == nil {
+			return m
+		}
+	}
+	return update.Auto
+}
+
+// UpdateDir returns the absolute path to the folder the update check keeps
+// its state in. One binary serves every ONECLI_ENV, so there is one folder.
+func UpdateDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory: %w", err)
+	}
+	return filepath.Join(home, updateDir), nil
+}
+
 // CredentialsDir returns the absolute path to the credentials directory.
 // Creates the directory if it doesn't exist.
 func CredentialsDir() (string, error) {
@@ -111,6 +139,7 @@ var validKeys = map[string]func(string) error{
 	"api-host": validateURL,
 	"project":  nil,
 	"agent":    validate.ResourceID,
+	"update":   validateUpdateMode,
 }
 
 // configDefaults maps each config key to its default value.
@@ -118,6 +147,7 @@ var configDefaults = map[string]string{
 	"api-host": defaultAPIHost,
 	"project":  "",
 	"agent":    "",
+	"update":   string(update.Auto),
 }
 
 // validateURL takes a plain http(s) URL: no user part, query or fragment,
@@ -131,6 +161,12 @@ func validateURL(u string) error {
 		return fmt.Errorf("must be a plain URL like https://onecli.example.com")
 	}
 	return nil
+}
+
+// validateUpdateMode takes auto, notify or off.
+func validateUpdateMode(v string) error {
+	_, err := update.ParseMode(v)
+	return err
 }
 
 // configData is the on-disk representation of ~/.onecli/config.json.
@@ -203,6 +239,8 @@ func GetConfigValue(key string) (string, error) {
 		return APIHost(), nil
 	case "agent":
 		return Agent(), nil
+	case "update":
+		return string(UpdateMode()), nil
 	}
 
 	cfg, err := readConfig()
