@@ -17,6 +17,15 @@ Pin a version with `ONECLI_VERSION`, for example to stay on 3.2:
 curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
 ```
 
+On Windows, in PowerShell (no administrator rights needed):
+
+```powershell
+irm https://onecli.sh/cli/install.ps1 | iex
+```
+
+There, onecli signs you in and manages your vaults and agents. It cannot
+yet connect an agent that runs on Windows itself: run that agent in WSL.
+
 Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli/releases),
 or build it:
 

@@ -120,6 +120,9 @@ function Start-OneCLISetup {
 
   # 1. The command.
   $onecli = Find-OneCLI
+  # Terminals and agents that are already open keep the PATH they started
+  # with, so they do not find an onecli installed now.
+  $newTerminal = -not $onecli
   if ($onecli) {
     Say "1/3  $(Invoke-OneCLI $onecli @('--version') | Select-Object -First 1) is already installed."
   } else {
@@ -174,7 +177,6 @@ function Start-OneCLISetup {
   # 3. Your agent, which runs this onecli: one older on the PATH, or none,
   # would not do. A new terminal finds it through the user PATH the
   # installer set; an agent started here finds it now.
-  $newTerminal = $false
   $onPath = Get-Command onecli -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $onPath -or $onPath.Source -ne $onecli) {
     $newTerminal = $true
@@ -197,7 +199,14 @@ function Start-OneCLISetup {
   $canAsk = Test-CanAsk
   $agent = $null
   if (-not $NoAgent -and $canAsk) {
-    $found = @($knownAgents | Where-Object { Get-Command $_.Command -ErrorAction SilentlyContinue })
+    # Found as programs (.exe, .cmd). npm puts a .ps1 next to each .cmd that
+    # PowerShell would pick first, and Windows' default execution policy
+    # does not let it run.
+    $found = @()
+    foreach ($known in $knownAgents) {
+      $app = Get-Command $known.Command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($app) { $found += @{ Command = $known.Command; Name = $known.Name; Path = $app.Source } }
+    }
     if ($found.Count -eq 1) {
       $answer = Read-Host "  Start $($found[0].Name) now and let it finish the setup? [Y/n]"
       if ($answer -match '^(|y|yes)$') { $agent = $found[0] }
@@ -218,14 +227,15 @@ function Start-OneCLISetup {
     Say "Starting $($agent.Name)..."
     Write-Host ''
     # One line: a command that npm installed is a .cmd file, and cmd.exe
-    # cuts an argument at its first line break.
+    # cuts an argument at its first line break. It also reads % & | < > ^
+    # in it: the prompt has none, as the address and email are checked above.
     $oneLine = $lines -join ' '
     $started = $true
     try {
       switch ($agent.Command) {
-        'opencode' { & $agent.Command --prompt $oneLine }
-        'gemini' { & $agent.Command -i $oneLine }
-        default { & $agent.Command $oneLine }
+        'opencode' { & $agent.Path --prompt $oneLine }
+        'gemini' { & $agent.Path -i $oneLine }
+        default { & $agent.Path $oneLine }
       }
     } catch { $started = $false }
     # The agent was the rest of the setup: when its session ends, so does this.
@@ -264,13 +274,12 @@ function Start-OneCLISetup {
   # Stop on the first error, in this block only: your session keeps its own setting.
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
-  # Windows PowerShell 5.1 can default to TLS 1.0, which GitHub refuses.
+  # Windows PowerShell 5.1 can default to TLS 1.0, which onecli.sh refuses.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
   try {
     Start-OneCLISetup -ApiHost $ApiHost -NoOpen $NoOpen -NoAgent $NoAgent -Help $Help
   } catch {
-    Write-Host ''
-    Write-Host "  Error: $($_.Exception.Message)" -ForegroundColor Red
+    $Host.UI.WriteErrorLine("`n  Error: $($_.Exception.Message)")
     # Run as a file, the caller needs the exit code. Piped into iex there is
     # no file, and `exit` would close the person's terminal.
     if ($PSCommandPath) { exit 1 }
