@@ -67,66 +67,108 @@ jobs:
           openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/pub.pem" \
             -in dist/checksums.txt -sigfile dist/checksums.txt.sig
 
-  # The Windows scripts (scripts/*.ps1), on Windows: in Windows PowerShell 5.1
-  # and PowerShell 7, as a file and piped into iex the way a person runs them.
-  # install.ps1 installs the latest release for real. start.ps1 runs against a
-  # stand-in onecli that is already signed in, since a sign-in needs a browser.
+  # The Windows scripts (scripts/*.ps1) on Windows, in Windows PowerShell 5.1
+  # and PowerShell 7, as a file and piped into iex the way a person runs
+  # them. install.ps1 installs real releases. start.ps1 runs against a
+  # stand-in onecli, or one that is not signed in: a sign-in needs a person
+  # at a browser.
   windows-scripts:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - uses: actions/checkout@v6
 
       - name: Lint the scripts
-        shell: pwsh
         run: |
           $found = Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error
           $found | Format-Table -AutoSize
           if ($found) { exit 1 }
 
-      - name: install.ps1, as a file, in Windows PowerShell 5.1
-        shell: powershell
+      # In Windows PowerShell 5.1 started from PowerShell 7 (which keeps 5.1
+      # from loading its own script modules), for a person whose name has a
+      # space and Hebrew letters, over a user PATH that holds a variable.
+      - name: install.ps1 as a file, a pinned version then the latest
         run: |
-          ./scripts/install.ps1
-          $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
-          if (-not (Test-Path $bin)) { throw "onecli.exe was not installed" }
-          & $bin --version
-          if ($LASTEXITCODE -ne 0) { throw "the installed onecli does not run" }
-          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-          if (($userPath -split ';') -notcontains "$env:LOCALAPPDATA\Programs\onecli") { throw "the user PATH was not updated" }
-          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli"
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP ('Dana Levi ' + [char]0x05D3 + [char]0x05E0 + [char]0x05D4 + '\AppData\Local')
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\onecli'
+          $key = 'registry::HKEY_CURRENT_USER\Environment'
+          Set-ItemProperty -LiteralPath $key -Name Path -Type ExpandString -Value '%USERPROFILE%\AppData\Local\Microsoft\WindowsApps'
 
-      - name: install.ps1, piped into iex, in PowerShell 7
-        shell: pwsh
+          $env:ONECLI_VERSION = '3.5.0'
+          & powershell -NoProfile -File scripts/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'the pinned install failed' }
+          if ("$(& "$dir\onecli.exe" --version)" -notmatch '3\.5\.0') { throw 'ONECLI_VERSION=3.5.0 did not install 3.5.0' }
+          Remove-Item Env:ONECLI_VERSION
+          & powershell -NoProfile -File scripts/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'the install over 3.5.0 failed' }
+          if ("$(& "$dir\onecli.exe" --version)" -match '3\.5\.0') { throw 'the install over 3.5.0 left 3.5.0' }
+
+          $userPath = (Get-Item -LiteralPath $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          Write-Host "user PATH: $userPath"
+          if ((Get-Item -LiteralPath $key).GetValueKind('Path') -ne 'ExpandString' -or $userPath -notmatch '%USERPROFILE%') { throw 'the user PATH lost its variables' }
+          if (@($userPath -split ';' | Where-Object { $_ -eq $dir }).Count -ne 1) { throw 'the install folder is not on the user PATH once' }
+          # A new terminal finds onecli by name.
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+          & powershell -NoProfile -Command 'onecli --version; exit $LASTEXITCODE'
+          if ($LASTEXITCODE -ne 0) { throw 'a new shell does not find onecli' }
+
+      # Piped into iex the script runs in the person's own session, under the
+      # Restricted policy of a new Windows. It works there, and leaves the
+      # session open with its settings, whether it installs or fails.
+      - name: install.ps1 piped into iex
         run: |
           $ErrorActionPreference = 'Continue'
-          Get-Content -Raw scripts/install.ps1 | Invoke-Expression
-          if ($ErrorActionPreference -ne 'Continue') { throw "the script changed the session's ErrorActionPreference" }
-          & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" --version
-          if ($LASTEXITCODE -ne 0) { throw "the installed onecli does not run" }
+          $run = "`$ErrorActionPreference = 'Continue'; Get-Content -Raw scripts/install.ps1 | Invoke-Expression; 'AFTER:' + `$ErrorActionPreference"
+          foreach ($shell in 'powershell', 'pwsh') {
+            Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli" -ErrorAction SilentlyContinue
+            $out = & $shell -NoProfile -ExecutionPolicy Restricted -Command $run 2>&1 | Out-String
+            Write-Host $out
+            if ($out -notmatch 'AFTER:Continue') { throw "$shell closed or changed the session after an install" }
+            & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "$shell did not install onecli" }
 
-      # Windows PowerShell started from PowerShell 7 inherits 7's module path
-      # and cannot load its own script modules (Get-FileHash, Expand-Archive).
-      - name: install.ps1 in Windows PowerShell 5.1 started from PowerShell 7
-        shell: pwsh
+            $env:ONECLI_VERSION = 'not a version'
+            $out = & $shell -NoProfile -ExecutionPolicy Restricted -Command $run 2>&1 | Out-String
+            Remove-Item Env:ONECLI_VERSION
+            Write-Host $out
+            if ($out -notmatch 'Error: ONECLI_VERSION must look like') { throw "$shell did not refuse the bad version" }
+            if ($out -notmatch 'AFTER:Continue') { throw "$shell closed or changed the session after a failure" }
+          }
+
+      # A 32-bit PowerShell on 64-bit Windows says it is x86. The machine is not.
+      - name: install.ps1 in a 32-bit Windows PowerShell
         run: |
-          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli"
-          & powershell -NoProfile -File scripts/install.ps1
-          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed in a 5.1 started from 7" }
-          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\onecli\onecli.exe")) { throw "onecli.exe was not installed" }
+          $out = & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command 'Get-Content -Raw scripts/install.ps1 | Invoke-Expression' | Out-String
+          Write-Host $out
+          if ($out -notmatch 'Detected: windows/amd64' -or $out -notmatch 'installed to') { throw 'the 32-bit shell did not install the amd64 build' }
 
-      - name: install.ps1 refuses a bad version and installs nothing
-        shell: powershell
+      # Git Bash is the shell coding agents use on Windows: install.sh sends
+      # it to install.ps1.
+      - name: install.sh in Git Bash
+        shell: bash
         run: |
-          $env:ONECLI_VERSION = '0.0.0'
-          & powershell -NoProfile -File scripts/install.ps1
-          if ($LASTEXITCODE -eq 0) { throw "a version that does not exist should fail" }
-          $env:ONECLI_VERSION = '3.6.0; calc'
-          & powershell -NoProfile -File scripts/install.ps1
-          if ($LASTEXITCODE -eq 0) { throw "a version with other characters should fail" }
-          exit 0 # the failures above were the expected ones
+          if sh scripts/install.sh 2> err.txt; then exit 1; fi
+          cat err.txt
+          grep -qF 'irm https://onecli.sh/cli/install.ps1 | iex' err.txt
 
-      - name: start.ps1 with a signed-in onecli (5.1 and 7)
-        shell: pwsh
+      # start.ps1 runs the installer with its output hidden: why it failed
+      # must still show.
+      - name: install.ps1 refuses a bad version, and says why under start.ps1
+        run: |
+          $ErrorActionPreference = 'Continue'
+          foreach ($version in '0.0.0', '3.6.0; calc') {
+            $env:ONECLI_VERSION = $version
+            & powershell -NoProfile -File scripts/install.ps1
+            if ($LASTEXITCODE -eq 0) { throw "ONECLI_VERSION=$version was not refused" }
+          }
+          $out = & powershell -NoProfile -Command '& ([scriptblock]::Create((Get-Content -Raw scripts/install.ps1))) *> $null' 2>&1 | Out-String
+          Write-Host $out
+          if ($out -notmatch 'Error: ONECLI_VERSION must look like') { throw 'the reason was hidden with the output' }
+          exit 0
+
+      - name: start.ps1, signed in
         run: |
           # A stand-in onecli: new enough, signed in, pointed at the hosted API.
           $stub = Join-Path $env:RUNNER_TEMP 'stub'
@@ -139,14 +181,56 @@ jobs:
             'exit /b 0'
           ) | Set-Content -Encoding ascii (Join-Path $stub 'onecli.cmd')
           $env:Path = "$stub;$env:Path"
+          $want = 'is already installed', 'You are signed in as ci@example.com', 'Use curl to read https://onecli.sh/docs/quickstart.md', 'already signed in to OneCLI as me: ci@example.com'
           foreach ($shell in 'powershell', 'pwsh') {
-            $out = & $shell -NoProfile -File scripts/start.ps1 -NoAgent 6>&1 | Out-String
-            Write-Host $out
+            $out = & $shell -NoProfile -File scripts/start.ps1 -NoAgent | Out-String
             if ($LASTEXITCODE -ne 0) { throw "start.ps1 failed in $shell" }
-            foreach ($want in 'is already installed', 'You are signed in as ci@example.com', 'Use curl to read https://onecli.sh/docs/quickstart.md', 'already signed in to OneCLI as me: ci@example.com') {
-              if ($out -notmatch [regex]::Escape($want)) { throw "start.ps1 in $shell did not print: $want" }
+            $out += & $shell -NoProfile -Command "Get-Content -Raw scripts/start.ps1 | Invoke-Expression; 'AFTER:' + `$ErrorActionPreference" | Out-String
+            Write-Host $out
+            foreach ($line in $want + 'AFTER:Continue') {
+              if ($out -notmatch [regex]::Escape($line)) { throw "start.ps1 in $shell did not print: $line" }
             }
-            $bad = & $shell -NoProfile -File scripts/start.ps1 -NoAgent -ApiHost 'ftp://example.com' 6>&1 | Out-String
+            & $shell -NoProfile -File scripts/start.ps1 -NoAgent -ApiHost 'ftp://example.com' 2>$null
             if ($LASTEXITCODE -eq 0) { throw "start.ps1 in $shell accepted a bad -ApiHost" }
           }
-          exit 0 # the last failure above was the expected one
+          exit 0
+
+      # The real onecli, not signed in, with an older one first on the PATH:
+      # start.ps1 passes the old one over, and a server that does not answer
+      # stops the setup with the reason, leaving the config as it was.
+      - name: start.ps1, against a server that does not answer
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $old = Join-Path $env:RUNNER_TEMP 'old'
+          New-Item -ItemType Directory -Path $old | Out-Null
+          @('@echo off', 'if "%1"=="--version" echo onecli 3.2.0', 'exit /b 0') | Set-Content -Encoding ascii (Join-Path $old 'onecli.cmd')
+          $env:Path = "$old;$env:Path"
+          $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
+          $before = "$(& $bin config get api-host --json=false)"
+          $out = & powershell -NoProfile -File scripts/start.ps1 -NoOpen -NoAgent -ApiHost 'https://127.0.0.1:9' 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -eq 0 -or $out -notmatch 'Error: sign-in did not finish') { throw 'the setup did not stop with its reason' }
+          if ($out -match '3\.2\.0' -or $out -notmatch 'is already installed') { throw 'the setup did not pass over the old onecli' }
+          if ("$(& $bin config get api-host --json=false)" -ne $before) { throw 'the failed setup changed api-host' }
+          exit 0
+
+  # Windows on ARM gets the arm64 build, also from a 32-bit PowerShell (which
+  # says x86, and keeps its own execution policy: Restricted there). The rest
+  # of the scripts does not depend on the machine, and runs above.
+  windows-scripts-arm64:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: install.ps1 piped into iex, in PowerShell 7 and a 32-bit Windows PowerShell
+        shell: pwsh
+        run: |
+          foreach ($shell in 'pwsh', "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe") {
+            Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli" -ErrorAction SilentlyContinue
+            $out = & $shell -NoProfile -Command 'Get-Content -Raw scripts/install.ps1 | Invoke-Expression' | Out-String
+            Write-Host $out
+            if ($out -notmatch 'Detected: windows/arm64') { throw "$shell did not detect arm64" }
+            & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "$shell did not install an onecli that runs" }
+          }

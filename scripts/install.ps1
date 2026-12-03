@@ -34,16 +34,11 @@ function Install-OneCLI {
     if ($version -notmatch '^\d+(\.\d+)*$') { throw 'ONECLI_VERSION must look like 3.2.0' }
     Write-Host "Version: $version (from ONECLI_VERSION)"
   } else {
-    # The tag the "latest" release link redirects to: no GitHub API call, so
-    # no rate limit.
+    # Asked of onecli.sh, as install.sh does: no GitHub API call, so no rate
+    # limit, and only a release that has this machine's archive.
     Write-Host 'Fetching latest release...'
-    $request = [System.Net.WebRequest]::Create("https://github.com/$repo/releases/latest")
-    $request.Method = 'HEAD'
-    $request.AllowAutoRedirect = $false
-    $response = $request.GetResponse()
-    $location = $response.Headers['Location']
-    $response.Close()
-    if ($location -notmatch '/tag/v(\d+(\.\d+)*)$') { throw 'could not determine latest release' }
+    $latest = try { "$(Invoke-RestMethod -UseBasicParsing -Uri "https://onecli.sh/cli/version?os=windows&arch=$arch")" } catch { '' }
+    if ($latest -notmatch '^v(\d+(\.\d+)*)\s') { throw 'could not determine latest release' }
     $version = $Matches[1]
     Write-Host "Latest version: $version"
   }
@@ -108,12 +103,18 @@ function Install-OneCLI {
   Write-Host "onecli $version installed to $target"
 
   # Ensure the install dir is in PATH: for new terminals (the user PATH) and
-  # for this one.
+  # for this one. The user PATH is read and written as stored, so entries
+  # like %USERPROFILE%\... keep their variables: [Environment]'s own Path
+  # methods would write them back expanded, for good.
   $pathAdded = $false
-  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-  if (-not $userPath) { $userPath = '' }
+  $envKey = 'registry::HKEY_CURRENT_USER\Environment'
+  $userPath = (Get-Item -LiteralPath $envKey).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
   if (($userPath -split ';') -notcontains $installDir) {
-    [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $installDir).TrimStart(';'), 'User')
+    Set-ItemProperty -LiteralPath $envKey -Name Path -Type ExpandString -Value ($userPath.TrimEnd(';') + ';' + $installDir).TrimStart(';')
+    # Setting a user variable through [Environment] tells Windows the
+    # environment changed, so terminals opened from now on see the new PATH.
+    [Environment]::SetEnvironmentVariable('ONECLI_INSTALL', '1', 'User')
+    [Environment]::SetEnvironmentVariable('ONECLI_INSTALL', [NullString]::Value, 'User')
     $pathAdded = $true
     Write-Host 'PATH configured for your user account'
   }
@@ -133,7 +134,6 @@ function Install-OneCLI {
   Write-Host '  Or by hand:'
   Write-Host '  onecli login                    # sign in once: it prints a link to approve in your browser'
   Write-Host '  onecli vaults list              # your vaults and their ids'
-  Write-Host '  onecli items                    # what an agent can use'
   Write-Host ''
   Write-Host '  onecli cannot yet connect an agent that runs on Windows itself. For that, use WSL.'
 
@@ -152,8 +152,9 @@ function Install-OneCLI {
   try {
     Install-OneCLI
   } catch {
-    Write-Host ''
-    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    # On stderr, like install.sh: start.ps1 hides this script's other output,
+    # and the reason still reaches the person.
+    $Host.UI.WriteErrorLine("`nError: $($_.Exception.Message)")
     # Run as a file, the caller needs the exit code. Piped into iex there is
     # no file, and `exit` would close the person's terminal.
     if ($PSCommandPath) { exit 1 }

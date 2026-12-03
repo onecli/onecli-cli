@@ -22,6 +22,11 @@ main() {
   case "$OS" in
     darwin) OS="darwin" ;;
     linux)  OS="linux" ;;
+    mingw*|msys*|cygwin*)
+      echo "Error: on Windows, install onecli from PowerShell:" >&2
+      echo "  irm https://onecli.sh/cli/install.ps1 | iex" >&2
+      exit 1
+      ;;
     *)
       echo "Error: unsupported operating system: $OS" >&2
       exit 1
