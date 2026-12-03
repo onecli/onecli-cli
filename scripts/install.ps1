@@ -71,13 +71,24 @@ function Install-OneCLI {
       $parts = $line -split '\s+'
       if ($parts.Count -ge 2 -and $parts[1] -eq $archive) { $want = $parts[0] }
     }
-    $got = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $tmp $archive)).Hash
+    # Hashed and unpacked with .NET, not Get-FileHash and Expand-Archive: those
+    # are script modules, and Windows PowerShell 5.1 cannot load them when it
+    # was started from PowerShell 7 (it inherits 7's module path).
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead((Join-Path $tmp $archive))
+    try {
+      $got = -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') })
+    } finally {
+      $stream.Close()
+      $sha.Dispose()
+    }
     if (-not $want -or $got -ne $want) {
       throw "$archive does not match its checksum, nothing was installed"
     }
     Write-Host 'Checksum verified'
 
-    Expand-Archive -Path (Join-Path $tmp $archive) -DestinationPath (Join-Path $tmp 'out') -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), (Join-Path $tmp 'out'))
     $binary = Join-Path $tmp 'out\onecli.exe'
     if (-not (Test-Path $binary)) { throw "onecli.exe is not in $archive" }
 

@@ -104,6 +104,16 @@ jobs:
           & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" --version
           if ($LASTEXITCODE -ne 0) { throw "the installed onecli does not run" }
 
+      # Windows PowerShell started from PowerShell 7 inherits 7's module path
+      # and cannot load its own script modules (Get-FileHash, Expand-Archive).
+      - name: install.ps1 in Windows PowerShell 5.1 started from PowerShell 7
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli"
+          & powershell -NoProfile -File scripts/install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed in a 5.1 started from 7" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\onecli\onecli.exe")) { throw "onecli.exe was not installed" }
+
       - name: install.ps1 refuses a bad version and installs nothing
         shell: powershell
         run: |
