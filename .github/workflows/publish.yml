@@ -29,6 +29,11 @@ jobs:
           go-version-file: go.mod
           cache: false # a release builds from nothing another run left behind
 
+      # The tests get a step of their own, with no signing key: test code
+      # and every package it imports run here, so none of it sees the key.
+      - name: Test
+        run: go test ./...
+
       # A key that does not match the one onecli trusts would publish a
       # release no onecli installs: stop before anything is published.
       - name: Check the signing key

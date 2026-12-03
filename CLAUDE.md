@@ -58,9 +58,11 @@ environment, which holds `RELEASE_SIGNING_KEY` (the private half of
 `internal/update/keys/release-1.pem`; `release-2.pem` is its offline
 backup). goreleaser signs `checksums.txt` into `checksums.txt.sig`, and
 `actions/attest` adds build provenance. `onecli update` installs nothing
-without that signature. To rotate the key, ship a release that trusts the
-new public key first, then sign with it. CI's `release` job builds and signs
-a snapshot with a throwaway key on every PR.
+without that signature. Only the key check and goreleaser steps get the key,
+and no repo code runs in them: the tests have a step of their own, so keep
+`go test` out of goreleaser's hooks. To rotate the key, ship a release that
+trusts the new public key first, then sign with it. CI's `release` job
+builds and signs a snapshot with a throwaway key on every PR.
 
 ## Output contract
 

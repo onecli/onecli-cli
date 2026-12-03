@@ -6,7 +6,8 @@ before:
   hooks:
     - go mod tidy
     - go vet ./...
-    - go test ./...
+    # No `go test` here: goreleaser passes its environment, the signing key
+    # included, to every hook. Publish runs the tests in a step of their own.
 
 builds:
   - main: ./cmd/onecli
