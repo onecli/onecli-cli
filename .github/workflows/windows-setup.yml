@@ -34,9 +34,13 @@ jobs:
       fail-fast: false
       matrix:
         shell: [powershell, pwsh]
+    # Every step runs in the shell under test, started the way a person
+    # starts it (a step cannot name its shell from the matrix; this can).
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - name: irm https://onecli.sh/start.ps1 | iex
-        shell: ${{ matrix.shell }}
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'start.log'
           $setup = Start-Process ${{ matrix.shell }} -PassThru -NoNewWindow `
@@ -61,7 +65,6 @@ jobs:
           exit 0
 
       - name: The installed onecli runs, and is on the user PATH
-        shell: ${{ matrix.shell }}
         run: |
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\onecli'
           $bin = Join-Path $dir 'onecli.exe'
@@ -75,7 +78,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'a new shell does not find onecli' }
 
       - name: Not signed in is reported as such, not as a crash
-        shell: ${{ matrix.shell }}
         run: |
           $bin = Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe'
           $ErrorActionPreference = 'Continue' # 5.1 turns a native command's stderr into an error otherwise
@@ -88,7 +90,6 @@ jobs:
           exit 0
 
       - name: A second run finds the install and does not download again
-        shell: ${{ matrix.shell }}
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'again.log'
           $env:Path = "$env:LOCALAPPDATA\Programs\onecli;$env:Path"
