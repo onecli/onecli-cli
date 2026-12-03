@@ -18,6 +18,11 @@ package cli
 // network has no IPv6 route) and `appleevent-fetch` (macOS TCC denies
 // Apple Events independently of our sandbox). Both were reporting "ok"
 // while proving nothing. They now carry preconditions and skip honestly.
+//
+// With no rules, every escape really happens, so the test runs them in a
+// throwaway home (throwawayHome): run against the real one, the
+// global-git-hookspath escape once turned off git hooks in every repo on
+// the developer's machine.
 
 import (
 	"os"
@@ -29,6 +34,7 @@ func TestProbesCanDetectHoles(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
 		t.Skip("sandbox-exec not available")
 	}
+	throwawayHome(t)
 
 	// A profile that denies nothing: every escape must work here.
 	const permissive = "(version 1)\n(allow default)\n"
