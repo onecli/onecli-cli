@@ -113,6 +113,7 @@ jobs:
           $env:ONECLI_VERSION = '3.6.0; calc'
           & powershell -NoProfile -File scripts/install.ps1
           if ($LASTEXITCODE -eq 0) { throw "a version with other characters should fail" }
+          exit 0 # the failures above were the expected ones
 
       - name: start.ps1 with a signed-in onecli (5.1 and 7)
         shell: pwsh
@@ -138,3 +139,4 @@ jobs:
             $bad = & $shell -NoProfile -File scripts/start.ps1 -NoAgent -ApiHost 'ftp://example.com' 6>&1 | Out-String
             if ($LASTEXITCODE -eq 0) { throw "start.ps1 in $shell accepted a bad -ApiHost" }
           }
+          exit 0 # the last failure above was the expected one
