@@ -1,0 +1,24 @@
+name: Windows debug
+on:
+  pull_request:
+    branches: [main]
+    paths: [".github/workflows/windows-debug.yml"]
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: windows-latest
+    steps:
+      - name: install.ps1 from the site, as a block, in 5.1
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          powershell -NoProfile -Command "`$t = irm https://onecli.sh/cli/install.ps1; Write-Host ('type=' + `$t.GetType().FullName + ' len=' + `$t.Length + ' first=' + [int][char]`$t[0]); & ([scriptblock]::Create(`$t))"
+          exit 0
+      - name: the same with errors stopping and output hidden, as start.ps1 does
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli" -ErrorAction SilentlyContinue
+          powershell -NoProfile -Command "`$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; `$t = Invoke-RestMethod -UseBasicParsing -Uri https://onecli.sh/cli/install.ps1; try { & ([scriptblock]::Create(`$t)) *> `$env:TEMP\i.log } catch { Write-Host ('CAUGHT: ' + `$_) }; Get-Content `$env:TEMP\i.log; Test-Path `$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
+          exit 0
