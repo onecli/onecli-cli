@@ -195,21 +195,23 @@ jobs:
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Programs\onecli"
           exit 0
 
-      # onecli keeps itself up to date: on Windows that means replacing an
-      # .exe that is running.
-      - name: onecli update, from 3.5.0
+      # onecli keeps itself up to date (onecli update, from 3.6.0 on). With the
+      # latest already installed there is nothing to replace: this checks the
+      # command reaches the release, checks its signature and says so. The
+      # swap of a running .exe can only be checked once a newer release exists.
+      - name: onecli update on the latest
         run: |
           $ErrorActionPreference = 'Continue'
           $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
-          $env:ONECLI_VERSION = '3.5.0'
           & powershell -NoProfile -File scripts/install.ps1 | Out-Null
-          Remove-Item Env:ONECLI_VERSION
-          & $bin update 2>&1 | Out-String | Write-Host
+          $before = (& $bin --version) | Out-String
+          $out = & $bin update 2>&1 | Out-String
           $code = $LASTEXITCODE
+          Write-Host $out
           $after = (& $bin --version) | Out-String
-          Write-Host "update exit code: $code, version after: $after"
+          Write-Host "update exit code: $code, before: $before after: $after"
           if ($code -ne 0) { throw 'onecli update failed on Windows' }
-          if ($after -match '3\.5\.0') { throw 'onecli update left 3.5.0 in place' }
+          if ($after -ne $before) { throw 'onecli update changed the version though it was the latest' }
           exit 0
 
       # An onecli that is running cannot be overwritten on Windows.
