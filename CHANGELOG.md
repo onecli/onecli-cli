@@ -1,5 +1,13 @@
 # Changelog
 
+## [3.6.0](https://github.com/onecli/onecli-cli/compare/v3.5.0...v3.6.0) (2026-12-03)
+
+
+### Features
+
+* **help:** list demo as a preview and point agents to llms.txt and auth.md ([#153](https://github.com/onecli/onecli-cli/issues/153)) ([e6c5347](https://github.com/onecli/onecli-cli/commit/e6c5347803032d42cfe933baa15d78a48ec752a9))
+* **update:** onecli keeps itself up to date, installing only releases signed by a OneCLI key ([#151](https://github.com/onecli/onecli-cli/issues/151)) ([4b3bf62](https://github.com/onecli/onecli-cli/commit/4b3bf627329406a4724d755f847a926a1db8cf4d))
+
 ## [3.5.0](https://github.com/onecli/onecli-cli/compare/v3.4.0...v3.5.0) (2026-12-02)
 
 
