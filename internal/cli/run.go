@@ -248,6 +248,15 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
 		}
 
+		// Claude Code with no login of its own stops at "Not logged in"
+		// before any call. It gets a placeholder sign-in, so its calls go
+		// out and the gateway puts the vault's credential on them.
+		if agentFramework == "claude" {
+			if home, err := os.UserHomeDir(); err == nil {
+				env = claudeGatewayLogin(env, home)
+			}
+		}
+
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
 		// HTTPS_PROXY and show a native auth dialog. Inject proxy credentials
 		// into the app's VS Code-style settings.json instead.
