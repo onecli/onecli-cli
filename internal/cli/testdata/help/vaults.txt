@@ -7,6 +7,7 @@ Usage:
 Commands:
   list    List every vault you can use
   get     Show one vault
+  use     Pick the vault your sign-in uses by default
   create  Make a vault
   rename  Rename a vault
   delete  Delete a vault, its items and its agents

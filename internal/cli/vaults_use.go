@@ -45,7 +45,8 @@ A command takes the first it finds: --vault, ONECLI_VAULT, the nearest
 .onecli.json, then this default. With none and one vault you can use, it
 uses that one.
 
---unset removes the saved vault. ` + vaultArgHelp,
+--unset removes the saved vault.
+` + vaultArgHelp,
 		Example: `  onecli vaults use Production
   onecli vaults use team-keys --here
   onecli vaults use --unset`,

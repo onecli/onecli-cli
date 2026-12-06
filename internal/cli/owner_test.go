@@ -635,6 +635,7 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 		{name: "guessed from Claude Code", env: "CLAUDECODE", want: `{"kind":"claude"}`},
 		{name: "--kind wins", env: "CLAUDECODE", args: []string{"--kind", "codex"}, want: `{"kind":"codex"}`},
 		{name: "unknown sends no body", want: ""},
+		{name: "--use-only asks for a use-only key", args: []string{"--use-only"}, want: `{"use_only":true}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

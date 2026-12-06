@@ -6,6 +6,11 @@ knows, then replaces itself with the agent.
 A person runs it once, to start an agent session. Inside the session, the
 agent uses 'onecli exec' to send one command through the gateway.
 
+Signed in with 'onecli login' and no agent connected here (or with
+--vault), the agent runs through a vault you can use, picked as for
+'onecli exec'. Its proxy is a local one that adds a short-lived credential
+for the vault, renewed as needed; the agent never holds it.
+
 With --enforce, the agent runs in an OS sandbox whose only way out is the
 gateway, so no call can skip it. Check that sandbox with
 'onecli sandbox audit'.
@@ -15,6 +20,7 @@ Usage:
 
 Examples:
   onecli run -- claude
+  onecli run --vault Production -- claude
   onecli run --enforce -- codex
   onecli run --dry-run -- opencode
 
@@ -29,6 +35,8 @@ Flags:
       --gateway host:port   The gateway's host:port (default: from the API
                             host)
       --no-ca               Do not write or set the OneCLI certificate
+      --vault vault         Use this vault with your sign-in, not a
+                            connected agent (id, name or slug)
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

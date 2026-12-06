@@ -329,6 +329,7 @@ func agentEnv(t *testing.T) (home, dir string) {
 	t.Setenv(agentenv.HomeVar, dir)
 	t.Setenv(agentenv.ProfileVar, filepath.Join(home, ".profile"))
 	t.Setenv(agentenv.CredentialVar, "")
+	t.Setenv(vaultEnvVar, "")
 	t.Setenv("SSL_CERT_FILE", "")
 	t.Setenv("ONECLI_API_HOST", "")
 	t.Setenv("ONECLI_API_KEY", "")

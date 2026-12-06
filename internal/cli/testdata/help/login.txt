@@ -11,11 +11,17 @@ it from standard input, so it is not in your shell history.
 The browser sign-in says which agent signs in (--kind, else guessed from
 the environment), so the dashboard can name the key: "Dana's Claude".
 
+With --use-only, the key you approve can only use vaults: run commands
+through them ('onecli exec --vault <vault> -- ...'), and manage nothing.
+
+Signing in again removes the vault sessions saved on this machine.
+
 Usage:
   onecli login [flags]
 
 Examples:
   onecli login
+  onecli login --use-only
   onecli login --no-open
   onecli login --no-open --kind codex
   printf '%s' "$ONECLI_KEY" | onecli login --api-key -
@@ -29,6 +35,8 @@ Flags:
       --no-open            Print the sign-in link without opening a browser
       --timeout duration   How long to wait for the browser sign-in
                            (default 5m0s)
+      --use-only           Ask for a key that can only use vaults, not
+                           manage them
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

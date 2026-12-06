@@ -18,7 +18,7 @@ Agent commands (run them where the agent runs):
 
 Owner commands (sign in first with onecli login):
   login       Sign in with your browser
-  logout      Remove the stored key
+  logout      Remove the stored key and vault sessions
   whoami      Show who you are signed in as
   vaults      Manage vaults and their items
   agents      Manage connected agents
