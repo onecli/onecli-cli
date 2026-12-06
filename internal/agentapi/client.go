@@ -268,6 +268,36 @@ func (c *Client) Connect(ctx context.Context, token, held string, in ConnectInpu
 	return a, status == http.StatusCreated, err
 }
 
+// SessionInput is the body of a vault session request: labels for the
+// machine it runs on, as connect sends them. All are optional.
+type SessionInput struct {
+	Host    string `json:"host,omitempty"`
+	Runtime string `json:"runtime,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+}
+
+// Session is a vault session: a short-lived agent credential for one
+// vault, minted for a signed-in person's key.
+type Session struct {
+	AgentID    string  `json:"agentId"`
+	VaultID    string  `json:"vaultId"`
+	Credential string  `json:"credential"`
+	ExpiresAt  string  `json:"expiresAt"`
+	Gateway    Gateway `json:"gateway"`
+}
+
+// StartSession exchanges a person's key for a vault session:
+// POST /v2/vaults/{id}/sessions.
+func (c *Client) StartSession(ctx context.Context, key, vaultID string, in SessionInput) (Session, error) {
+	status, body, err := c.do(ctx, request{
+		method: http.MethodPost, path: "/v2/vaults/" + url.PathEscape(vaultID) + "/sessions", bearer: key, body: in,
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return decode[Session](status, body)
+}
+
 // Signup is a started sign-up.
 type Signup struct {
 	ID              string `json:"id"`

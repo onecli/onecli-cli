@@ -17,6 +17,7 @@ const (
 	apiKeyVar  = "ONECLI_API_KEY"
 	apiHostVar = "ONECLI_API_HOST"
 	agentVar   = "ONECLI_AGENT"
+	vaultVar   = "ONECLI_VAULT"
 
 	envProduction = "production"
 	envDev        = "dev"
@@ -84,6 +85,22 @@ func Agent() string {
 	return cfg["agent"]
 }
 
+// VaultFromEnv is the vault ONECLI_VAULT names, or "".
+func VaultFromEnv() string {
+	return os.Getenv(vaultVar)
+}
+
+// DefaultVault is the vault 'onecli vaults use' saved in the config file,
+// or "". ONECLI_VAULT and a project's .onecli.json come before it; the
+// caller weighs those.
+func DefaultVault() string {
+	cfg, err := readConfig()
+	if err != nil {
+		return ""
+	}
+	return cfg["vault"]
+}
+
 // UpdateMode is what the CLI does about newer releases on its own.
 // Precedence: ONECLI_UPDATE env var > config file > auto. A value that is
 // not a mode turns updates off: whoever set it meant to change them, and
@@ -146,6 +163,7 @@ var validKeys = map[string]func(string) error{
 	"project":  nil,
 	"agent":    validate.ResourceID,
 	"update":   validateUpdateMode,
+	"vault":    validateVaultRef,
 }
 
 // configDefaults maps each config key to its default value.
@@ -154,6 +172,7 @@ var configDefaults = map[string]string{
 	"project":  "",
 	"agent":    "",
 	"update":   string(update.Auto),
+	"vault":    "",
 }
 
 // validateURL takes a plain http(s) URL: no user part, query or fragment,
@@ -167,6 +186,15 @@ func validateURL(u string) error {
 		return fmt.Errorf("must be a plain URL like https://onecli.example.com")
 	}
 	return nil
+}
+
+// validateVaultRef takes a vault id, name or slug: no control characters,
+// at most 255 bytes.
+func validateVaultRef(v string) error {
+	if v == "" || len(v) > 255 {
+		return fmt.Errorf("must be a vault id, name or slug of 1 to 255 characters")
+	}
+	return validate.NoControlChars(v)
 }
 
 // validateUpdateMode takes auto, notify or off.
@@ -278,5 +306,22 @@ func SetConfigValue(key, value string) error {
 		cfg = configData{}
 	}
 	cfg[key] = value
+	return writeConfig(cfg)
+}
+
+// UnsetConfigValue removes a config key, so its default applies again.
+// Returns ErrUnknownConfigKey for unrecognized keys.
+func UnsetConfigValue(key string) error {
+	if _, ok := validKeys[key]; !ok {
+		return fmt.Errorf("%w: %s", ErrUnknownConfigKey, key)
+	}
+	cfg, err := readConfig()
+	if err != nil {
+		return err
+	}
+	if _, ok := cfg[key]; !ok {
+		return nil
+	}
+	delete(cfg, key)
 	return writeConfig(cfg)
 }

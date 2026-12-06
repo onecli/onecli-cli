@@ -1,0 +1,475 @@
+package cli
+
+// Vault sessions: a person signed in with `onecli login` (or
+// ONECLI_API_KEY) runs agent commands through a vault they can use, with
+// no `onecli connect`. The key is exchanged for a short-lived agent
+// credential for that vault (POST /v2/vaults/{id}/sessions), cached in the
+// credentials folder (internal/vaultsession), and only ever handed to the
+// loopback forwarder: a command run through it never holds it.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/agentapi"
+	"github.com/onecli/onecli-cli/v3/internal/agentenv"
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/vaultsession"
+	"github.com/spf13/cobra"
+)
+
+const (
+	// vaultEnvVar names the vault a sign-in uses; a session's commands get
+	// it, so a nested onecli uses the same vault.
+	vaultEnvVar = "ONECLI_VAULT"
+	// projectFileName holds a project's vault: {"vault": "<slug or id>"}.
+	projectFileName = ".onecli.json"
+	// gatewayUser is the user name the gateway proxy credential goes with.
+	gatewayUser = "x"
+)
+
+// Variables that carry the session forwarder's settings to the helper
+// `onecli run` forks (run_forwarder.go). The password is per run; the rest
+// say which session to renew.
+const (
+	forwarderPasswordEnv = "ONECLI_FORWARDER_PASSWORD"
+	sessionAPIEnv        = "ONECLI_SESSION_API"
+	sessionRefEnv        = "ONECLI_SESSION_VAULT_REF"
+	sessionVaultIDEnv    = "ONECLI_SESSION_VAULT_ID"
+	sessionVaultNameEnv  = "ONECLI_SESSION_VAULT_NAME"
+)
+
+// addSessionVaultFlag adds the optional --vault of an agent command.
+func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
+	cmd.Flags().StringVar(vault, "vault", "", "Use this `vault` with your sign-in, not a connected agent (id, name or slug)")
+}
+
+// actionSignIn is the next step when this place has no way in at all.
+const actionSignIn = "sign in: 'onecli login'; or connect an agent: 'onecli connect <connect-token>'"
+
+// useSession picks how an agent command gets its credential. A vault named
+// with --vault or ONECLI_VAULT means the person's sign-in; else an agent
+// credential on this machine (agent.env, ONECLI_AGENT_CREDENTIAL) is used
+// as before; else a stored key means the sign-in with the vault it picks.
+func (f *Factory) useSession(vaultFlag string) (bool, error) {
+	if vaultFlag != "" || f.Getenv(vaultEnvVar) != "" {
+		return true, nil
+	}
+	if hasAgentCredential() {
+		return false, nil
+	}
+	if f.PersonKey() != "" {
+		return true, nil
+	}
+	return false, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+		msg: "not signed in and no agent credential: ONECLI_AGENT_CREDENTIAL is not set and no agent.env was found", action: actionSignIn}
+}
+
+// namedVault is the vault the person named, nearest first: --vault,
+// ONECLI_VAULT, the .onecli.json nearest the working folder, then the
+// config default. "" when none names one.
+func (f *Factory) namedVault(flag string) (string, error) {
+	if flag != "" {
+		return flag, nil
+	}
+	if v := f.Getenv(vaultEnvVar); v != "" {
+		return v, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("reading the working folder: %w", err)
+	}
+	if v, err := projectVault(wd); v != "" || err != nil {
+		return v, err
+	}
+	return config.DefaultVault(), nil
+}
+
+// projectVault is the vault of the .onecli.json nearest dir, walking up to
+// the root, or "" with none.
+func projectVault(dir string) (string, error) {
+	for {
+		path := filepath.Join(dir, projectFileName)
+		data, err := os.ReadFile(path)
+		if err == nil {
+			var p struct {
+				Vault string `json:"vault"`
+			}
+			if json.Unmarshal(data, &p) != nil {
+				return "", validationErr(path + " is not valid JSON: it should be {\"vault\": \"<vault>\"}")
+			}
+			if p.Vault != "" {
+				return p.Vault, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", nil
+		}
+		dir = parent
+	}
+}
+
+// sessionSource gives out the current session for one vault, minting a new
+// one through the cache when it runs low. It is safe to share between
+// goroutines: the forwarder asks it on each new connection.
+type sessionSource struct {
+	f   *Factory
+	key string
+	// store is the cache; nil when the key has no id to file sessions
+	// under, so each run mints its own.
+	store *vaultsession.Store
+	id    vaultsession.Key
+	// vaultID and vaultName are set once the vault is known; until then
+	// resolve finds it.
+	vaultID, vaultName string
+	resolve            func(context.Context) (api.Vault, error)
+
+	mu  sync.Mutex
+	cur vaultsession.Session
+}
+
+// newSessionSource is the source for the vault named ref (or
+// vaultsession.Implicit) with the person's key.
+func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
+	s := &sessionSource{f: f, key: key, id: vaultsession.Key{API: f.APIHost(), TokenID: vaultsession.TokenID(key), Vault: ref}}
+	if s.id.TokenID != "" {
+		dir, err := config.CredentialsDir()
+		if err != nil {
+			return nil, err
+		}
+		s.store = vaultsession.NewStore(dir)
+	}
+	return s, nil
+}
+
+// cached is the stored session, when one is still fresh. No network call.
+func (s *sessionSource) cached() (vaultsession.Session, bool) {
+	if s.store == nil {
+		return vaultsession.Session{}, false
+	}
+	return s.store.Lookup(s.id)
+}
+
+// Session is the current session, renewed when it runs low.
+func (s *sessionSource) Session(ctx context.Context) (vaultsession.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur.Credential != "" && s.cur.Fresh() {
+		return s.cur, nil
+	}
+	var sess vaultsession.Session
+	var err error
+	if s.store == nil {
+		sess, err = s.mint(ctx)
+		sess.Key = s.id
+	} else {
+		sess, err = s.store.Get(ctx, s.id, s.mint)
+	}
+	if err != nil {
+		return vaultsession.Session{}, err
+	}
+	s.cur, s.vaultID, s.vaultName = sess, sess.VaultID, sess.VaultName
+	return sess, nil
+}
+
+// Upstream is the gateway with the current session's credential, for the
+// forwarder.
+func (s *sessionSource) Upstream(ctx context.Context) (localproxy.Upstream, error) {
+	sess, err := s.Session(ctx)
+	if err != nil {
+		return localproxy.Upstream{}, err
+	}
+	return localproxy.Gateway(sess.Gateway.Scheme, sess.Gateway.Address, gatewayUser, sess.Credential)
+}
+
+// mint exchanges the key for a new session: the vault is found first if
+// not known yet, then the session is asked for, then the gateway's
+// certificate is fetched once, so a reused session needs no call at all.
+func (s *sessionSource) mint(ctx context.Context) (vaultsession.Session, error) {
+	if s.vaultID == "" {
+		v, err := s.resolve(ctx)
+		if err != nil {
+			return vaultsession.Session{}, err
+		}
+		s.vaultID, s.vaultName = v.ID, v.Name
+	}
+	f := s.f
+	client := agentapi.New(f.APIHost())
+	host, _ := os.Hostname()
+	got, err := client.StartSession(ctx, s.key, s.vaultID, agentapi.SessionInput{
+		Host: host, Runtime: f.detectRuntime(), Kind: f.agentKind(""),
+	})
+	if err != nil {
+		return vaultsession.Session{}, sessionFail(err)
+	}
+	expires, err := time.Parse(time.RFC3339, got.ExpiresAt)
+	if err != nil {
+		return vaultsession.Session{}, errors.New("the server's answer had an expiry that is not an ISO 8601 time")
+	}
+	pem, err := f.fetchCA(ctx, client)
+	if err != nil {
+		return vaultsession.Session{}, fmt.Errorf("could not get the gateway's certificate: %w", err)
+	}
+	sess := vaultsession.Session{
+		AgentID: got.AgentID, VaultID: got.VaultID, VaultName: s.vaultName, Credential: got.Credential,
+		ExpiresAt: expires, Gateway: vaultsession.Gateway(got.Gateway), CAPEM: string(pem),
+	}
+	if sess.VaultID == "" {
+		sess.VaultID = s.vaultID
+	}
+	if err := sess.Check(); err != nil {
+		return vaultsession.Session{}, err
+	}
+	return sess, nil
+}
+
+// sessionFail maps a refused session onto a CLI error.
+func sessionFail(err error) error {
+	var e *agentapi.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	switch e.StatusCode {
+	case http.StatusUnprocessableEntity:
+		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: e.Message,
+			action: "your key expires in a few minutes: run 'onecli login'"}
+	case http.StatusForbidden:
+		return &cliError{code: exitcode.CodeForbidden, exit: exitcode.Forbidden, msg: e.Message,
+			action: "sign in with a key that may use vaults: 'onecli login'"}
+	}
+	return ownerFail(err)
+}
+
+// openSession resolves the vault the person means and returns its session
+// source with a current session: from the cache when one is fresh (no
+// network call), else minted. It says on stderr which vault is used.
+func (f *Factory) openSession(ctx context.Context, vaultFlag string) (*sessionSource, vaultsession.Session, error) {
+	src, err := f.sessionSourceFor(ctx, vaultFlag)
+	if err != nil {
+		return nil, vaultsession.Session{}, err
+	}
+	sess, err := src.Session(ctx)
+	if err != nil {
+		return nil, vaultsession.Session{}, err
+	}
+	f.Printer().Stderr("Using vault " + output.Clean(sess.VaultName))
+	return src, sess, nil
+}
+
+// sessionSourceFor is the session source for the vault the person means:
+// the one they named (see namedVault), else the only one their key can
+// use. With several, a person at a terminal picks one for this run.
+func (f *Factory) sessionSourceFor(ctx context.Context, vaultFlag string) (*sessionSource, error) {
+	key, err := f.ownerKey()
+	if err != nil {
+		return nil, err
+	}
+	ref, err := f.namedVault(vaultFlag)
+	if err != nil {
+		return nil, err
+	}
+	client := api.New(f.APIHost(), key)
+	if ref != "" {
+		src, err := f.newSessionSource(key, ref)
+		if err != nil {
+			return nil, err
+		}
+		src.resolve = func(ctx context.Context) (api.Vault, error) { return resolveVault(ctx, client, ref) }
+		return src, nil
+	}
+	src, err := f.newSessionSource(key, vaultsession.Implicit)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := src.cached(); ok {
+		return src, nil
+	}
+	v, picked, err := f.onlyVault(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	if picked {
+		// A pick holds for this run only: it is filed under the vault, not
+		// as the implicit one.
+		if src, err = f.newSessionSource(key, v.ID); err != nil {
+			return nil, err
+		}
+	}
+	src.vaultID, src.vaultName = v.ID, v.Name
+	return src, nil
+}
+
+// onlyVault is the one vault the key can use. With several, a person at a
+// terminal picks one (picked is true); anyone else gets a CONFLICT that
+// lists them and says how to name one.
+func (f *Factory) onlyVault(ctx context.Context, client *api.Client) (api.Vault, bool, error) {
+	first, err := client.FirstVaults(ctx, 2)
+	if err != nil {
+		return api.Vault{}, false, ownerFail(err)
+	}
+	switch len(first) {
+	case 0:
+		return api.Vault{}, false, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+			msg: "your key cannot use any vault", action: "ask for access to a vault, then try again"}
+	case 1:
+		return first[0], false, nil
+	}
+	vaults, err := client.Vaults(ctx)
+	if err != nil {
+		return api.Vault{}, false, ownerFail(err)
+	}
+	if !f.canPrompt() {
+		names := make([]string, 0, len(vaults))
+		for _, v := range vaults {
+			names = append(names, output.Clean(v.Name)+" ("+v.ID+")")
+		}
+		return api.Vault{}, false, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
+			msg: "your key can use several vaults: " + strings.Join(names, ", "),
+			action: "name one: --vault <vault>, or ONECLI_VAULT=<vault>, or save it: " +
+				"'onecli vaults use <vault>' (add --here for this folder only)"}
+	}
+	v, err := f.pickVault(vaults)
+	return v, err == nil, err
+}
+
+// pickVault asks the person at the terminal which vault to use this run.
+func (f *Factory) pickVault(vaults []api.Vault) (api.Vault, error) {
+	var b strings.Builder
+	b.WriteString("Your key can use several vaults. Pick one for this run:\n")
+	for i, v := range vaults {
+		fmt.Fprintf(&b, "  %d) %s (%s)\n", i+1, output.Clean(v.Name), v.ID)
+	}
+	fmt.Fprintf(&b, "Vault [1-%d]: ", len(vaults))
+	_, _ = fmt.Fprint(f.Streams.Err, b.String())
+	line, err := f.Streams.ReadLine()
+	if err != nil {
+		return api.Vault{}, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || n < 1 || n > len(vaults) {
+		return api.Vault{}, validationErr(fmt.Sprintf("pick a number from 1 to %d", len(vaults)))
+	}
+	v := vaults[n-1]
+	f.Printer().Stderr("Tip: to use it here without asking, run: onecli vaults use " + vaultRef(v) + " --here")
+	return v, nil
+}
+
+// vaultRef is how a saved setting names a vault: its slug, else its id.
+func vaultRef(v api.Vault) string {
+	if v.Slug != nil && *v.Slug != "" {
+		return *v.Slug
+	}
+	return v.ID
+}
+
+// sessionRunConfig is the gateway configuration of a command run through
+// the forwarder at proxyURL, in the shape run and exec build the child's
+// environment from: the proxy at the forwarder, no credential, and
+// ONECLI_VAULT, so a nested onecli uses the same vault. With withCA, the
+// session's cached certificate is trusted.
+func sessionRunConfig(sess vaultsession.Session, proxyURL string, withCA bool) *api.ContainerConfig {
+	noProxy := agentenv.Settings{APIHost: sess.API}.NoProxy()
+	cfg := &api.ContainerConfig{Env: map[string]string{
+		"NODE_USE_ENV_PROXY": "1",
+		vaultEnvVar:          sess.VaultID,
+	}}
+	for _, kv := range agentenv.ProxyPairs(proxyURL, noProxy) {
+		cfg.Env[kv[0]] = kv[1]
+	}
+	if withCA {
+		cfg.CACertificate = sess.CAPEM
+	}
+	return cfg
+}
+
+// sessionChildEnv is the environment of a command run in a session: no
+// agent credential or agent ids from this shell, since the command must not
+// hold one and they would name another agent.
+func sessionChildEnv(cfg *api.ContainerConfig, caPath string) []string {
+	env := childEnv(cfg, caPath, true)
+	for _, k := range []string{agentenv.CredentialVar, "ONECLI_AGENT_ID", "ONECLI_VAULT_ID"} {
+		env = stripKey(env, k)
+	}
+	return env
+}
+
+// localProxyURL is the URL a command uses for the forwarder on port.
+func localProxyURL(password string, port uint16) string {
+	return "http://" + localproxy.Username + ":" + password + "@127.0.0.1:" + strconv.Itoa(int(port))
+}
+
+// sessionForwarderServer is the session helper's forwarder, from what the
+// parent passed in its environment (see spawnSessionForwarder).
+func sessionForwarderServer(f *Factory) (*localproxy.Server, error) {
+	host, ref, id := os.Getenv(sessionAPIEnv), os.Getenv(sessionRefEnv), os.Getenv(sessionVaultIDEnv)
+	password := os.Getenv(forwarderPasswordEnv)
+	if host == "" || ref == "" || id == "" || password == "" {
+		return nil, errors.New("the session forwarder was started without its settings")
+	}
+	f.APIHost = func() string { return host }
+	key, err := f.ownerKey()
+	if err != nil {
+		return nil, err
+	}
+	src, err := f.newSessionSource(key, ref)
+	if err != nil {
+		return nil, err
+	}
+	src.vaultID, src.vaultName = id, os.Getenv(sessionVaultNameEnv)
+	return &localproxy.Server{Upstream: src.Upstream, Password: password}, nil
+}
+
+// spawnSessionForwarder starts the detached session helper for src, which
+// asks for a password, and returns its port.
+func spawnSessionForwarder(src *sessionSource, password string) (uint16, error) {
+	return spawnForwarder(sessionForwarderFlag, []string{
+		forwarderPasswordEnv + "=" + password,
+		sessionAPIEnv + "=" + src.id.API,
+		sessionRefEnv + "=" + src.id.Vault,
+		sessionVaultIDEnv + "=" + src.vaultID,
+		sessionVaultNameEnv + "=" + src.vaultName,
+	})
+}
+
+// vaultLabel names the vault for a dry run, without a mint: the cached
+// session's vault, else the one found, else the reference as given.
+func (s *sessionSource) vaultLabel() string {
+	if c, ok := s.cached(); ok {
+		return c.VaultName
+	}
+	if s.vaultName != "" {
+		return s.vaultName
+	}
+	return s.id.Vault
+}
+
+// sessionConfig opens the vault session for run and starts the detached
+// forwarder the agent's proxy points at, with a fresh password for this
+// run. The forwarder renews the session through the cache on its own.
+func (c *runOptions) sessionConfig(ctx context.Context) (*api.ContainerConfig, error) {
+	src, sess, err := c.f.openSession(ctx, c.Vault)
+	if err != nil {
+		return nil, err
+	}
+	password := rand.Text()
+	port, err := spawnSessionForwarder(src, password)
+	if err != nil {
+		return nil, fmt.Errorf("could not start the local proxy: %w", err)
+	}
+	return sessionRunConfig(sess, localProxyURL(password, port), !c.NoCA), nil
+}

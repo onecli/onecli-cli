@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 // The /v2 owner routes: what a person reaches with an API key. No type here
@@ -236,6 +237,16 @@ func esc(id string) string { return url.PathEscape(id) }
 // Vaults lists every vault the person can use.
 func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	return listAll[Vault](ctx, c, "/v2/vaults", nil)
+}
+
+// FirstVaults reads one page of at most n vaults: enough to tell whether
+// the key can use none, one or several.
+func (c *Client) FirstVaults(ctx context.Context, n int) ([]Vault, error) {
+	var page struct {
+		Data []Vault `json:"data"`
+	}
+	err := c.do(ctx, request{method: http.MethodGet, path: "/v2/vaults?limit=" + strconv.Itoa(n)}, &page)
+	return page.Data, err
 }
 
 // Vault reads one vault.

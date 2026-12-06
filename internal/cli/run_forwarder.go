@@ -1,68 +1,55 @@
 package cli
 
-// The enforce-mode auth forwarder: a tiny loopback proxy that lets Claude
-// Code's OS sandbox (Seatbelt/bubblewrap) route ALL sandboxed Bash egress
-// through the OneCLI gateway.
+// The detached forwarder helpers of `onecli run`. run execs the agent in
+// place (same PID), so a loopback forwarder (internal/localproxy) that must
+// outlive this process image is forked FIRST as a detached copy of this
+// binary holding the pre-bound listener as FD 3. It watches its parent PID
+// (which becomes the agent after exec) and exits when the agent does. What
+// it needs comes through the environment, never argv: argv shows in `ps`.
 //
-// Why it exists: the sandbox's `network.httpProxyPort` setting takes a bare
-// localhost port with no credential support, while the gateway requires the
-// agent's aoc_ token as proxy credentials. This forwarder bridges the two:
-// it accepts unauthenticated connections from loopback ONLY, injects
-// `Proxy-Authorization`, and pipes bytes to the real gateway.
+// Two helpers use this:
 //
-// Lifecycle mirrors the exec model of `onecli run`: run.go execs the agent
-// in-place (same PID), so the forwarder is forked FIRST as a detached
-// child holding the pre-bound listener FD, watches its parent PID (which
-// becomes the agent after exec), and exits when the agent does.
+//   - enforce (`run --enforce`): the agent's OS sandbox takes a bare
+//     localhost port with no credential support, so this forwarder takes
+//     no password and adds the gateway proxy credential itself.
+//   - session (`run` with a person's sign-in, run_session.go): the agent's
+//     proxy points here with a per-run password, and the forwarder adds the
+//     vault session's credential, renewed through the session cache.
 
 import (
-	"bufio"
-	"encoding/base64"
+	"context"
+	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 )
 
 const (
 	enforceForwarderFlag = "__enforce-forwarder"
-	// Env var carrying the gateway proxy URL (with credentials) to the
-	// forwarder child. Env, not argv: argv is world-readable in `ps`.
-	enforceProxyURLEnv    = "ONECLI_ENFORCE_PROXY_URL"
-	enforceParentPollTime = 2 * time.Second
-	enforceDialTimeout    = 10 * time.Second
+	sessionForwarderFlag = "__session-forwarder"
+	// enforceProxyURLEnv carries the gateway proxy URL (with credentials)
+	// to the enforce forwarder.
+	enforceProxyURLEnv = "ONECLI_ENFORCE_PROXY_URL"
+	parentPollTime     = 2 * time.Second
 )
 
-// spawnEnforceForwarder binds a loopback listener, forks a detached copy of
-// this binary in forwarder mode (passing the listener as FD 3), and returns
-// the bound port. Must be called BEFORE syscall.Exec. Unlike best-effort
-// helpers, a failure here is returned: --enforce promises enforcement, and
-// a missing forwarder would mean the sandbox has no route to the gateway.
-func spawnEnforceForwarder(gatewayProxyURL string) (uint16, error) {
-	if gatewayProxyURL == "" {
-		return 0, fmt.Errorf("no gateway proxy URL in the resolved environment")
-	}
-	if _, _, err := parseGatewayProxy(gatewayProxyURL); err != nil {
+// spawnForwarder binds a loopback listener, forks a detached copy of this
+// binary as the helper named by flag (the listener as FD 3, env added to
+// this process's environment), and returns the bound port. Must be called
+// BEFORE syscall.Exec.
+func spawnForwarder(flag string, env []string) (uint16, error) {
+	ln, err := localproxy.Listen()
+	if err != nil {
 		return 0, err
 	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, fmt.Errorf("binding forwarder listener: %w", err)
-	}
-	tcpLn, ok := ln.(*net.TCPListener)
-	if !ok {
-		_ = ln.Close()
-		return 0, fmt.Errorf("unexpected listener type %T", ln)
-	}
-	port := uint16(tcpLn.Addr().(*net.TCPAddr).Port)
-
-	lnFile, err := tcpLn.File()
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	lnFile, err := ln.File()
 	if err != nil {
 		_ = ln.Close()
 		return 0, fmt.Errorf("duplicating listener fd: %w", err)
@@ -78,14 +65,9 @@ func spawnEnforceForwarder(gatewayProxyURL string) (uint16, error) {
 	if err != nil {
 		return 0, fmt.Errorf("resolving own binary: %w", err)
 	}
-
-	cmd := exec.Command(self, enforceForwarderFlag,
-		"--parent-pid", strconv.Itoa(os.Getpid()))
-	cmd.Env = append(os.Environ(), enforceProxyURLEnv+"="+gatewayProxyURL)
+	cmd := exec.Command(self, flag, "--parent-pid", strconv.Itoa(os.Getpid()))
+	cmd.Env = append(os.Environ(), env...)
 	cmd.ExtraFiles = []*os.File{lnFile} // becomes FD 3 in the child
-	cmd.Stdin = nil
-	cmd.Stdout = nil
-	cmd.Stderr = nil
 	cmd.SysProcAttr = detachedSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("starting forwarder: %w", err)
@@ -95,52 +77,44 @@ func spawnEnforceForwarder(gatewayProxyURL string) (uint16, error) {
 	return port, nil
 }
 
-// parseGatewayProxy splits a gateway proxy URL (http://x:aoc_...@host:port)
-// into the upstream dial address and the Basic credentials to inject.
-func parseGatewayProxy(raw string) (hostPort, basicAuth string, err error) {
-	u, err := url.Parse(raw)
+// parseForwarderArgs recognizes a hidden helper invocation: its flag and
+// the parent PID to watch.
+func parseForwarderArgs(argv []string) (flag string, parentPID int, ok bool) {
+	if len(argv) != 3 || (argv[0] != enforceForwarderFlag && argv[0] != sessionForwarderFlag) || argv[1] != "--parent-pid" {
+		return "", 0, false
+	}
+	pid, err := strconv.Atoi(argv[2])
 	if err != nil {
-		return "", "", fmt.Errorf("parsing gateway proxy URL: %w", err)
+		return "", 0, false
 	}
-	if u.Host == "" || u.User == nil {
-		return "", "", fmt.Errorf("gateway proxy URL carries no host or credentials")
-	}
-	host := u.Host
-	if u.Port() == "" {
-		host = net.JoinHostPort(u.Hostname(), "80")
-	}
-	pass, _ := u.User.Password()
-	creds := u.User.Username() + ":" + pass
-	return host, base64.StdEncoding.EncodeToString([]byte(creds)), nil
+	return argv[0], pid, true
 }
 
-// parseEnforceForwarderArgs recognizes the hidden sidecar invocation.
-func parseEnforceForwarderArgs(argv []string) (parentPID int, ok bool) {
-	if len(argv) < 1 || argv[0] != enforceForwarderFlag {
-		return 0, false
-	}
-	for i := 1; i < len(argv)-1; i++ {
-		if argv[i] == "--parent-pid" {
-			pid, err := strconv.Atoi(argv[i+1])
-			if err != nil {
-				return 0, false
-			}
-			return pid, true
+// runForwarder is a helper's entrypoint.
+func runForwarder(version, flag string, parentPID int) {
+	var srv *localproxy.Server
+	switch flag {
+	case enforceForwarderFlag:
+		up, err := enforceUpstream(os.Getenv(enforceProxyURLEnv))
+		if err != nil {
+			return
 		}
-	}
-	return 0, false
-}
-
-// runEnforceForwarder is the sidecar entrypoint: serve the inherited
-// listener until the parent (the agent) exits.
-func runEnforceForwarder(parentPID int) {
-	proxyURL := os.Getenv(enforceProxyURLEnv)
-	upstreamAddr, basicAuth, err := parseGatewayProxy(proxyURL)
-	if err != nil {
+		srv = &localproxy.Server{Upstream: func(context.Context) (localproxy.Upstream, error) { return up, nil }}
+	case sessionForwarderFlag:
+		var err error
+		if srv, err = sessionForwarderServer(NewFactory(version)); err != nil {
+			return
+		}
+	default:
 		return
 	}
+	serveInheritedListener(parentPID, srv)
+}
 
-	lnFile := os.NewFile(3, "onecli-enforce-listener")
+// serveInheritedListener serves FD 3 with srv until the parent (the agent)
+// exits.
+func serveInheritedListener(parentPID int, srv *localproxy.Server) {
+	lnFile := os.NewFile(3, "onecli-forwarder-listener")
 	if lnFile == nil {
 		return
 	}
@@ -149,85 +123,49 @@ func runEnforceForwarder(parentPID int) {
 		return
 	}
 	defer func() { _ = ln.Close() }()
-
-	// Parent watcher: when the agent exits, so does the forwarder.
 	go func() {
 		for {
-			time.Sleep(enforceParentPollTime)
-			if !enforceProcessAlive(parentPID) {
+			time.Sleep(parentPollTime)
+			if !processAliveByPID(parentPID) {
 				os.Exit(0)
 			}
 		}
 	}()
-
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go forwardConn(conn, upstreamAddr, basicAuth)
-	}
+	_ = srv.Serve(ln)
 }
 
-// forwardConn bridges one sandbox connection to the gateway, injecting
-// proxy credentials. CONNECT becomes a raw byte tunnel after the header
-// swap; plain HTTP requests are forced to one-per-connection so every
-// request on the wire carries the credential.
-func forwardConn(conn net.Conn, upstreamAddr, basicAuth string) {
-	defer func() { _ = conn.Close() }()
-
-	// Loopback-only: refuse anything that is not 127.0.0.1/::1. The
-	// listener binds loopback already; this guards against fd confusion.
-	if ra, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !ra.IP.IsLoopback() {
-		return
+// spawnEnforceForwarder starts the enforce helper for the gateway proxy
+// URL. Unlike best-effort helpers, a failure here is returned: --enforce
+// promises enforcement, and a missing forwarder would mean the sandbox has
+// no route to the gateway.
+func spawnEnforceForwarder(gatewayProxyURL string) (uint16, error) {
+	if _, err := enforceUpstream(gatewayProxyURL); err != nil {
+		return 0, err
 	}
-
-	br := bufio.NewReader(conn)
-	req, err := http.ReadRequest(br)
-	if err != nil {
-		return
-	}
-
-	upstream, err := net.DialTimeout("tcp", upstreamAddr, enforceDialTimeout)
-	if err != nil {
-		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-		return
-	}
-	defer func() { _ = upstream.Close() }()
-
-	if req.Method == http.MethodConnect {
-		_, err = fmt.Fprintf(upstream,
-			"CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n",
-			req.Host, req.Host, basicAuth)
-		if err != nil {
-			return
-		}
-	} else {
-		req.Header.Set("Proxy-Authorization", "Basic "+basicAuth)
-		// One request per connection: a keep-alive follow-up would ride
-		// the raw pipe below without credentials.
-		req.Header.Set("Connection", "close")
-		req.Close = true
-		if err := req.WriteProxy(upstream); err != nil {
-			return
-		}
-	}
-
-	// Pump both directions with half-close semantics: when the client
-	// finishes sending, propagate EOF to the gateway (CloseWrite) but keep
-	// reading the response. Return only when the response stream ends —
-	// tearing down on the first finished direction would truncate
-	// responses to clients that half-close after the request.
-	go func() {
-		_, _ = io.Copy(upstream, br)
-		if tc, ok := upstream.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
-	}()
-	_, _ = io.Copy(conn, upstream)
+	return spawnForwarder(enforceForwarderFlag, []string{enforceProxyURLEnv + "=" + gatewayProxyURL})
 }
 
-// enforceProcessAlive reports whether pid is still running.
-func enforceProcessAlive(pid int) bool {
-	return processAliveByPID(pid)
+// enforceUpstream turns a gateway proxy URL (http://x:oc_agent_...@host:port)
+// into the upstream the enforce forwarder sends everything to.
+func enforceUpstream(raw string) (localproxy.Upstream, error) {
+	if raw == "" {
+		return localproxy.Upstream{}, errors.New("no gateway proxy URL in the resolved environment")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return localproxy.Upstream{}, fmt.Errorf("parsing gateway proxy URL: %w", err)
+	}
+	if u.Host == "" || u.User == nil {
+		return localproxy.Upstream{}, errors.New("gateway proxy URL carries no host or credentials")
+	}
+	host := u.Host
+	if u.Port() == "" {
+		port := "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+		host = net.JoinHostPort(u.Hostname(), port)
+	}
+	pass, _ := u.User.Password()
+	return localproxy.Gateway(u.Scheme, host, u.User.Username(), pass)
 }

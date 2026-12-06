@@ -20,6 +20,9 @@ func TestIsGatewayProxy(t *testing.T) {
 		"http://corp-proxy:3128":                         false,
 		"http://user:pass@corp-proxy:3128":               false,
 		"http://oc_key_x:@corp-proxy:3128":               false,
+		"http://onecli:RUNPASS@127.0.0.1:52011":          true,
+		"http://onecli:RUNPASS@localhost:52011":          true,
+		"http://onecli:pass@corp-proxy:3128":             false,
 	}
 	for raw, want := range cases {
 		u, _ := url.Parse(raw)

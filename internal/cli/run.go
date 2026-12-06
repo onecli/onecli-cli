@@ -23,6 +23,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/vaultsession"
 	"github.com/spf13/cobra"
 
 	"gopkg.in/yaml.v3"
@@ -52,6 +53,7 @@ type runOptions struct {
 	NoCA    bool
 	Enforce bool
 	DryRun  bool
+	Vault   string
 	Args    []string
 }
 
@@ -87,6 +89,7 @@ gateway, so no call can skip it. Check that sandbox with
 	fl.BoolVar(&c.NoCA, "no-ca", false, "Do not write or set the OneCLI certificate")
 	fl.BoolVar(&c.Enforce, "enforce", false, "Sandbox the agent so its only way out is the gateway")
 	fl.BoolVar(&c.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
+	addSessionVaultFlag(cmd, &c.Vault)
 	// --project did nothing in 3.2 either; kept so old scripts still parse.
 	fl.StringP("project", "p", "", "Unused")
 	_ = fl.MarkHidden("project")
@@ -117,30 +120,59 @@ func (c *runOptions) run(ctx context.Context) error {
 		return fmt.Errorf("command not found: %s — is it installed and in your PATH?", c.Args[0])
 	}
 
-	// Gateway configuration: from this agent's own credential (agent.env or
-	// ONECLI_AGENT_CREDENTIAL) when it has one and no --agent is named,
-	// else from GET /v1/container-config, as for an older setup.
+	// Gateway configuration: from the person's sign-in through a vault
+	// session, from this agent's own credential (agent.env or
+	// ONECLI_AGENT_CREDENTIAL), or from GET /v1/container-config, as for an
+	// older setup (see runSourceFor).
 	client := api.New(f.APIHost(), f.PersonKey())
-	cfg, fromAgentEnv, err := f.runConfig(ctx, client, c.Agent, agent)
-	if err != nil {
-		return err
+	source := f.runSourceFor(c.Agent, agent, c.Vault)
+	fromAgentEnv := source == runFromAgent
+	var cfg *api.ContainerConfig
+	dryRunVault := ""
+	switch {
+	case source == runFromSession && c.DryRun:
+		src, err := f.sessionSourceFor(ctx, c.Vault)
+		if err != nil {
+			return err
+		}
+		dryRunVault = src.vaultLabel()
+		cfg = sessionRunConfig(vaultsession.Session{}, "", false)
+	case source == runFromSession:
+		// The agent's proxy points at a detached forwarder that adds the
+		// session's credential: the agent never holds it.
+		if cfg, err = c.sessionConfig(ctx); err != nil {
+			return err
+		}
+	case fromAgentEnv:
+		if cfg, err = f.agentRunConfig(ctx, f.AgentAPI(), true); err != nil {
+			return err
+		}
+	default:
+		if cfg, err = client.GetContainerConfig(ctx, agent); err != nil {
+			return err
+		}
 	}
 
-	// Rewrite proxy URLs for local use. The server returns Docker-internal
-	// hostnames (e.g. host.docker.internal) that don't resolve on the host
-	// machine. Replace with the gateway host reachable from this machine.
-	gatewayHost := c.Gateway
-	if gatewayHost == "" {
-		gatewayHost = resolveLocalGatewayHost(f.APIHost())
+	containerProxyURL := ""
+	if source != runFromSession {
+		// Rewrite proxy URLs for local use. The server returns
+		// Docker-internal hostnames (e.g. host.docker.internal) that don't
+		// resolve on the host machine. Replace with the gateway host
+		// reachable from this machine.
+		gatewayHost := c.Gateway
+		if gatewayHost == "" {
+			gatewayHost = resolveLocalGatewayHost(f.APIHost())
+		}
+
+		// Derive the proxy URL Hermes' Docker sandbox should use, captured
+		// before rewriteProxyEnvHosts mutates cfg.Env. The sandbox reaches
+		// the gateway at the same host this process resolves it to — except
+		// a loopback host, which a container can't reach and must hit via
+		// host.docker.internal.
+		containerProxyURL = containerProxyURLFor(firstProxyURL(cfg.Env), gatewayHost)
+
+		rewriteProxyEnvHosts(cfg.Env, gatewayHost)
 	}
-
-	// Derive the proxy URL Hermes' Docker sandbox should use, captured before
-	// rewriteProxyEnvHosts mutates cfg.Env. The sandbox reaches the gateway at
-	// the same host this process resolves it to — except a loopback host, which
-	// a container can't reach and must hit via host.docker.internal.
-	containerProxyURL := containerProxyURLFor(firstProxyURL(cfg.Env), gatewayHost)
-
-	rewriteProxyEnvHosts(cfg.Env, gatewayHost)
 
 	// The gateway proxy injects the API key at the HTTP level (x-api-key header).
 	// Keeping it in the env triggers a first-run confirmation prompt in Claude Code.
@@ -162,20 +194,20 @@ func (c *runOptions) run(ctx context.Context) error {
 		for k := range cfg.Env {
 			injected = append(injected, k)
 		}
-		if !c.NoCA && cfg.CACertificate != "" {
+		if !c.NoCA && (cfg.CACertificate != "" || source == runFromSession) {
 			injected = append(injected, caTrustKeys...)
 		}
-		source := "container-config"
-		if fromAgentEnv {
-			source = "agent-credential"
-		}
 		slices.Sort(injected)
-		return out.DryRun("Would exec command with OneCLI gateway", map[string]any{
+		payload := map[string]any{
 			"binary":       binary,
 			"args":         c.Args,
 			"env_injected": injected,
-			"config":       source,
-		})
+			"config":       string(source),
+		}
+		if dryRunVault != "" {
+			payload["vault"] = dryRunVault
+		}
+		return out.DryRun("Would exec command with OneCLI gateway", payload)
 	}
 
 	// Write CA cert to disk (unless --no-ca).
@@ -220,7 +252,12 @@ func (c *runOptions) run(ctx context.Context) error {
 
 	// Build child environment, with the same code exec uses. It also mutes
 	// Node's one-time EnvHttpProxyAgent warning when NODE_USE_ENV_PROXY is set.
-	env := childEnv(cfg, caPath, fromAgentEnv)
+	var env []string
+	if source == runFromSession {
+		env = sessionChildEnv(cfg, caPath)
+	} else {
+		env = childEnv(cfg, caPath, fromAgentEnv)
+	}
 	env = append(env, "ONECLI_GATEWAY=true")
 
 	// For known agents, fetch the agent-specific skill variant and install

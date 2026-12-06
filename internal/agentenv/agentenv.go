@@ -201,13 +201,8 @@ func (s Settings) Pairs() [][2]string {
 	if s.APIHost != "" {
 		out = append(out, [2]string{APIHostVar, s.APIHost})
 	}
+	out = append(out, ProxyPairs(proxy, noProxy)...)
 	out = append(out,
-		[2]string{"HTTPS_PROXY", proxy},
-		[2]string{"HTTP_PROXY", proxy},
-		[2]string{"https_proxy", proxy},
-		[2]string{"http_proxy", proxy},
-		[2]string{"NO_PROXY", noProxy},
-		[2]string{"no_proxy", noProxy},
 		[2]string{"NODE_EXTRA_CA_CERTS", s.CAFile},
 		[2]string{"NODE_USE_ENV_PROXY", "1"},
 		[2]string{"SSL_CERT_FILE", s.BundleFile},
@@ -217,6 +212,19 @@ func (s Settings) Pairs() [][2]string {
 		[2]string{"PGSSLROOTCERT", s.BundleFile},
 	)
 	return out
+}
+
+// ProxyPairs are the proxy variables, in both casings, for proxy and the
+// NO_PROXY list noProxy.
+func ProxyPairs(proxy, noProxy string) [][2]string {
+	return [][2]string{
+		{"HTTPS_PROXY", proxy},
+		{"HTTP_PROXY", proxy},
+		{"https_proxy", proxy},
+		{"http_proxy", proxy},
+		{"NO_PROXY", noProxy},
+		{"no_proxy", noProxy},
+	}
 }
 
 // SystemCAPaths are where the system's root certificates are looked for,
