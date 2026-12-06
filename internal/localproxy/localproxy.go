@@ -19,6 +19,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -72,6 +74,11 @@ type Server struct {
 	// Upstream returns where to send a new connection. It is called once
 	// per connection, so it may return a renewed credential.
 	Upstream func(context.Context) (Upstream, error)
+	// Refused, when set, hears that the gateway refused u's credential
+	// (407). It reports whether a request should be tried once more on a
+	// new upstream: true after it got another credential. A request with a
+	// body is not tried again; the next one is.
+	Refused func(u Upstream) bool
 	// Password, when set, must come with each request as the Basic
 	// Proxy-Authorization of Username. Empty: no password is asked.
 	Password string
@@ -122,23 +129,30 @@ func (s *Server) handle(conn net.Conn) {
 	}
 	upstream, err := s.dial()
 	if err != nil {
-		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		_, _ = io.WriteString(conn, badGateway)
 		return
 	}
 	defer func() { _ = upstream.conn.Close() }()
 
-	if req.Method == http.MethodConnect {
-		_, err = fmt.Fprintf(upstream.conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n",
-			req.Host, req.Host, upstream.auth)
-	} else {
-		req.Header.Set("Proxy-Authorization", upstream.auth)
-		// One request per connection: a keep-alive follow-up would ride
-		// the raw pipe below without the credential.
-		req.Header.Set("Connection", "close")
-		req.Close = true
-		err = req.WriteProxy(upstream.conn)
+	// A request with no body can be sent again as it was.
+	retryable := req.Method == http.MethodConnect || req.ContentLength == 0
+	head, ubr, err := upstream.send(req)
+	if err == nil && statusOf(head) == http.StatusProxyAuthRequired && s.Refused != nil &&
+		s.Refused(upstream.u) && retryable {
+		_ = upstream.conn.Close()
+		if upstream, err = s.dial(); err != nil {
+			_, _ = io.WriteString(conn, badGateway)
+			return
+		}
+		head, ubr, err = upstream.send(req)
 	}
 	if err != nil {
+		if req.Method == http.MethodConnect {
+			_, _ = io.WriteString(conn, badGateway)
+		}
+		return
+	}
+	if _, err := conn.Write(head); err != nil {
 		return
 	}
 
@@ -151,7 +165,67 @@ func (s *Server) handle(conn net.Conn) {
 			_ = cw.CloseWrite()
 		}
 	}()
-	_, _ = io.Copy(conn, upstream.conn)
+	_, _ = io.Copy(conn, ubr)
+}
+
+const badGateway = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+// maxHead bounds the gateway's answer head the forwarder reads.
+const maxHead = 64 << 10
+
+// send writes req to the gateway with the credential and reads the head of
+// the answer: the status line and headers, raw. The rest (a body, or the
+// tunnel) is read from the returned reader.
+func (u upstreamConn) send(req *http.Request) ([]byte, *bufio.Reader, error) {
+	var err error
+	if req.Method == http.MethodConnect {
+		_, err = fmt.Fprintf(u.conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n",
+			req.Host, req.Host, u.u.Auth)
+	} else {
+		req.Header.Set("Proxy-Authorization", u.u.Auth)
+		// One request per connection: a keep-alive follow-up would ride
+		// the raw pipe without the credential.
+		req.Header.Set("Connection", "close")
+		req.Close = true
+		err = req.WriteProxy(u.conn)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	br := bufio.NewReader(u.conn)
+	var head []byte
+	partial := false // the last read ended mid line
+	for {
+		line, err := br.ReadSlice('\n')
+		head = append(head, line...)
+		if len(head) > maxHead {
+			return nil, nil, errors.New("the gateway's answer head is too long")
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			partial = true
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if !partial && strings.TrimRight(string(line), "\r\n") == "" {
+			return head, br, nil
+		}
+		partial = false
+	}
+}
+
+// statusOf is the status code in an answer head, or 0.
+func statusOf(head []byte) int {
+	_, rest, _ := strings.Cut(string(head), " ")
+	if len(rest) < 3 {
+		return 0
+	}
+	code, err := strconv.Atoi(rest[:3])
+	if err != nil {
+		return 0
+	}
+	return code
 }
 
 // authorized reports whether req carries the password, when one is set.
@@ -166,7 +240,7 @@ func (s *Server) authorized(req *http.Request) bool {
 
 type upstreamConn struct {
 	conn net.Conn
-	auth string
+	u    Upstream
 }
 
 // dial opens a connection to the current upstream. Getting the upstream
@@ -184,12 +258,12 @@ func (s *Server) dial() (upstreamConn, error) {
 		return upstreamConn{}, err
 	}
 	if u.TLS == nil {
-		return upstreamConn{conn: conn, auth: u.Auth}, nil
+		return upstreamConn{conn: conn, u: u}, nil
 	}
 	tc := tls.Client(conn, u.TLS)
 	if err := tc.HandshakeContext(ctx); err != nil {
 		_ = conn.Close()
 		return upstreamConn{}, err
 	}
-	return upstreamConn{conn: tc, auth: u.Auth}, nil
+	return upstreamConn{conn: tc, u: u}, nil
 }

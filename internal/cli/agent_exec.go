@@ -284,7 +284,10 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	}
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
-	go func() { _ = (&localproxy.Server{Upstream: src.Upstream, Password: password}).Serve(ln) }()
+	src.warn = f.Streams.Err
+	go func() {
+		_ = (&localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Password: password}).Serve(ln)
+	}()
 
 	cfg := sessionRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
 	caPath, err := o.caPath(cfg)

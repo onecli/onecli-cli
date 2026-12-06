@@ -239,3 +239,100 @@ func TestGateway(t *testing.T) {
 		}
 	}
 }
+
+// refusingGateway answers CONNECT with 407 unless it carries good, and
+// tunnels (echo) once it does. It counts the CONNECTs it got.
+func refusingGateway(t *testing.T, good string, n *atomic.Int32) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 4096)
+				k, _ := conn.Read(buf)
+				n.Add(1)
+				if !strings.Contains(string(buf[:k]), "Proxy-Authorization: "+good+"\r\n") {
+					_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				k, _ = conn.Read(buf)
+				_, _ = conn.Write(buf[:k])
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// A refused credential is reported, and when Refused got another one the
+// same CONNECT is tried once more with it: the command sees the tunnel.
+func TestRefusedCredentialIsReplacedAndTriedOnce(t *testing.T) {
+	var n atomic.Int32
+	good := BasicAuth("x", "oc_agent_new")
+	gw := refusingGateway(t, good, &n)
+	var cur atomic.Value
+	cur.Store(BasicAuth("x", "oc_agent_old"))
+	var refused []string
+	addr := start(t, &Server{
+		Upstream: func(context.Context) (Upstream, error) { return Upstream{Address: gw, Auth: cur.Load().(string)}, nil },
+		Refused: func(u Upstream) bool {
+			refused = append(refused, u.Auth)
+			cur.Store(good)
+			return true
+		},
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = io.WriteString(conn, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+	buf := make([]byte, 4096)
+	k, err := conn.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:k]), "200 Connection Established") {
+		t.Fatalf("client saw %q (%v)", buf[:k], err)
+	}
+	_, _ = io.WriteString(conn, "tunneled")
+	if k, _ = conn.Read(buf); string(buf[:k]) != "tunneled" {
+		t.Fatalf("echo %q", buf[:k])
+	}
+	if len(refused) != 1 || refused[0] != BasicAuth("x", "oc_agent_old") || n.Load() != 2 {
+		t.Fatalf("refused %v, %d CONNECTs", refused, n.Load())
+	}
+}
+
+// When Refused has no other credential, the command gets the 407 and no
+// second try is made.
+func TestRefusedWithNoReplacementPassesThe407(t *testing.T) {
+	var n atomic.Int32
+	gw := refusingGateway(t, BasicAuth("x", "oc_agent_never"), &n)
+	addr := start(t, &Server{
+		Upstream: static(Upstream{Address: gw, Auth: BasicAuth("x", "oc_agent_old")}),
+		Refused:  func(Upstream) bool { return false },
+	})
+	got := send(t, addr, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+	if !strings.HasPrefix(got, "HTTP/1.1 407") || n.Load() != 1 {
+		t.Fatalf("client saw %q after %d CONNECTs", got, n.Load())
+	}
+}
+
+func TestStatusOf(t *testing.T) {
+	for head, want := range map[string]int{
+		"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n": 407,
+		"HTTP/1.0 200 OK\r\n\r\n":                            200,
+		"garbage":                                            0,
+	} {
+		if got := statusOf([]byte(head)); got != want {
+			t.Errorf("statusOf(%q) = %d, want %d", head, got, want)
+		}
+	}
+}

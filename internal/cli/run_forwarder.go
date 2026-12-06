@@ -68,6 +68,11 @@ func spawnForwarder(flag string, env []string) (uint16, error) {
 	cmd := exec.Command(self, flag, "--parent-pid", strconv.Itoa(os.Getpid()))
 	cmd.Env = append(os.Environ(), env...)
 	cmd.ExtraFiles = []*os.File{lnFile} // becomes FD 3 in the child
+	if flag == sessionForwarderFlag {
+		// The session helper says on the command's stderr, once, when the
+		// sign-in stops working for the vault.
+		cmd.Stderr = os.Stderr
+	}
 	cmd.SysProcAttr = detachedSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("starting forwarder: %w", err)

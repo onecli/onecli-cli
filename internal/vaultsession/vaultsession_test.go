@@ -261,3 +261,44 @@ func must[T any](v T, err error) T {
 
 // put stores e as a mint would, with no alias.
 func (s *Store) put(e Session) error { return s.save(s.read(), e, "") }
+
+// Drop removes a session only while it holds the refused credential.
+func TestDropOnlyTheRefusedCredential(t *testing.T) {
+	st := NewStore(t.TempDir())
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	e := session("vlt_1", time.Hour)
+	e.Key = k
+	if err := st.put(e); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Drop(k, "oc_agent_other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Lookup(k); !ok {
+		t.Fatal("a session with another credential was dropped")
+	}
+	if err := st.Drop(k, e.Credential); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Lookup(k); ok {
+		t.Fatal("the refused session was kept")
+	}
+}
+
+// Get hands back no session holding the credential the caller renews.
+func TestGetAvoidsTheHeldCredential(t *testing.T) {
+	st := NewStore(t.TempDir())
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	held := session("vlt_1", time.Hour)
+	held.Key = k
+	if err := st.put(held); err != nil {
+		t.Fatal(err)
+	}
+	var n atomic.Int32
+	next := session("vlt_1", time.Hour)
+	next.Credential = "oc_agent_next"
+	got, err := st.Get(context.Background(), k, Options{Avoid: held.Credential}, minter(&n, next))
+	if err != nil || got.Credential != "oc_agent_next" || n.Load() != 1 {
+		t.Fatalf("got %v (%v), %d mints", got, err, n.Load())
+	}
+}

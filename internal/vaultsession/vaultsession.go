@@ -192,6 +192,26 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, mint func(context.Con
 	return e, nil
 }
 
+// Drop removes k's stored session when it holds credential, one the
+// gateway refused. A session another command already put in its place is
+// kept.
+func (s *Store) Drop(k Key, credential string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	f := s.read()
+	n := len(f.Sessions)
+	f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool {
+		return o.Key == k && o.Credential == credential
+	})
+	if len(f.Sessions) == n {
+		return nil
+	}
+	return s.write(f)
+}
+
 // Clear removes every stored session. None stored is not an error.
 func (s *Store) Clear() error {
 	err := os.Remove(s.path())
@@ -247,18 +267,25 @@ func (s *Store) save(f file, e Session, alias string) error {
 		return o.Key == e.Key || !o.ExpiresAt.After(now)
 	})
 	kept = append(kept, e)
-	has := func(a Alias) bool {
-		return slices.ContainsFunc(kept, func(o Session) bool {
+	f.Sessions = kept
+	if alias != "" {
+		f.Aliases = slices.DeleteFunc(f.Aliases, func(a Alias) bool {
+			return a.API == e.API && a.TokenID == e.TokenID && a.Ref == alias
+		})
+		f.Aliases = append(f.Aliases, Alias{API: e.API, TokenID: e.TokenID, Ref: alias, VaultID: e.Vault})
+	}
+	return s.write(f)
+}
+
+// write stores f whole, without the aliases whose vault has no session
+// left. Called with the lock held.
+func (s *Store) write(f file) error {
+	f.Aliases = slices.DeleteFunc(f.Aliases, func(a Alias) bool {
+		return !slices.ContainsFunc(f.Sessions, func(o Session) bool {
 			return o.API == a.API && o.TokenID == a.TokenID && o.Vault == a.VaultID
 		})
-	}
-	aliases := slices.DeleteFunc(f.Aliases, func(a Alias) bool {
-		return !has(a) || (alias != "" && a.API == e.API && a.TokenID == e.TokenID && a.Ref == alias)
 	})
-	if alias != "" {
-		aliases = append(aliases, Alias{API: e.API, TokenID: e.TokenID, Ref: alias, VaultID: e.Vault})
-	}
-	data, err := json.MarshalIndent(file{Sessions: kept, Aliases: aliases}, "", "  ")
+	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding the vault sessions: %w", err)
 	}

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -143,7 +144,17 @@ type sessionSource struct {
 
 	mu  sync.Mutex
 	cur vaultsession.Session
+	// For a forwarder: credentials the gateway refused, when one was last
+	// replaced, and whether the sign-in stopped working (calls are then
+	// refused, with no more tries). warn hears the one line that says so.
+	refused     map[string]bool
+	lastRecover time.Time
+	stopped     bool
+	warn        io.Writer
 }
+
+// recoverEvery bounds how often a forwarder replaces a refused credential.
+const recoverEvery = 30 * time.Second
 
 // newSessionSource is the source for the vault named ref (or
 // vaultsession.Implicit) with the person's key. A vault the cache
@@ -215,13 +226,98 @@ func (s *sessionSource) renewLocked(ctx context.Context) (vaultsession.Session, 
 }
 
 // Upstream is the gateway with the current session's credential, for the
-// forwarder.
+// forwarder. Once the sign-in stopped working, every call is refused.
 func (s *sessionSource) Upstream(ctx context.Context) (localproxy.Upstream, error) {
+	if s.isStopped() {
+		return localproxy.Upstream{}, errSignInStopped
+	}
 	sess, err := s.Session(ctx)
 	if err != nil {
+		s.mu.Lock()
+		s.fail(err)
+		s.mu.Unlock()
 		return localproxy.Upstream{}, err
 	}
 	return localproxy.Gateway(sess.Gateway.Scheme, sess.Gateway.Address, gatewayUser, sess.Credential)
+}
+
+var errSignInStopped = errors.New("the sign-in stopped working for this vault")
+
+func (s *sessionSource) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
+}
+
+// Refused is told the gateway refused u's credential. The held session is
+// dropped (and the cached one, if it is the same credential) and another
+// is got through the cache, which mints one. That happens at most once
+// per credential and once per recoverEvery. It reports whether the call
+// should be tried again with the new session.
+func (s *sessionSource) Refused(u localproxy.Upstream) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || s.cur.Credential == "" {
+		return false
+	}
+	bad := s.cur.Credential
+	if localproxy.BasicAuth(gatewayUser, bad) != u.Auth {
+		// Another call replaced it already: try with that one.
+		return true
+	}
+	if s.refused[bad] || time.Since(s.lastRecover) < recoverEvery {
+		return false
+	}
+	if s.refused == nil {
+		s.refused = map[string]bool{}
+	}
+	s.refused[bad], s.lastRecover = true, time.Now()
+	if s.store != nil {
+		_ = s.store.Drop(s.id(), bad)
+	}
+	if _, err := s.renewLocked(context.Background()); err != nil {
+		if !s.fail(err) {
+			// Not the sign-in (the network, say): try again later.
+			delete(s.refused, bad)
+		}
+		return false
+	}
+	return true
+}
+
+// fail stops the forwarder when err says the sign-in no longer works for
+// the vault (the key stopped, or the vault is no longer usable), with one
+// line on warn. It reports whether it stopped. Called with s.mu held.
+func (s *sessionSource) fail(err error) bool {
+	var ce *cliError
+	if !errors.As(err, &ce) {
+		return false
+	}
+	var line string
+	switch ce.exit {
+	case exitcode.AuthRequired, exitcode.Forbidden:
+		line = "onecli: your sign-in stopped working for vault " + output.Clean(s.label()) + ": run onecli login"
+	case exitcode.NotFound:
+		line = "onecli: vault " + output.Clean(s.label()) + " is no longer usable with your sign-in: ask for access, or name another vault"
+	default:
+		return false
+	}
+	if !s.stopped && s.warn != nil {
+		_, _ = fmt.Fprintln(s.warn, line)
+	}
+	s.stopped = true
+	return true
+}
+
+// label names the vault for a person.
+func (s *sessionSource) label() string {
+	if s.vaultName != "" {
+		return s.vaultName
+	}
+	if s.vaultID != "" {
+		return s.vaultID
+	}
+	return s.ref
 }
 
 // mint exchanges the key for a new session for the known vault, then
@@ -448,7 +544,8 @@ func sessionForwarderServer(f *Factory) (*localproxy.Server, error) {
 		return nil, err
 	}
 	src.vaultID, src.vaultName = id, os.Getenv(sessionVaultNameEnv)
-	return &localproxy.Server{Upstream: src.Upstream, Password: password}, nil
+	src.warn = os.Stderr
+	return &localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Password: password}, nil
 }
 
 // spawnSessionForwarder starts the detached session helper for src, which

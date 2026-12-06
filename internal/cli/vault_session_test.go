@@ -459,3 +459,75 @@ func TestRunsRenewingTogetherShareOneCredential(t *testing.T) {
 		}
 	}
 }
+
+// A credential the gateway refuses is replaced once: dropped from the
+// cache, a new one minted, and the call tried again. The same credential
+// refused again, or another within 30 seconds, is not replaced again.
+func TestRefusedCredentialIsReplacedOnce(t *testing.T) {
+	h := sessionHarness(t, sessionVaults[:1])
+	n := countingMints(h, "vlt_1", "gw.example.com:10255")
+	src, err := h.factory().newSessionSource(testKey, "vlt_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.vaultID = "vlt_1"
+	first, err := src.Session(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := localproxy.Upstream{Auth: localproxy.BasicAuth(gatewayUser, first.Credential)}
+	if !src.Refused(refused) {
+		t.Fatal("a refused credential was not replaced")
+	}
+	second, _ := src.Session(context.Background())
+	if n.Load() != 2 || second.Credential == first.Credential {
+		t.Fatalf("minted %d, still %s", n.Load(), second.Credential)
+	}
+	if cached, _ := src.cached(); cached.Credential != second.Credential {
+		t.Fatal("the cache still holds the refused credential")
+	}
+	// A call that still had the old credential is tried with the new one.
+	if !src.Refused(refused) {
+		t.Fatal("a call with the replaced credential was not tried again")
+	}
+	// The new one refused at once: not replaced again within 30 seconds.
+	if src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(gatewayUser, second.Credential)}) || n.Load() != 2 {
+		t.Fatalf("replaced again at once: %d mints", n.Load())
+	}
+}
+
+// When the key stopped working, the forwarder says so once on stderr and
+// refuses calls from then on with no more calls to the API.
+func TestRefusedWithAStoppedKeyStopsWithOneLine(t *testing.T) {
+	h := sessionHarness(t, sessionVaults[:1])
+	countingMints(h, "vlt_1", "gw.example.com:10255")
+	src, err := h.factory().newSessionSource(testKey, "Personal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.vaultID, src.vaultName = "vlt_1", "Personal"
+	var warn strings.Builder
+	src.warn = &warn
+	first, err := src.Session(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.api.on("POST /v2/vaults/vlt_1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 401, "unauthorized", "This key was revoked.")
+	})
+	if src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(gatewayUser, first.Credential)}) {
+		t.Fatal("tried again with no credential")
+	}
+	before := len(h.api.allCalls())
+	for range 3 {
+		if _, err := src.Upstream(context.Background()); err == nil {
+			t.Fatal("a call went through after the sign-in stopped")
+		}
+	}
+	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
+		t.Fatalf("kept calling the API: %+v", calls)
+	}
+	if got := warn.String(); got != "onecli: your sign-in stopped working for vault Personal: run onecli login\n" {
+		t.Fatalf("stderr %q", got)
+	}
+}
