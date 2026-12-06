@@ -29,6 +29,10 @@ const Username = "onecli"
 // dialTimeout bounds the dial and TLS handshake to the gateway.
 const dialTimeout = 10 * time.Second
 
+// headerTimeout bounds how long a command may take to send its request
+// line and headers, so an idle connection cannot hold a goroutine open.
+const headerTimeout = 30 * time.Second
+
 // Upstream is where the forwarder sends a connection.
 type Upstream struct {
 	// Address is the gateway's host:port.
@@ -104,10 +108,13 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 	br := bufio.NewReader(conn)
+	_ = conn.SetReadDeadline(time.Now().Add(headerTimeout))
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
 	}
+	// The tunnel that follows may idle as long as the command likes.
+	_ = conn.SetReadDeadline(time.Time{})
 	if !s.authorized(req) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\n"+
 			"Proxy-Authenticate: Basic realm=\"onecli\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
