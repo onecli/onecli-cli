@@ -141,6 +141,9 @@ type sessionSource struct {
 	// cache's memory of ref, or when resolve finds it.
 	vaultID, vaultName string
 	resolve            func(context.Context) (api.Vault, error)
+	// resolvedNow is set when this run found the vault in the list, so a
+	// 404 for its session means the server has no vault sessions.
+	resolvedNow bool
 
 	mu  sync.Mutex
 	cur vaultsession.Session
@@ -208,7 +211,7 @@ func (s *sessionSource) renewLocked(ctx context.Context) (vaultsession.Session, 
 		if err != nil {
 			return vaultsession.Session{}, err
 		}
-		s.vaultID, s.vaultName = v.ID, v.Name
+		s.vaultID, s.vaultName, s.resolvedNow = v.ID, v.Name, true
 	}
 	var sess vaultsession.Session
 	var err error
@@ -331,6 +334,11 @@ func (s *sessionSource) mint(ctx context.Context) (vaultsession.Session, error) 
 		Host: host, Runtime: f.detectRuntime(), Kind: f.agentKind(""),
 	})
 	if err != nil {
+		if ae, ok := errors.AsType[*agentapi.Error](err); ok && ae.StatusCode == http.StatusNotFound && s.resolvedNow {
+			return vaultsession.Session{}, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+				msg:    "this OneCLI server can't start a vault session yet",
+				action: "update the server, or connect an agent with 'onecli connect'"}
+		}
 		return vaultsession.Session{}, sessionFail(err)
 	}
 	expires, err := time.Parse(time.RFC3339, got.ExpiresAt)
@@ -423,7 +431,7 @@ func (f *Factory) sessionSourceFor(ctx context.Context, vaultFlag string) (*sess
 			return nil, err
 		}
 	}
-	src.vaultID, src.vaultName = v.ID, v.Name
+	src.vaultID, src.vaultName, src.resolvedNow = v.ID, v.Name, true
 	return src, nil
 }
 

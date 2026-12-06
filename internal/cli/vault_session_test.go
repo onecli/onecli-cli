@@ -531,3 +531,17 @@ func TestRefusedWithAStoppedKeyStopsWithOneLine(t *testing.T) {
 		t.Fatalf("stderr %q", got)
 	}
 }
+
+// A server from before vault sessions answers 404 for a vault the CLI just
+// found: that is said plainly, with what to do.
+func TestOldServerSaysItCannotStartASession(t *testing.T) {
+	h := sessionHarness(t, sessionVaults)
+	h.api.on("POST /v2/vaults/vlt_1/sessions", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 404, map[string]any{"error": "No route for POST /v2/vaults/vlt_1/sessions.", "code": "NOT_FOUND"})
+	})
+	e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--vault", "Personal", "--", "true")
+	if e.Error != "this OneCLI server can't start a vault session yet" ||
+		e.Action != "update the server, or connect an agent with 'onecli connect'" {
+		t.Fatalf("error %+v", e)
+	}
+}
