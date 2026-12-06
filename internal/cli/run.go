@@ -248,11 +248,15 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
 		}
 
-		// A fresh OpenClaw has no default model and stops with "No model is
-		// configured" — which reads like a gateway failure. Say what to run.
-		if agentFramework == "openclaw" {
-			home, _ := os.UserHomeDir()
-			maybeHintOpenClawModel(out, c.Args[1:], os.Getenv, home)
+		// A vault with no key for OpenClaw's model provider makes OpenClaw
+		// say "Couldn't sign in … run openclaw configure". Say what is
+		// really missing before it starts. Only this agent's own credential
+		// can ask the gateway what a call would do.
+		if agentFramework == "openclaw" && fromAgentEnv {
+			if cred, _, err := agentCredential(); err == nil {
+				home, _ := os.UserHomeDir()
+				maybeWarnOpenClawNoKey(ctx, out, f.AgentAPI(), cred, c.Args[1:], os.Getenv, home)
+			}
 		}
 
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
