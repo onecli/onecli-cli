@@ -248,6 +248,13 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
 		}
 
+		// A fresh OpenClaw has no default model and stops with "No model is
+		// configured" — which reads like a gateway failure. Say what to run.
+		if agentFramework == "openclaw" {
+			home, _ := os.UserHomeDir()
+			maybeHintOpenClawModel(out, c.Args[1:], os.Getenv, home)
+		}
+
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
 		// HTTPS_PROXY and show a native auth dialog. Inject proxy credentials
 		// into the app's VS Code-style settings.json instead.
