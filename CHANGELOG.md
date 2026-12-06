@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.8.0](https://github.com/onecli/onecli-cli/compare/v3.7.0...v3.8.0) (2026-12-06)
+
+
+### Features
+
+* use a vault from your own computer with your sign-in ([#162](https://github.com/onecli/onecli-cli/issues/162)) ([b2b651a](https://github.com/onecli/onecli-cli/commit/b2b651a6fe9e3f66a5e97fba35460a16f4f6b8dc))
+
 ## [3.7.0](https://github.com/onecli/onecli-cli/compare/v3.6.0...v3.7.0) (2026-12-03)
 
 
