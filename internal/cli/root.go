@@ -25,11 +25,11 @@ const (
 func Main(version string, args []string) int {
 	clientid.SetVersion(version)
 
-	// Hidden sidecar mode: the enforce-mode auth forwarder forked by
-	// `onecli run --enforce` runs this binary again. Handled before the
-	// command tree, so it never shows in help or completion.
-	if pid, ok := parseEnforceForwarderArgs(args); ok {
-		runEnforceForwarder(pid)
+	// Hidden helper mode: the loopback forwarders `onecli run` forks run
+	// this binary again (run_forwarder.go). Handled before the command
+	// tree, so they never show in help or completion.
+	if flag, pid, ok := parseForwarderArgs(args); ok {
+		runForwarder(version, flag, pid)
 		return 0
 	}
 	// Hidden too: the background update check (see startUpdateCheck).

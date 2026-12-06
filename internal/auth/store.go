@@ -43,6 +43,12 @@ func (s *Store) Load() (string, error) {
 	if v := config.APIKeyFromEnv(); v != "" {
 		return v, nil
 	}
+	return s.Stored()
+}
+
+// Stored returns the key stored in the file, never ONECLI_API_KEY: the one
+// a new sign-in replaces.
+func (s *Store) Stored() (string, error) {
 	data, err := os.ReadFile(s.path())
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

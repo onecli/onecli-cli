@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -17,7 +19,9 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/vaultsession"
 	"github.com/spf13/cobra"
 )
 
@@ -29,6 +33,7 @@ type execOptions struct {
 
 	NoCA   bool
 	DryRun bool
+	Vault  string
 	Args   []string
 }
 
@@ -44,8 +49,15 @@ the credential. Nothing else in your shell changes.
 A connected agent runs it for one tool, such as curl, gh or npm. To start
 a whole agent session through the gateway, a person uses 'onecli run'.
 
+Signed in with 'onecli login' instead, it runs the command through a vault
+you can use: --vault, else ONECLI_VAULT, the nearest .onecli.json, the
+default from 'onecli vaults use', or the only vault your key can use. The
+command talks to a local proxy that adds a short-lived credential for the
+vault; the command itself never holds it.
+
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
+  onecli exec --vault Production -- gh pr list
   onecli exec -- gh pr list
   onecli exec --dry-run -- npm publish`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -57,6 +69,7 @@ onecli exec ends with the command's own exit code.`,
 	cmd.Flags().SetInterspersed(false)
 	cmd.Flags().BoolVar(&o.NoCA, "no-ca", false, "Do not set the OneCLI certificate for the command")
 	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
+	addSessionVaultFlag(cmd, &o.Vault)
 	return cmd
 }
 
@@ -152,15 +165,35 @@ func hasAgentCredential() bool {
 	return cred != ""
 }
 
-// runConfig picks run's configuration: the agent's own credential when it
-// has one and no --agent flag names another, else container-config.
-func (f *Factory) runConfig(ctx context.Context, client *api.Client, agentFlag, agent string) (*api.ContainerConfig, bool, error) {
-	if agentFlag == "" && hasAgentCredential() {
-		cfg, err := f.agentRunConfig(ctx, f.AgentAPI(), true)
-		return cfg, true, err
+// runSource is where run's gateway configuration comes from.
+type runSource string
+
+const (
+	runFromSession   runSource = "vault-session"
+	runFromAgent     runSource = "agent-credential"
+	runFromContainer runSource = "container-config"
+)
+
+// runSourceFor picks run's configuration. --agent, or an agent pinned with
+// ONECLI_AGENT or the config when no vault is named and this place holds
+// no agent credential, means container-config, for a setup from before
+// 3.0. So does a place with neither an agent credential nor a key, as
+// before. Otherwise the choice exec makes (see useSession).
+func (f *Factory) runSourceFor(agentFlag, agent, vaultFlag string) runSource {
+	if agentFlag != "" {
+		return runFromContainer
 	}
-	cfg, err := client.GetContainerConfig(ctx, agent)
-	return cfg, false, err
+	if agent != "" && vaultFlag == "" && f.Getenv(vaultEnvVar) == "" && !hasAgentCredential() {
+		return runFromContainer
+	}
+	session, err := f.useSession(vaultFlag)
+	switch {
+	case err != nil:
+		return runFromContainer
+	case session:
+		return runFromSession
+	}
+	return runFromAgent
 }
 
 // childEnv is the environment of a command run with gateway access, shared
@@ -203,37 +236,97 @@ func (o *execOptions) run(ctx context.Context) error {
 		return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
 			msg: fmt.Sprintf("command not found: %s", args[0])}
 	}
+	session, err := f.useSession(o.Vault)
+	if err != nil {
+		return err
+	}
+	if session {
+		return o.runSession(ctx, binary, args)
+	}
 	cfg, err := f.agentRunConfig(ctx, f.AgentAPI(), !o.NoCA && !o.DryRun)
 	if err != nil {
 		return err
 	}
 	if o.DryRun {
-		names := make([]string, 0, len(cfg.Env)+len(caTrustKeys)+1)
-		for k := range cfg.Env {
-			names = append(names, k)
-		}
-		if !o.NoCA {
-			names = append(names, caTrustKeys...)
-			names = append(names, "PGSSLROOTCERT")
-		}
-		slices.Sort(names)
 		return f.Printer().DryRun("Would run the command with this agent's proxy settings", map[string]any{
-			"binary": binary, "args": args, "env_set": names,
+			"binary": binary, "args": args, "env_set": envNames(cfg, !o.NoCA),
 		})
 	}
-	caPath := ""
-	if cfg.CACertificate != "" {
-		// System roots plus the gateway's: SSL_CERT_FILE replaces a trust
-		// store, and the command may also reach hosts past the proxy.
-		caPath, err = writeGatewayCACert(cfg.CACertificate)
+	caPath, err := o.caPath(cfg)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, childEnv(cfg, caPath, true))
+}
+
+// runSession runs the command in a vault session: through a forwarder in
+// this process that adds the session's credential, renewed through the
+// cache when a long command outlives it. The command never holds it.
+func (o *execOptions) runSession(ctx context.Context, binary string, args []string) error {
+	f := o.f
+	if o.DryRun {
+		src, err := f.sessionSourceFor(ctx, o.Vault)
 		if err != nil {
 			return err
 		}
+		return f.Printer().DryRun("Would run the command through your sign-in's vault session", map[string]any{
+			"binary": binary, "args": args, "vault": src.vaultLabel(),
+			"env_set": envNames(sessionRunConfig(vaultsession.Session{}, "", false), !o.NoCA),
+		})
 	}
+	src, sess, err := f.openSession(ctx, o.Vault)
+	if err != nil {
+		return err
+	}
+	ln, err := localproxy.Listen()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	password := rand.Text()
+	src.warn = f.Streams.Err
+	go func() {
+		_ = (&localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Password: password}).Serve(ln)
+	}()
+
+	cfg := sessionRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
+	caPath, err := o.caPath(cfg)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, sessionChildEnv(cfg, caPath))
+}
+
+// envNames are the names of the variables a command run with cfg gets.
+func envNames(cfg *api.ContainerConfig, withCA bool) []string {
+	names := make([]string, 0, len(cfg.Env)+len(caTrustKeys)+1)
+	for k := range cfg.Env {
+		names = append(names, k)
+	}
+	if withCA {
+		names = append(names, caTrustKeys...)
+		names = append(names, "PGSSLROOTCERT")
+	}
+	slices.Sort(names)
+	return names
+}
+
+// caPath writes the bundle the command trusts, or "" when cfg has no
+// certificate: system roots plus the gateway's, since SSL_CERT_FILE
+// replaces a trust store and the command may reach hosts past the proxy.
+func (o *execOptions) caPath(cfg *api.ContainerConfig) (string, error) {
+	if cfg.CACertificate == "" {
+		return "", nil
+	}
+	return writeGatewayCACert(cfg.CACertificate)
+}
+
+// start runs the command with env and ends with its exit code.
+func (o *execOptions) start(binary string, args, env []string) error {
 	cmd := exec.Command(binary, args[1:]...)
 	cmd.Args[0] = args[0]
-	cmd.Env = childEnv(cfg, caPath, true)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = f.Streams.In, f.Streams.Out, f.Streams.Err
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.f.Streams.In, o.f.Streams.Out, o.f.Streams.Err
 	if err := cmd.Run(); err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return &exitStatus{code: ee.ExitCode()}

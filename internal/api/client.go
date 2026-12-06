@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 )
 
 // Client calls the OneCLI API with a person's API key, or none.
@@ -126,6 +128,11 @@ func isGatewayProxy(u *url.URL) bool {
 	if u.User == nil {
 		return false
 	}
+	// The loopback forwarder of a vault session (internal/localproxy)
+	// leads to the gateway too.
+	if u.User.Username() == localproxy.Username && isLoopback(u.Hostname()) {
+		return true
+	}
 	pass, _ := u.User.Password()
 	for _, s := range []string{u.User.Username(), pass} {
 		if strings.HasPrefix(s, "oc_agent_") || strings.HasPrefix(s, "aoc_") {
@@ -133,6 +140,15 @@ func isGatewayProxy(u *url.URL) bool {
 		}
 	}
 	return false
+}
+
+// isLoopback reports whether host is localhost or a loopback address.
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // APIError is an error answer from the API.

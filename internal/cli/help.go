@@ -219,6 +219,7 @@ Error codes, the "code" of a JSON error:
   ONECLI_API_HOST            the OneCLI API to call (default https://api.onecli.sh)
   ONECLI_API_KEY             an API key to use instead of the stored one
   ONECLI_AGENT_CREDENTIAL    this agent's own credential, instead of agent.env
+  ONECLI_VAULT               the vault your sign-in uses (id, name or slug)
   ONECLI_HOME                the folder for agent.env (default ~/.config/onecli)
   ONECLI_PROFILE             the shell profile that reads agent.env
   ONECLI_AGENT               the agent 'onecli run' starts as (before 3.0)
@@ -227,8 +228,8 @@ Error codes, the "code" of a JSON error:
   NO_COLOR                   any value: no color
   CI                         any value: never ask, never update on its own
 
-Settings saved with 'onecli config set' (api-host, agent, update) are read
-when the variable is not set.
+Settings saved with 'onecli config set' (api-host, agent, update, vault)
+are read when the variable is not set.
 `,
 }
 

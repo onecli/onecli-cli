@@ -1,0 +1,338 @@
+package localproxy
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// start serves s on a loopback port and returns its address.
+func start(t *testing.T, s *Server) string {
+	t.Helper()
+	ln, err := Listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() { _ = s.Serve(ln) }()
+	return ln.Addr().String()
+}
+
+// static is an Upstream func that always answers u.
+func static(u Upstream) func(context.Context) (Upstream, error) {
+	return func(context.Context) (Upstream, error) { return u, nil }
+}
+
+// send writes one raw request to the forwarder and returns all it answers.
+func send(t *testing.T, addr, raw string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, raw); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := io.ReadAll(conn)
+	return string(resp)
+}
+
+// recorder is a fake gateway that records the Proxy-Authorization it got.
+func recorder(t *testing.T, got *atomic.Value) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Store(r.Header.Get("Proxy-Authorization"))
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+const plainGet = "GET http://example.com/hello HTTP/1.1\r\nHost: example.com\r\n%s\r\n"
+
+func TestPlainHTTPGetsTheCredential(t *testing.T) {
+	var got atomic.Value
+	gw := recorder(t, &got)
+	auth := BasicAuth("x", "oc_agent_tok")
+	addr := start(t, &Server{Upstream: static(Upstream{Address: gw.Listener.Addr().String(), Auth: auth})})
+
+	if resp := send(t, addr, fmt.Sprintf(plainGet, "")); !strings.Contains(resp, "200 OK") {
+		t.Fatalf("response %q", resp)
+	}
+	if got.Load() != auth {
+		t.Fatalf("gateway saw Proxy-Authorization %q", got.Load())
+	}
+}
+
+func TestPasswordIsRequiredAndNotPassedOn(t *testing.T) {
+	var got atomic.Value
+	gw := recorder(t, &got)
+	auth := BasicAuth("x", "oc_agent_tok")
+	addr := start(t, &Server{Password: "runpass", Upstream: static(Upstream{Address: gw.Listener.Addr().String(), Auth: auth})})
+
+	for name, header := range map[string]string{
+		"none":  "",
+		"wrong": "Proxy-Authorization: " + BasicAuth(Username, "guess") + "\r\n",
+		"user":  "Proxy-Authorization: " + BasicAuth("someone", "runpass") + "\r\n",
+	} {
+		if resp := send(t, addr, fmt.Sprintf(plainGet, header)); !strings.HasPrefix(resp, "HTTP/1.1 407") {
+			t.Errorf("%s: response %q, want 407", name, resp)
+		}
+	}
+	if got.Load() != nil {
+		t.Fatal("a refused request reached the gateway")
+	}
+
+	header := "Proxy-Authorization: " + BasicAuth(Username, "runpass") + "\r\n"
+	if resp := send(t, addr, fmt.Sprintf(plainGet, header)); !strings.Contains(resp, "200 OK") {
+		t.Fatalf("response %q", resp)
+	}
+	if got.Load() != auth {
+		t.Fatalf("gateway saw %q, want the gateway credential and not the run password", got.Load())
+	}
+}
+
+func TestConnectSwapsTheHeadersThenTunnels(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	preamble := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		buf := make([]byte, 4096)
+		n, _ := conn.Read(buf)
+		preamble <- string(buf[:n])
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		n, _ = conn.Read(buf)
+		_, _ = conn.Write(buf[:n])
+	}()
+
+	auth := BasicAuth("x", "oc_agent_tok")
+	addr := start(t, &Server{Password: "runpass", Upstream: static(Upstream{Address: ln.Addr().String(), Auth: auth})})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(conn, "CONNECT db.example.com:443 HTTP/1.1\r\nHost: db.example.com:443\r\nProxy-Authorization: %s\r\n\r\n",
+		BasicAuth(Username, "runpass"))
+
+	got := <-preamble
+	if !strings.Contains(got, "CONNECT db.example.com:443 HTTP/1.1") || !strings.Contains(got, "Proxy-Authorization: "+auth) {
+		t.Fatalf("gateway preamble %q", got)
+	}
+	if strings.Contains(got, "runpass") || strings.Contains(got, BasicAuth(Username, "runpass")) {
+		t.Fatalf("the run password reached the gateway: %q", got)
+	}
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:n]), "200 Connection Established") {
+		t.Fatalf("client saw %q (%v)", buf[:n], err)
+	}
+	_, _ = io.WriteString(conn, "tunneled-bytes")
+	n, err = conn.Read(buf)
+	if err != nil || string(buf[:n]) != "tunneled-bytes" {
+		t.Fatalf("echo %q (%v)", buf[:n], err)
+	}
+}
+
+func TestTLSUpstream(t *testing.T) {
+	var got atomic.Value
+	gw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.Store(r.Header.Get("Proxy-Authorization"))
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer gw.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(gw.Certificate())
+	auth := BasicAuth("x", "oc_agent_tok")
+	addr := start(t, &Server{Upstream: static(Upstream{
+		Address: gw.Listener.Addr().String(), Auth: auth,
+		TLS: &tls.Config{RootCAs: roots, ServerName: "example.com", MinVersion: tls.VersionTLS12},
+	})})
+
+	if resp := send(t, addr, fmt.Sprintf(plainGet, "")); !strings.Contains(resp, "200 OK") {
+		t.Fatalf("response %q", resp)
+	}
+	if got.Load() != auth {
+		t.Fatalf("gateway saw %q", got.Load())
+	}
+}
+
+func TestUntrustedTLSUpstreamIs502(t *testing.T) {
+	gw := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("an untrusted gateway was sent the request")
+	}))
+	defer gw.Close()
+	u, err := Gateway("https", gw.Listener.Addr().String(), "x", "oc_agent_tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := start(t, &Server{Upstream: static(u)})
+	if resp := send(t, addr, fmt.Sprintf(plainGet, "")); !strings.HasPrefix(resp, "HTTP/1.1 502") {
+		t.Fatalf("response %q, want 502", resp)
+	}
+}
+
+func TestUpstreamIsAskedOnEachConnection(t *testing.T) {
+	var got atomic.Value
+	gw := recorder(t, &got)
+	var n atomic.Int32
+	addr := start(t, &Server{Upstream: func(context.Context) (Upstream, error) {
+		i := n.Add(1)
+		return Upstream{Address: gw.Listener.Addr().String(), Auth: BasicAuth("x", fmt.Sprintf("oc_agent_%d", i))}, nil
+	}})
+	for i := 1; i <= 2; i++ {
+		send(t, addr, fmt.Sprintf(plainGet, ""))
+		if want := BasicAuth("x", fmt.Sprintf("oc_agent_%d", i)); got.Load() != want {
+			t.Fatalf("connection %d: gateway saw %q, want the renewed credential", i, got.Load())
+		}
+	}
+}
+
+func TestUpstreamErrorOrDeadGatewayIs502(t *testing.T) {
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := dead.Addr().String()
+	_ = dead.Close()
+	for name, up := range map[string]func(context.Context) (Upstream, error){
+		"dead gateway":   static(Upstream{Address: deadAddr}),
+		"upstream error": func(context.Context) (Upstream, error) { return Upstream{}, errors.New("no session") },
+	} {
+		addr := start(t, &Server{Upstream: up})
+		resp := send(t, addr, "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+		if !strings.HasPrefix(resp, "HTTP/1.1 502") {
+			t.Errorf("%s: response %q, want 502", name, resp)
+		}
+	}
+}
+
+func TestGateway(t *testing.T) {
+	u, err := Gateway("http", "gw.example.com:10255", "x", "oc_agent_tok")
+	if err != nil || u.TLS != nil || u.Address != "gw.example.com:10255" || u.Auth != BasicAuth("x", "oc_agent_tok") {
+		t.Fatalf("http: %+v %v", u, err)
+	}
+	u, err = Gateway("https", "gw.example.com:443", "x", "oc_agent_tok")
+	if err != nil || u.TLS == nil || u.TLS.ServerName != "gw.example.com" {
+		t.Fatalf("https: %+v %v", u, err)
+	}
+	for _, bad := range [][2]string{{"ftp", "gw:1"}, {"http", "no-port"}} {
+		if _, err := Gateway(bad[0], bad[1], "x", "y"); err == nil {
+			t.Errorf("%v: no error", bad)
+		}
+	}
+}
+
+// refusingGateway answers CONNECT with 407 unless it carries good, and
+// tunnels (echo) once it does. It counts the CONNECTs it got.
+func refusingGateway(t *testing.T, good string, n *atomic.Int32) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				buf := make([]byte, 4096)
+				k, _ := conn.Read(buf)
+				n.Add(1)
+				if !strings.Contains(string(buf[:k]), "Proxy-Authorization: "+good+"\r\n") {
+					_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				k, _ = conn.Read(buf)
+				_, _ = conn.Write(buf[:k])
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// A refused credential is reported, and when Refused got another one the
+// same CONNECT is tried once more with it: the command sees the tunnel.
+func TestRefusedCredentialIsReplacedAndTriedOnce(t *testing.T) {
+	var n atomic.Int32
+	good := BasicAuth("x", "oc_agent_new")
+	gw := refusingGateway(t, good, &n)
+	var cur atomic.Value
+	cur.Store(BasicAuth("x", "oc_agent_old"))
+	var refused []string
+	addr := start(t, &Server{
+		Upstream: func(context.Context) (Upstream, error) { return Upstream{Address: gw, Auth: cur.Load().(string)}, nil },
+		Refused: func(u Upstream) bool {
+			refused = append(refused, u.Auth)
+			cur.Store(good)
+			return true
+		},
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = io.WriteString(conn, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+	buf := make([]byte, 4096)
+	k, err := conn.Read(buf)
+	if err != nil || !strings.Contains(string(buf[:k]), "200 Connection Established") {
+		t.Fatalf("client saw %q (%v)", buf[:k], err)
+	}
+	_, _ = io.WriteString(conn, "tunneled")
+	if k, _ = conn.Read(buf); string(buf[:k]) != "tunneled" {
+		t.Fatalf("echo %q", buf[:k])
+	}
+	if len(refused) != 1 || refused[0] != BasicAuth("x", "oc_agent_old") || n.Load() != 2 {
+		t.Fatalf("refused %v, %d CONNECTs", refused, n.Load())
+	}
+}
+
+// When Refused has no other credential, the command gets the 407 and no
+// second try is made.
+func TestRefusedWithNoReplacementPassesThe407(t *testing.T) {
+	var n atomic.Int32
+	gw := refusingGateway(t, BasicAuth("x", "oc_agent_never"), &n)
+	addr := start(t, &Server{
+		Upstream: static(Upstream{Address: gw, Auth: BasicAuth("x", "oc_agent_old")}),
+		Refused:  func(Upstream) bool { return false },
+	})
+	got := send(t, addr, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+	if !strings.HasPrefix(got, "HTTP/1.1 407") || n.Load() != 1 {
+		t.Fatalf("client saw %q after %d CONNECTs", got, n.Load())
+	}
+}
+
+func TestStatusOf(t *testing.T) {
+	for head, want := range map[string]int{
+		"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n": 407,
+		"HTTP/1.0 200 OK\r\n\r\n":                            200,
+		"garbage":                                            0,
+	} {
+		if got := statusOf([]byte(head)); got != want {
+			t.Errorf("statusOf(%q) = %d, want %d", head, got, want)
+		}
+	}
+}

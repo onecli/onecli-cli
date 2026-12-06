@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 // The /v2 owner routes: what a person reaches with an API key. No type here
@@ -238,6 +239,16 @@ func (c *Client) Vaults(ctx context.Context) ([]Vault, error) {
 	return listAll[Vault](ctx, c, "/v2/vaults", nil)
 }
 
+// FirstVaults reads one page of at most n vaults: enough to tell whether
+// the key can use none, one or several.
+func (c *Client) FirstVaults(ctx context.Context, n int) ([]Vault, error) {
+	var page struct {
+		Data []Vault `json:"data"`
+	}
+	err := c.do(ctx, request{method: http.MethodGet, path: "/v2/vaults?limit=" + strconv.Itoa(n)}, &page)
+	return page.Data, err
+}
+
 // Vault reads one vault.
 func (c *Client) Vault(ctx context.Context, id string) (Vault, error) {
 	var v Vault
@@ -363,6 +374,12 @@ func (c *Client) Key(ctx context.Context, id string) (Key, error) {
 // RevokeKey turns one of the person's keys off for good.
 func (c *Client) RevokeKey(ctx context.Context, id string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/keys/" + esc(id)}, nil)
+}
+
+// RevokeOwnKey turns off the key the client calls with, when onecli login
+// made it: 409 for any other key, which may be in use somewhere else.
+func (c *Client) RevokeOwnKey(ctx context.Context) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/me/key"}, nil)
 }
 
 // WhoAmI reads the person the key belongs to: /v2/me, or /v1/user on a

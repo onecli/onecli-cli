@@ -635,6 +635,7 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 		{name: "guessed from Claude Code", env: "CLAUDECODE", want: `{"kind":"claude"}`},
 		{name: "--kind wins", env: "CLAUDECODE", args: []string{"--kind", "codex"}, want: `{"kind":"codex"}`},
 		{name: "unknown sends no body", want: ""},
+		{name: "--use-only asks for a use-only key", args: []string{"--use-only"}, want: `{"use_only":true}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -655,6 +656,102 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("session body = %q, want %q", got, tc.want)
 			}
+		})
+	}
+}
+
+// A key is said to be use-only only when the server says so: an older
+// server ignores --use-only and makes a key that can manage, and the
+// person is warned instead.
+func TestLoginUseOnlyTrustsTheServer(t *testing.T) {
+	const warning = "Warning: this server does not make use-only keys yet"
+	for _, tc := range []struct {
+		name    string
+		perms   string
+		useOnly bool
+	}{
+		{name: "the server made one", perms: `,"permissions":["use"]`, useOnly: true},
+		{name: "an older server", perms: ``},
+		{name: "a key that can manage", perms: `,"permissions":["manage"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(cliSession))
+			})
+			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"ok","api_key":"` + testKey + `"` + tc.perms + `}`))
+			})
+			h.ok("login", "--no-open", "--use-only")
+			if got := h.object()["use_only"] == true; got != tc.useOnly {
+				t.Fatalf("use_only = %v, want %v", got, tc.useOnly)
+			}
+			if warned := strings.Contains(h.stderr.String(), warning); warned == tc.useOnly {
+				t.Fatalf("warned = %v for use_only %v\nstderr: %s", warned, tc.useOnly, h.stderr)
+			}
+		})
+	}
+}
+
+// A new sign-in revokes the key this terminal held before, with that key,
+// once the new one is stored: the server ends it only when onecli login
+// made it, so a computer holds one login key. Any refusal leaves it as it
+// is; only a failure the person can act on is a warning, and the sign-in
+// still works.
+func TestLoginRevokesTheKeyItReplaces(t *testing.T) {
+	const oldKey = "oc_key_person_OLD456"
+	const warning = "could not revoke the key this terminal had before"
+	for _, tc := range []struct {
+		name    string
+		stored  string
+		status  int // what DELETE /v2/me/key answers; 0: no such route
+		called  bool
+		revoked bool
+		warned  bool
+	}{
+		{name: "a login key is revoked", stored: oldKey, status: 204, called: true, revoked: true},
+		{name: "another key is left alone", stored: oldKey, status: 409, called: true},
+		{name: "a key the server no longer takes", stored: oldKey, status: 401, called: true},
+		{name: "a server that cannot do it yet", stored: oldKey, called: true},
+		{name: "a server error warns", stored: oldKey, status: 500, called: true, warned: true},
+		{name: "the same key again", stored: testKey},
+		{name: "nothing stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			if tc.stored != "" {
+				if err := os.MkdirAll(filepath.Dir(storedKeyFile(t)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(storedKeyFile(t), []byte(tc.stored), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status != 0 {
+				h.api.on("DELETE /v2/me/key", func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tc.status)
+				})
+			}
+			h.in = testKey + "\n"
+			h.ok("login", "--api-key", "-")
+
+			calls := h.api.callsTo("DELETE /v2/me/key")
+			if called := len(calls) == 1; called != tc.called || len(calls) > 1 {
+				t.Fatalf("revoke calls = %+v, want called %v", calls, tc.called)
+			}
+			if tc.called && calls[0].Auth != "Bearer "+oldKey {
+				t.Fatalf("revoked with %q, not the replaced key", calls[0].Auth)
+			}
+			if got := h.object()["previous_key_revoked"] == true; got != tc.revoked {
+				t.Fatalf("previous_key_revoked = %v, want %v", got, tc.revoked)
+			}
+			if warned := strings.Contains(h.stderr.String(), warning); warned != tc.warned {
+				t.Fatalf("warned = %v, want %v\nstderr: %s", warned, tc.warned, h.stderr)
+			}
+			if data, _ := os.ReadFile(storedKeyFile(t)); string(data) != testKey {
+				t.Fatal("the new key was not stored")
+			}
+			h.mustNotContain(testKey, oldKey)
 		})
 	}
 }
