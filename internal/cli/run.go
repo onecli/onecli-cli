@@ -70,10 +70,16 @@ knows, then replaces itself with the agent.
 A person runs it once, to start an agent session. Inside the session, the
 agent uses 'onecli exec' to send one command through the gateway.
 
+Signed in with 'onecli login' and no agent connected here (or with
+--vault), the agent runs through a vault you can use, picked as for
+'onecli exec'. Its proxy is a local one that adds a short-lived credential
+for the vault, renewed as needed; the agent never holds it.
+
 With --enforce, the agent runs in an OS sandbox whose only way out is the
 gateway, so no call can skip it. Check that sandbox with
 'onecli sandbox audit'.`,
 		Example: `  onecli run -- claude
+  onecli run --vault Production -- claude
   onecli run --enforce -- codex
   onecli run --dry-run -- opencode`,
 		RunE: func(cmd *cobra.Command, args []string) error {

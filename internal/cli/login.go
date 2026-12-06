@@ -14,9 +14,11 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
+	"github.com/onecli/onecli-cli/v3/internal/vaultsession"
 	"github.com/spf13/cobra"
 )
 
@@ -26,6 +28,8 @@ type loginResult struct {
 	Email     string `json:"email,omitempty"`
 	Name      string `json:"name,omitempty"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+	// UseOnly says the key can only use vaults (login --use-only).
+	UseOnly bool `json:"use_only,omitempty"`
 }
 
 var loginView = output.Message(func(r loginResult, st output.Style) string {
@@ -36,6 +40,9 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 	text := st.Success("Signed in as "+who) + "\n"
 	if r.ExpiresAt != "" {
 		text += st.Dim("The key for this terminal expires "+r.ExpiresAt+".") + "\n"
+	}
+	if r.UseOnly {
+		text += st.Dim("This key can only use vaults: it runs commands through them, and manages nothing.") + "\n"
 	}
 	return text
 })
@@ -60,6 +67,8 @@ type loginOptions struct {
 	Quiet   string
 	// Kind is which agent signs in, from --kind or guessed (claude, ...).
 	Kind string
+	// UseOnly asks for a key that can only use vaults.
+	UseOnly bool
 }
 
 func newLoginCmd(f *Factory) *cobra.Command {
@@ -78,8 +87,14 @@ With --api-key, it stores a key you already have instead. Give - to read
 it from standard input, so it is not in your shell history.
 
 The browser sign-in says which agent signs in (--kind, else guessed from
-the environment), so the dashboard can name the key: "Dana's Claude".`,
+the environment), so the dashboard can name the key: "Dana's Claude".
+
+With --use-only, the key you approve can only use vaults: run commands
+through them ('onecli exec --vault <vault> -- ...'), and manage nothing.
+
+Signing in again removes the vault sessions saved on this machine.`,
 		Example: `  onecli login
+  onecli login --use-only
   onecli login --no-open
   onecli login --no-open --kind codex
   printf '%s' "$ONECLI_KEY" | onecli login --api-key -`,
@@ -94,6 +109,7 @@ the environment), so the dashboard can name the key: "Dana's Claude".`,
 	fl.BoolVar(&o.NoOpen, "no-open", false, "Print the sign-in link without opening a browser")
 	fl.DurationVar(&o.Timeout, "timeout", loginTimeout, "How long to wait for the browser sign-in")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would happen, without signing in")
+	fl.BoolVar(&o.UseOnly, "use-only", false, "Ask for a key that can only use vaults, not manage them")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent signs in: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
 	addQuietFlag(cmd, &o.Quiet)
 	return cmd
@@ -108,6 +124,9 @@ func (o *loginOptions) run(ctx context.Context) error {
 		}
 		if o.Kind != "" {
 			return validationErr("--kind cannot be used with --api-key: it names the key a browser sign-in makes")
+		}
+		if o.UseOnly {
+			return validationErr("--use-only cannot be used with --api-key: it asks for the key a browser sign-in makes")
 		}
 		switch key {
 		case "-":
@@ -134,14 +153,14 @@ func (o *loginOptions) run(ctx context.Context) error {
 		kind = f.agentKind(o.Kind)
 	}
 	if o.DryRun {
-		return f.Printer().DryRun("Would sign in and store a verified API key", map[string]any{"browser": key == "", "api": host, "kind": kind})
+		return f.Printer().DryRun("Would sign in and store a verified API key", map[string]any{"browser": key == "", "api": host, "kind": kind, "use_only": o.UseOnly})
 	}
 	var res loginResult
 	var err error
 	if key != "" {
 		res, err = storeVerifiedKey(ctx, host, key, "")
 	} else {
-		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout, kind)
+		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout, api.CLIAuthStart{Kind: kind, UseOnly: o.UseOnly})
 	}
 	if err != nil {
 		return err
@@ -150,9 +169,9 @@ func (o *loginOptions) run(ctx context.Context) error {
 }
 
 // loginWithBrowser runs the browser sign-in and stores the key it gets.
-func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, timeout time.Duration, kind string) (loginResult, error) {
+func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, timeout time.Duration, start api.CLIAuthStart) (loginResult, error) {
 	b := &browserLogin{
-		kind:     kind,
+		start:    start,
 		client:   api.New(host, ""),
 		notify:   f.Printer().Stderr,
 		interval: 2 * time.Second,
@@ -169,10 +188,13 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 	if err != nil {
 		return loginResult{}, err
 	}
-	return storeVerifiedKey(ctx, host, key, b.expiresAt)
+	res, err := storeVerifiedKey(ctx, host, key, b.expiresAt)
+	res.UseOnly = start.UseOnly
+	return res, err
 }
 
-// storeVerifiedKey checks key against the API, then stores it.
+// storeVerifiedKey checks key against the API, then stores it. The vault
+// sessions saved for the key it replaces go with it.
 func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginResult, error) {
 	me, err := api.New(host, key).WhoAmI(ctx)
 	if err != nil {
@@ -190,6 +212,9 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 	if err := store.Save(key); err != nil {
 		return loginResult{}, err
 	}
+	if err := clearVaultSessions(); err != nil {
+		return loginResult{}, err
+	}
 	res := loginResult{Status: "ok", Email: me.User.Email, ExpiresAt: expiresAt}
 	if me.User.Name != nil {
 		res.Name = *me.User.Name
@@ -199,7 +224,7 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 
 // cliAuthClient is the part of the API client the browser sign-in uses.
 type cliAuthClient interface {
-	StartCLIAuth(ctx context.Context, kind string) (*api.CLIAuthSession, error)
+	StartCLIAuth(ctx context.Context, in api.CLIAuthStart) (*api.CLIAuthSession, error)
 	PollCLIAuth(ctx context.Context, code string) (*api.CLIAuthPoll, error)
 }
 
@@ -215,7 +240,7 @@ type browserLogin struct {
 	timeout   time.Duration
 	sleep     func(time.Duration)
 	expiresAt string
-	kind      string // which agent signs in; "" for unknown
+	start     api.CLIAuthStart // which agent signs in, and whether the key may only use vaults
 }
 
 // browserOpenDelay is how long the code stays on screen before the browser
@@ -224,7 +249,7 @@ type browserLogin struct {
 const browserOpenDelay = 3 * time.Second
 
 func (b *browserLogin) run(ctx context.Context) (string, error) {
-	s, err := b.client.StartCLIAuth(ctx, b.kind)
+	s, err := b.client.StartCLIAuth(ctx, b.start)
 	if err != nil {
 		return "", err
 	}
@@ -379,17 +404,18 @@ func openBrowser(url string) error {
 func newLogoutCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "logout",
-		Short: "Remove the stored key",
-		Long: `Remove the API key stored on this machine. The key itself stays valid
-until it expires: to turn it off for good, run 'onecli keys revoke <key>'
-first.`,
+		Short: "Remove the stored key and vault sessions",
+		Long: `Remove the API key and the saved vault sessions from this machine. The
+key itself stays valid until it expires or is revoked: to turn it off for
+good, run 'onecli keys revoke <key>' first.`,
 		Example: `  onecli logout`,
 		Args:    exactArgs(),
 		RunE:    func(*cobra.Command, []string) error { return f.logout() },
 	}
 }
 
-// logout deletes the stored key. None stored is not an error.
+// logout deletes the stored key and the vault sessions. None stored is
+// not an error.
 func (f *Factory) logout() error {
 	store, err := auth.Default()
 	if err != nil {
@@ -398,9 +424,21 @@ func (f *Factory) logout() error {
 	if err := store.Delete(); err != nil && !errors.Is(err, auth.ErrAPIKeyNotFound) {
 		return err
 	}
+	if err := clearVaultSessions(); err != nil {
+		return err
+	}
 	return f.Printer().Print(statusOK{Status: "ok"}, output.Message(func(_ statusOK, st output.Style) string {
-		return st.Success("Signed out: the key stored on this machine was removed") + "\n"
+		return st.Success("Signed out: the key and the vault sessions on this machine were removed") + "\n"
 	}))
+}
+
+// clearVaultSessions removes the vault sessions saved on this machine.
+func clearVaultSessions() error {
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		return err
+	}
+	return vaultsession.NewStore(dir).Clear()
 }
 
 // readKey reads an API key: without echo from a terminal, else one line of

@@ -24,20 +24,22 @@ type CLIAuthPoll struct {
 	ExpiresAt   string  `json:"expires_at,omitempty"`
 }
 
-// cliAuthStart is the body of POST /v1/auth/cli/session. Kind is which
+// CLIAuthStart is the body of POST /v1/auth/cli/session. Kind is which
 // agent signs in (claude, codex, ...), so the dashboard can name the key
-// "Dana's Claude". Empty: not sent, the server keeps it unknown.
-type cliAuthStart struct {
-	Kind string `json:"kind,omitempty"`
+// "Dana's Claude". Empty: not sent, the server keeps it unknown. UseOnly
+// asks for a key that can only use vaults (the "use" permission).
+type CLIAuthStart struct {
+	Kind    string `json:"kind,omitempty"`
+	UseOnly bool   `json:"use_only,omitempty"`
 }
 
 // StartCLIAuth opens a browser login session. It needs no credentials.
-// kind is a label only: it never decides access.
-func (c *Client) StartCLIAuth(ctx context.Context, kind string) (*CLIAuthSession, error) {
+// The kind is a label only: it never decides access.
+func (c *Client) StartCLIAuth(ctx context.Context, in CLIAuthStart) (*CLIAuthSession, error) {
 	var s CLIAuthSession
 	req := request{method: http.MethodPost, path: "/v1/auth/cli/session"}
-	if kind != "" {
-		req.body = cliAuthStart{Kind: kind}
+	if in != (CLIAuthStart{}) {
+		req.body = in
 	}
 	if err := c.do(ctx, req, &s); err != nil {
 		return nil, fmt.Errorf("starting browser login: %w", err)

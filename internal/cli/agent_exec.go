@@ -49,8 +49,15 @@ the credential. Nothing else in your shell changes.
 A connected agent runs it for one tool, such as curl, gh or npm. To start
 a whole agent session through the gateway, a person uses 'onecli run'.
 
+Signed in with 'onecli login' instead, it runs the command through a vault
+you can use: --vault, else ONECLI_VAULT, the nearest .onecli.json, the
+default from 'onecli vaults use', or the only vault your key can use. The
+command talks to a local proxy that adds a short-lived credential for the
+vault; the command itself never holds it.
+
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
+  onecli exec --vault Production -- gh pr list
   onecli exec -- gh pr list
   onecli exec --dry-run -- npm publish`,
 		RunE: func(cmd *cobra.Command, args []string) error {

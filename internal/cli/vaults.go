@@ -55,6 +55,7 @@ func newVaultsCmd(f *Factory) *cobra.Command {
 	cmd.AddCommand(
 		newVaultsListCmd(f),
 		newVaultsGetCmd(f),
+		newVaultsUseCmd(f),
 		newVaultsCreateCmd(f),
 		newVaultsRenameCmd(f),
 		newVaultsDeleteCmd(f),

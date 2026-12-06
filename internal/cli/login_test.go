@@ -76,7 +76,7 @@ func TestLoginCountsDownOnlyForAPersonWatching(t *testing.T) {
 // oneSession is a sign-in the person confirms at the first poll.
 type oneSession struct{}
 
-func (oneSession) StartCLIAuth(context.Context, string) (*api.CLIAuthSession, error) {
+func (oneSession) StartCLIAuth(context.Context, api.CLIAuthStart) (*api.CLIAuthSession, error) {
 	return &api.CLIAuthSession{Code: "abcdef0123456789", AuthURL: "http://localhost:1/auth/cli?code=abcdef0123456789"}, nil
 }
 
