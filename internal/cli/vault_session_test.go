@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -390,5 +392,70 @@ func TestSessionNameIDAndSlugShareOneCredential(t *testing.T) {
 	}
 	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
 		t.Fatalf("a warm command made calls: %+v", calls)
+	}
+}
+
+// countingMints makes each session the API mints carry its own credential,
+// oc_agent_test_N, against gateway gw (host:port), and counts them.
+func countingMints(h *harness, vault, gw string) *atomic.Int32 {
+	var n atomic.Int32
+	h.api.on("POST /v2/vaults/"+vault+"/sessions", bearer(testKey, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 201, map[string]any{
+			"agentId": "agt_s", "vaultId": vault, "credential": "oc_agent_test_" + strconv.Itoa(int(n.Add(1))),
+			"expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"gateway":   map[string]any{"address": gw, "scheme": "http"},
+		})
+	}))
+	return &n
+}
+
+// heldSource is a run's session source holding sess, as a forwarder does.
+func heldSource(t *testing.T, h *harness, sess vaultsession.Session) *sessionSource {
+	t.Helper()
+	src, err := h.factory().newSessionSource(testKey, "vlt_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.vaultID, src.vaultName, src.cur = sess.VaultID, sess.VaultName, sess
+	return src
+}
+
+// Long runs whose session runs low at the same time renew through the
+// cache: they end on one new credential, not one each.
+func TestRunsRenewingTogetherShareOneCredential(t *testing.T) {
+	h := sessionHarness(t, sessionVaults[:1])
+	n := countingMints(h, "vlt_1", "gw.example.com:10255")
+	h.ok("exec", "--vault", "vlt_1", "--", "true")
+	dir, _ := config.CredentialsDir()
+	st := vaultsession.NewStore(dir)
+	low, ok := st.Lookup(vaultsession.Key{API: h.api.srv.URL, TokenID: "person", Vault: "vlt_1"})
+	if !ok {
+		t.Fatal("no session cached")
+	}
+	low.ExpiresAt = time.Now().Add(3 * time.Minute)
+	srcs := make([]*sessionSource, 4)
+	for i := range srcs {
+		srcs[i] = heldSource(t, h, low)
+	}
+	got := make([]string, len(srcs))
+	var wg sync.WaitGroup
+	for i, src := range srcs {
+		wg.Go(func() {
+			sess, err := src.Session(context.Background())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			got[i] = sess.Credential
+		})
+	}
+	wg.Wait()
+	if n.Load() != 2 {
+		t.Fatalf("minted %d sessions, want the first and one renewal", n.Load())
+	}
+	for _, c := range got {
+		if c != "oc_agent_test_2" {
+			t.Fatalf("credentials %v, want all oc_agent_test_2", got)
+		}
 	}
 }

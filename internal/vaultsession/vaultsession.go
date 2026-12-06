@@ -133,7 +133,7 @@ func NewStore(dir string) *Store { return &Store{dir: dir} }
 // Lookup returns the session for k when one is stored and still fresh.
 // It makes no network call and takes no lock.
 func (s *Store) Lookup(k Key) (Session, bool) {
-	return s.read().fresh(k)
+	return s.read().fresh(k, "")
 }
 
 // VaultOf is the fresh session of the vault ref meant, for the key tokenID
@@ -143,7 +143,7 @@ func (s *Store) VaultOf(api, tokenID, ref string) (Session, bool) {
 	f := s.read()
 	for _, a := range f.Aliases {
 		if a.API == api && a.TokenID == tokenID && a.Ref == ref {
-			if e, ok := f.fresh(Key{API: api, TokenID: tokenID, Vault: a.VaultID}); ok {
+			if e, ok := f.fresh(Key{API: api, TokenID: tokenID, Vault: a.VaultID}, ""); ok {
 				return e, true
 			}
 		}
@@ -156,6 +156,9 @@ type Options struct {
 	// Alias is the reference the person typed for the vault, remembered
 	// with the session (see Alias). "" remembers none.
 	Alias string
+	// Avoid is a credential not to hand back: the one the caller holds and
+	// is renewing. A stored session with it counts as none.
+	Avoid string
 }
 
 // Get returns the fresh session for k, or one mint makes. The mint runs
@@ -164,7 +167,7 @@ type Options struct {
 // dropped when the file is written.
 func (s *Store) Get(ctx context.Context, k Key, o Options, mint func(context.Context) (Session, error)) (Session, error) {
 	f := s.read()
-	if e, ok := f.fresh(k); ok && f.knows(k, o.Alias) {
+	if e, ok := f.fresh(k, o.Avoid); ok && f.knows(k, o.Alias) {
 		return e, nil
 	}
 	unlock, err := s.lock()
@@ -173,7 +176,7 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, mint func(context.Con
 	}
 	defer unlock()
 	f = s.read()
-	e, ok := f.fresh(k)
+	e, ok := f.fresh(k, o.Avoid)
 	if ok && f.knows(k, o.Alias) {
 		return e, nil
 	}
@@ -204,10 +207,11 @@ type file struct {
 	Aliases  []Alias   `json:"aliases,omitempty"`
 }
 
-// fresh is the stored session for k that is still fresh.
-func (f file) fresh(k Key) (Session, bool) {
+// fresh is the stored session for k that is still fresh and does not hold
+// the credential avoid.
+func (f file) fresh(k Key, avoid string) (Session, bool) {
 	for _, e := range f.Sessions {
-		if e.Key == k && e.Fresh() {
+		if e.Key == k && e.Fresh() && (avoid == "" || e.Credential != avoid) {
 			return e, true
 		}
 	}

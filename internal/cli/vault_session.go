@@ -177,13 +177,21 @@ func (s *sessionSource) cached() (vaultsession.Session, bool) {
 	return s.store.Lookup(s.id())
 }
 
-// Session is the current session, renewed when it runs low.
+// Session is the current session, renewed when it runs low. A renewal
+// goes through the cache under its lock, like exec: a fresh credential
+// another command or run filed for the vault is taken, and only with none
+// is one minted. Long runs renewing together end on one new credential.
 func (s *sessionSource) Session(ctx context.Context) (vaultsession.Session, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cur.Credential != "" && s.cur.Fresh() {
 		return s.cur, nil
 	}
+	return s.renewLocked(ctx)
+}
+
+// renewLocked gets a session other than the one held, with s.mu held.
+func (s *sessionSource) renewLocked(ctx context.Context) (vaultsession.Session, error) {
 	if s.vaultID == "" {
 		v, err := s.resolve(ctx)
 		if err != nil {
@@ -197,7 +205,7 @@ func (s *sessionSource) Session(ctx context.Context) (vaultsession.Session, erro
 		sess, err = s.mint(ctx)
 		sess.Key = s.id()
 	} else {
-		sess, err = s.store.Get(ctx, s.id(), vaultsession.Options{Alias: s.ref}, s.mint)
+		sess, err = s.store.Get(ctx, s.id(), vaultsession.Options{Alias: s.ref, Avoid: s.cur.Credential}, s.mint)
 	}
 	if err != nil {
 		return vaultsession.Session{}, err
