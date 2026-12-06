@@ -14,7 +14,9 @@ the environment), so the dashboard can name the key: "Dana's Claude".
 With --use-only, the key you approve can only use vaults: run commands
 through them ('onecli exec --vault <vault> -- ...'), and manage nothing.
 
-Signing in again removes the vault sessions saved on this machine.
+Signing in again removes the vault sessions saved on this machine, and
+revokes the key stored before if onecli login made it, so this computer
+holds one login key. A key made in the dashboard is left as it is.
 
 Usage:
   onecli login [flags]

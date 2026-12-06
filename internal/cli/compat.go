@@ -250,7 +250,7 @@ func authLogin(f *Factory) *cobra.Command {
 		if validate.APIKey(o.APIKey) != nil {
 			return validationErr("invalid API key: a OneCLI key starts with oc_")
 		}
-		res, err := storeVerifiedKey(cmd.Context(), f.APIHost(), o.APIKey, "")
+		res, err := f.storeVerifiedKey(cmd.Context(), f.APIHost(), o.APIKey, "")
 		if err != nil {
 			return err
 		}

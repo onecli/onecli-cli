@@ -376,6 +376,12 @@ func (c *Client) RevokeKey(ctx context.Context, id string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/keys/" + esc(id)}, nil)
 }
 
+// RevokeOwnKey turns off the key the client calls with, when onecli login
+// made it: 409 for any other key, which may be in use somewhere else.
+func (c *Client) RevokeOwnKey(ctx context.Context) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/me/key"}, nil)
+}
+
 // WhoAmI reads the person the key belongs to: /v2/me, or /v1/user on a
 // server that has no /v2/me yet.
 func (c *Client) WhoAmI(ctx context.Context) (Me, error) {

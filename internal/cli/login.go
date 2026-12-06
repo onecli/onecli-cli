@@ -31,6 +31,9 @@ type loginResult struct {
 	ExpiresAt string `json:"expires_at,omitempty"`
 	// UseOnly says the key can only use vaults (login --use-only).
 	UseOnly bool `json:"use_only,omitempty"`
+	// PreviousKeyRevoked says the key this terminal held before, one
+	// onecli login made, was revoked (see retireKey).
+	PreviousKeyRevoked bool `json:"previous_key_revoked,omitempty"`
 }
 
 var loginView = output.Message(func(r loginResult, st output.Style) string {
@@ -44,6 +47,9 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 	}
 	if r.UseOnly {
 		text += st.Dim("This key can only use vaults: it runs commands through them, and manages nothing.") + "\n"
+	}
+	if r.PreviousKeyRevoked {
+		text += st.Dim("The key this terminal had before is revoked.") + "\n"
 	}
 	return text
 })
@@ -93,7 +99,9 @@ the environment), so the dashboard can name the key: "Dana's Claude".
 With --use-only, the key you approve can only use vaults: run commands
 through them ('onecli exec --vault <vault> -- ...'), and manage nothing.
 
-Signing in again removes the vault sessions saved on this machine.`,
+Signing in again removes the vault sessions saved on this machine, and
+revokes the key stored before if onecli login made it, so this computer
+holds one login key. A key made in the dashboard is left as it is.`,
 		Example: `  onecli login
   onecli login --use-only
   onecli login --no-open
@@ -159,7 +167,7 @@ func (o *loginOptions) run(ctx context.Context) error {
 	var res loginResult
 	var err error
 	if key != "" {
-		res, err = storeVerifiedKey(ctx, host, key, "")
+		res, err = f.storeVerifiedKey(ctx, host, key, "")
 	} else {
 		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout, api.CLIAuthStart{Kind: kind, UseOnly: o.UseOnly})
 	}
@@ -189,7 +197,7 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 	if err != nil {
 		return loginResult{}, err
 	}
-	res, err := storeVerifiedKey(ctx, host, key, b.expiresAt)
+	res, err := f.storeVerifiedKey(ctx, host, key, b.expiresAt)
 	if err != nil {
 		return res, err
 	}
@@ -204,8 +212,9 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 }
 
 // storeVerifiedKey checks key against the API, then stores it. The vault
-// sessions saved for the key it replaces go with it.
-func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginResult, error) {
+// sessions saved for the key it replaces go with it, and so does that key
+// when onecli login made it (retireKey).
+func (f *Factory) storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginResult, error) {
 	me, err := api.New(host, key).WhoAmI(ctx)
 	if err != nil {
 		if api.IsStatus(err, http.StatusUnauthorized) {
@@ -219,6 +228,8 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 	if err != nil {
 		return loginResult{}, err
 	}
+	// None stored, or a file that cannot be read: nothing to retire.
+	old, _ := store.Stored()
 	if err := store.Save(key); err != nil {
 		return loginResult{}, err
 	}
@@ -229,7 +240,32 @@ func storeVerifiedKey(ctx context.Context, host, key, expiresAt string) (loginRe
 	if me.User.Name != nil {
 		res.Name = *me.User.Name
 	}
+	if old != "" && old != key {
+		res.PreviousKeyRevoked = f.retireKey(ctx, host, old)
+	}
 	return res, nil
+}
+
+// retireKey revokes the key a new sign-in replaced on this computer, with
+// that key, after the new one is stored. The server revokes it only when
+// onecli login made it, so the computer holds one login key and shows once
+// in Agents. Any other key may be in use somewhere else: the server
+// refuses it (409) and it is left as it is, like a key it no longer takes
+// (401, 403) or a server that cannot do this yet (404). It reports whether
+// the key was revoked. Any other failure is a warning: the sign-in itself
+// worked.
+func (f *Factory) retireKey(ctx context.Context, host, old string) bool {
+	err := api.New(host, old).RevokeOwnKey(ctx)
+	switch {
+	case err == nil:
+		return true
+	case api.IsStatus(err, http.StatusConflict), api.IsStatus(err, http.StatusUnauthorized),
+		api.IsStatus(err, http.StatusForbidden), api.IsStatus(err, http.StatusNotFound):
+		return false
+	}
+	f.Printer().Warn("could not revoke the key this terminal had before (" + err.Error() +
+		"). Revoke it in the dashboard (Settings > API keys).")
+	return false
 }
 
 // cliAuthClient is the part of the API client the browser sign-in uses.
