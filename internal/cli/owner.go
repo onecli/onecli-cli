@@ -45,29 +45,29 @@ func (f *Factory) confirmNamed(yes bool, verb, kind, id, outcome string, name fu
 	return f.confirm(yes, verb+" "+what+"? "+outcome)
 }
 
-// resolveVault finds the vault ref names: its id, else its exact name or
-// slug. Never a guess: a name two vaults share is an error that lists them.
+// resolveVault finds the vault ref names: its id, else its slug, else its
+// exact name. Never a guess: a name two vaults share is an error that lists
+// them.
+//
+// The vaults are listed first, so a name costs no failing request (each
+// one would be an audited 404). Only a ref the list does not hold, in the
+// shape of an id, is then asked for by id: a vault the list leaves out.
 func resolveVault(ctx context.Context, client *api.Client, ref string) (api.Vault, error) {
 	if ref == "" || validate.NoControlChars(ref) != nil || len(ref) > 255 {
 		return api.Vault{}, validationErr("invalid vault: give its id or its exact name")
 	}
-	if checkID(ref) == nil {
+	vaults, err := client.Vaults(ctx)
+	if err != nil {
+		return api.Vault{}, ownerFail(err)
+	}
+	found := matchVault(vaults, ref)
+	if len(found) == 0 && checkID(ref) == nil {
 		v, err := client.Vault(ctx, ref)
 		if err == nil {
 			return v, nil
 		}
 		if !api.IsStatus(err, 404) && !api.IsStatus(err, 422) && !api.IsStatus(err, 400) {
 			return api.Vault{}, ownerFail(err)
-		}
-	}
-	vaults, err := client.Vaults(ctx)
-	if err != nil {
-		return api.Vault{}, ownerFail(err)
-	}
-	var found []api.Vault
-	for _, v := range vaults {
-		if v.Name == ref || (v.Slug != nil && *v.Slug == ref) {
-			found = append(found, v)
 		}
 	}
 	switch len(found) {
@@ -95,6 +95,29 @@ func resolveVault(ctx context.Context, client *api.Client, ref string) (api.Vaul
 	return api.Vault{}, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 		msg:    "more than one vault is named " + quote(ref) + ": " + strings.Join(ids, ", "),
 		action: "name the vault by its id"}
+}
+
+// matchVault is the vaults ref names, in order of precedence: the one with
+// that id, else the one with that slug, else every one with that exact
+// name (two or more is for the caller to refuse).
+func matchVault(vaults []api.Vault, ref string) []api.Vault {
+	for _, v := range vaults {
+		if v.ID == ref {
+			return []api.Vault{v}
+		}
+	}
+	for _, v := range vaults {
+		if v.Slug != nil && *v.Slug == ref {
+			return []api.Vault{v}
+		}
+	}
+	var named []api.Vault
+	for _, v := range vaults {
+		if v.Name == ref {
+			named = append(named, v)
+		}
+	}
+	return named
 }
 
 // resolveVaultID is resolveVault for a command that needs only the id.

@@ -348,3 +348,27 @@ func TestExecSessionCallReachesTheGatewayWithTheCredential(t *testing.T) {
 		t.Fatalf("gateway saw %v", seen.Load())
 	}
 }
+
+// A vault named by its name or slug is found in the list, with no request
+// for it by id that would fail (and be audited) first. A slug wins over a
+// name another vault has.
+func TestVaultResolutionMakesNoFailingRequest(t *testing.T) {
+	vaults := []api.Vault{
+		{ID: "vlt_1", Name: "team", Slug: new("personal")},
+		{ID: "vlt_2", Name: "Team", Slug: new("team")},
+	}
+	for ref, want := range map[string]string{"Team": "vlt_2", "team": "vlt_2", "vlt_1": "vlt_1"} {
+		t.Run(ref, func(t *testing.T) {
+			h := sessionHarness(t, vaults)
+			h.ok("items", "--vault", ref)
+			if got := h.minted(); len(got) != 1 || got[0] != want {
+				t.Fatalf("minted %v, want [%s]", got, want)
+			}
+			for _, c := range h.api.allCalls() {
+				if c.Method == "GET" && strings.HasPrefix(c.Path, "/v2/vaults/") {
+					t.Fatalf("asked for a vault by id: %s", c.Path)
+				}
+			}
+		})
+	}
+}
