@@ -660,6 +660,39 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 	}
 }
 
+// A key is said to be use-only only when the server says so: an older
+// server ignores --use-only and makes a key that can manage, and the
+// person is warned instead.
+func TestLoginUseOnlyTrustsTheServer(t *testing.T) {
+	const warning = "Warning: this server does not make use-only keys yet"
+	for _, tc := range []struct {
+		name    string
+		perms   string
+		useOnly bool
+	}{
+		{name: "the server made one", perms: `,"permissions":["use"]`, useOnly: true},
+		{name: "an older server", perms: ``},
+		{name: "a key that can manage", perms: `,"permissions":["manage"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(cliSession))
+			})
+			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"ok","api_key":"` + testKey + `"` + tc.perms + `}`))
+			})
+			h.ok("login", "--no-open", "--use-only")
+			if got := h.object()["use_only"] == true; got != tc.useOnly {
+				t.Fatalf("use_only = %v, want %v", got, tc.useOnly)
+			}
+			if warned := strings.Contains(h.stderr.String(), warning); warned == tc.useOnly {
+				t.Fatalf("warned = %v for use_only %v\nstderr: %s", warned, tc.useOnly, h.stderr)
+			}
+		})
+	}
+}
+
 func TestLoginRefusesAnOddKind(t *testing.T) {
 	h := ownerHarness(t)
 	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--kind", "Claude Code!")

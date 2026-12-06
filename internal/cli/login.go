@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -189,8 +190,17 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 		return loginResult{}, err
 	}
 	res, err := storeVerifiedKey(ctx, host, key, b.expiresAt)
-	res.UseOnly = start.UseOnly
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	// Said only when the server says so: an older server ignores
+	// --use-only and makes a key that can manage.
+	res.UseOnly = slices.Equal(b.permissions, []string{"use"})
+	if start.UseOnly && !res.UseOnly {
+		f.Printer().Stderr("Warning: this server does not make use-only keys yet, so the key it made can manage too. " +
+			"Revoke it in the dashboard (Settings > API keys) if you do not want that.")
+	}
+	return res, nil
 }
 
 // storeVerifiedKey checks key against the API, then stores it. The vault
@@ -240,7 +250,10 @@ type browserLogin struct {
 	timeout   time.Duration
 	sleep     func(time.Duration)
 	expiresAt string
-	start     api.CLIAuthStart // which agent signs in, and whether the key may only use vaults
+	// permissions is what the server says the key may do; nil from an
+	// older server.
+	permissions []string
+	start       api.CLIAuthStart // which agent signs in, and whether the key may only use vaults
 }
 
 // browserOpenDelay is how long the code stays on screen before the browser
@@ -273,7 +286,7 @@ func (b *browserLogin) run(ctx context.Context) (string, error) {
 			if err := validate.APIKey(p.APIKey); err != nil {
 				return "", fmt.Errorf("the server sent a bad key: %w", err)
 			}
-			b.expiresAt = p.ExpiresAt
+			b.expiresAt, b.permissions = p.ExpiresAt, p.Permissions
 			return p.APIKey, nil
 		case "expired":
 			return "", &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,

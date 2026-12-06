@@ -16,12 +16,14 @@ type CLIAuthSession struct {
 
 // CLIAuthPoll is the answer to GET /v1/auth/cli/poll. Status is "pending",
 // "expired" or "ok". APIKey is set on "ok" only, and only on the first poll
-// after the person confirmed: the server hands it out once.
+// after the person confirmed: the server hands it out once. Permissions is
+// what the key may do; an older server leaves it out.
 type CLIAuthPoll struct {
-	Status      string  `json:"status"`
-	APIKey      string  `json:"api_key,omitempty"`
-	WorkspaceID *string `json:"workspace_id,omitempty"`
-	ExpiresAt   string  `json:"expires_at,omitempty"`
+	Status      string   `json:"status"`
+	APIKey      string   `json:"api_key,omitempty"`
+	WorkspaceID *string  `json:"workspace_id,omitempty"`
+	ExpiresAt   string   `json:"expires_at,omitempty"`
+	Permissions []string `json:"permissions,omitempty"`
 }
 
 // CLIAuthStart is the body of POST /v1/auth/cli/session. Kind is which
