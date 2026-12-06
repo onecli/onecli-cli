@@ -11,11 +11,12 @@ import (
 
 // openClawModelHint is printed when OpenClaw is started with no default
 // model. A fresh OpenClaw (a new sandbox, a CI machine) has none: it never
-// asks the gateway which models the vault's key can use, so the turn ends
+// asks the gateway which models the vault's keys can use, so the turn ends
 // with "No model is configured" and nothing says the gateway is fine.
+// OpenClaw runs on many providers, so the hint names none.
 const openClawModelHint = "onecli: OpenClaw has no default model, so it will stop with \"No model is configured\". " +
-	"Set one once, with a model your Anthropic key can use: openclaw models set anthropic/<model>. " +
-	"To list them: onecli exec -- curl -s https://api.anthropic.com/v1/models -H 'anthropic-version: 2023-06-01'"
+	"Set one once: openclaw models set <provider>/<model> (for example anthropic/…, openai/…, openrouter/…). " +
+	"Use a provider this vault holds a key for: onecli items"
 
 // openClawSetupCommands are the OpenClaw subcommands that configure it or only
 // print: a missing model is expected there, or is what the person is fixing.
