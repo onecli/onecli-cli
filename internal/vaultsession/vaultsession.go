@@ -36,11 +36,22 @@ const (
 )
 
 // Key names one session: the API it came from, the id of the key that
-// minted it (never the key itself), and the vault as the person named it.
+// minted it (never the key itself), and the vault's id. Sessions are filed
+// by the vault's id, so its id, name and slug share one credential.
 type Key struct {
 	API     string `json:"api"`
 	TokenID string `json:"tokenId"`
 	Vault   string `json:"vault"`
+}
+
+// Alias remembers which vault a reference a person typed (a name, slug or
+// id, or Implicit) meant, so the next command finds the vault's session
+// with no call. It is kept only while a session for that vault is.
+type Alias struct {
+	API     string `json:"api"`
+	TokenID string `json:"tokenId"`
+	Ref     string `json:"ref"`
+	VaultID string `json:"vaultId"`
 }
 
 // Gateway is where the session reaches the gateway.
@@ -122,20 +133,38 @@ func NewStore(dir string) *Store { return &Store{dir: dir} }
 // Lookup returns the session for k when one is stored and still fresh.
 // It makes no network call and takes no lock.
 func (s *Store) Lookup(k Key) (Session, bool) {
-	for _, e := range s.read() {
-		if e.Key == k && e.Fresh() {
-			return e, true
+	return s.read().fresh(k)
+}
+
+// VaultOf is the fresh session of the vault ref meant, for the key tokenID
+// on api, when a command remembered which vault that was. It makes no
+// network call and takes no lock.
+func (s *Store) VaultOf(api, tokenID, ref string) (Session, bool) {
+	f := s.read()
+	for _, a := range f.Aliases {
+		if a.API == api && a.TokenID == tokenID && a.Ref == ref {
+			if e, ok := f.fresh(Key{API: api, TokenID: tokenID, Vault: a.VaultID}); ok {
+				return e, true
+			}
 		}
 	}
 	return Session{}, false
+}
+
+// Options tune Get.
+type Options struct {
+	// Alias is the reference the person typed for the vault, remembered
+	// with the session (see Alias). "" remembers none.
+	Alias string
 }
 
 // Get returns the fresh session for k, or one mint makes. The mint runs
 // under an exclusive lock, after the file is read once more, so callers
 // that race share the first one's session. Sessions that expired are
 // dropped when the file is written.
-func (s *Store) Get(ctx context.Context, k Key, mint func(context.Context) (Session, error)) (Session, error) {
-	if e, ok := s.Lookup(k); ok {
+func (s *Store) Get(ctx context.Context, k Key, o Options, mint func(context.Context) (Session, error)) (Session, error) {
+	f := s.read()
+	if e, ok := f.fresh(k); ok && f.knows(k, o.Alias) {
 		return e, nil
 	}
 	unlock, err := s.lock()
@@ -143,15 +172,18 @@ func (s *Store) Get(ctx context.Context, k Key, mint func(context.Context) (Sess
 		return Session{}, err
 	}
 	defer unlock()
-	if e, ok := s.Lookup(k); ok {
+	f = s.read()
+	e, ok := f.fresh(k)
+	if ok && f.knows(k, o.Alias) {
 		return e, nil
 	}
-	e, err := mint(ctx)
-	if err != nil {
-		return Session{}, err
+	if !ok {
+		if e, err = mint(ctx); err != nil {
+			return Session{}, err
+		}
+		e.Key = k
 	}
-	e.Key = k
-	if err := s.save(e); err != nil {
+	if err := s.save(f, e, o.Alias); err != nil {
 		return Session{}, err
 	}
 	return e, nil
@@ -166,32 +198,63 @@ func (s *Store) Clear() error {
 	return err
 }
 
+// file is the sessions file's content.
+type file struct {
+	Sessions []Session `json:"sessions"`
+	Aliases  []Alias   `json:"aliases,omitempty"`
+}
+
+// fresh is the stored session for k that is still fresh.
+func (f file) fresh(k Key) (Session, bool) {
+	for _, e := range f.Sessions {
+		if e.Key == k && e.Fresh() {
+			return e, true
+		}
+	}
+	return Session{}, false
+}
+
+// knows reports whether ref is remembered for k's vault ("" always is).
+func (f file) knows(k Key, ref string) bool {
+	return ref == "" || slices.Contains(f.Aliases, Alias{API: k.API, TokenID: k.TokenID, Ref: ref, VaultID: k.Vault})
+}
+
 // read returns the stored sessions. A missing or unreadable file holds
 // none: the worst case is one more mint.
-func (s *Store) read() []Session {
+func (s *Store) read() file {
 	data, err := os.ReadFile(s.path())
 	if err != nil {
-		return nil
+		return file{}
 	}
-	var file struct {
-		Sessions []Session `json:"sessions"`
+	var f file
+	if json.Unmarshal(data, &f) != nil {
+		return file{}
 	}
-	if json.Unmarshal(data, &file) != nil {
-		return nil
-	}
-	return file.Sessions
+	return f
 }
 
 // save writes e in place of any session with its key, without the ones
-// that expired. Called with the lock held.
-func (s *Store) save(e Session) error {
+// that expired, and remembers alias for its vault. An alias whose vault
+// has no session left is dropped. Called with the lock held, with f as
+// read under it.
+func (s *Store) save(f file, e Session, alias string) error {
 	now := time.Now()
-	kept := slices.DeleteFunc(s.read(), func(o Session) bool {
+	kept := slices.DeleteFunc(f.Sessions, func(o Session) bool {
 		return o.Key == e.Key || !o.ExpiresAt.After(now)
 	})
-	data, err := json.MarshalIndent(struct {
-		Sessions []Session `json:"sessions"`
-	}{append(kept, e)}, "", "  ")
+	kept = append(kept, e)
+	has := func(a Alias) bool {
+		return slices.ContainsFunc(kept, func(o Session) bool {
+			return o.API == a.API && o.TokenID == a.TokenID && o.Vault == a.VaultID
+		})
+	}
+	aliases := slices.DeleteFunc(f.Aliases, func(a Alias) bool {
+		return !has(a) || (alias != "" && a.API == e.API && a.TokenID == e.TokenID && a.Ref == alias)
+	})
+	if alias != "" {
+		aliases = append(aliases, Alias{API: e.API, TokenID: e.TokenID, Ref: alias, VaultID: e.Vault})
+	}
+	data, err := json.MarshalIndent(file{Sessions: kept, Aliases: aliases}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding the vault sessions: %w", err)
 	}

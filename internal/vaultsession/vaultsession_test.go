@@ -34,7 +34,7 @@ func TestGetReusesAFreshSession(t *testing.T) {
 	k := Key{API: "https://api.example.com", TokenID: "tok1", Vault: "Personal"}
 	var n atomic.Int32
 	for range 3 {
-		got, err := st.Get(context.Background(), k, minter(&n, session("vlt_1", time.Hour)))
+		got, err := st.Get(context.Background(), k, Options{}, minter(&n, session("vlt_1", time.Hour)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,19 +59,19 @@ func TestGetMintsWhenNearExpiryOrExpired(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st := NewStore(t.TempDir())
 			k := Key{API: "a", TokenID: "t", Vault: "v"}
-			if err := st.save(Session{Key: k, Credential: "oc_agent_old", ExpiresAt: time.Now().Add(ttl)}); err != nil {
+			if err := st.put(Session{Key: k, Credential: "oc_agent_old", ExpiresAt: time.Now().Add(ttl)}); err != nil {
 				t.Fatal(err)
 			}
 			var n atomic.Int32
-			got, err := st.Get(context.Background(), k, minter(&n, session("vlt_new", time.Hour)))
+			got, err := st.Get(context.Background(), k, Options{}, minter(&n, session("vlt_new", time.Hour)))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if n.Load() != 1 || got.VaultID != "vlt_new" {
 				t.Fatalf("minted %d, got %v", n.Load(), got)
 			}
-			if len(st.read()) != 1 {
-				t.Fatalf("the old session was kept: %d sessions", len(st.read()))
+			if len(st.read().Sessions) != 1 {
+				t.Fatalf("the old session was kept: %d sessions", len(st.read().Sessions))
 			}
 		})
 	}
@@ -84,16 +84,16 @@ func TestSaveDropsExpiredSessionsAndKeepsOthers(t *testing.T) {
 	stale := session("vlt_3", -time.Hour)
 	stale.Key = Key{API: "a", TokenID: "t", Vault: "Stale"}
 	for _, s := range []Session{other, stale} {
-		if err := st.save(s); err != nil {
+		if err := st.put(s); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var n atomic.Int32
-	if _, err := st.Get(context.Background(), Key{API: "a", TokenID: "t", Vault: "New"}, minter(&n, session("vlt_1", time.Hour))); err != nil {
+	if _, err := st.Get(context.Background(), Key{API: "a", TokenID: "t", Vault: "New"}, Options{}, minter(&n, session("vlt_1", time.Hour))); err != nil {
 		t.Fatal(err)
 	}
 	var vaults []string
-	for _, s := range st.read() {
+	for _, s := range st.read().Sessions {
 		vaults = append(vaults, s.Vault)
 	}
 	if strings.Join(vaults, ",") != "Other,New" {
@@ -114,7 +114,7 @@ func TestConcurrentCallersMintOnce(t *testing.T) {
 	errs := make(chan error, 10)
 	for range 10 {
 		wg.Go(func() {
-			if _, err := NewStore(st.dir).Get(context.Background(), k, mint); err != nil {
+			if _, err := NewStore(st.dir).Get(context.Background(), k, Options{}, mint); err != nil {
 				errs <- err
 			}
 		})
@@ -132,11 +132,11 @@ func TestConcurrentCallersMintOnce(t *testing.T) {
 func TestGetPassesTheMintErrorAndStoresNothing(t *testing.T) {
 	st := NewStore(t.TempDir())
 	boom := errors.New("boom")
-	_, err := st.Get(context.Background(), Key{Vault: "v"}, func(context.Context) (Session, error) { return Session{}, boom })
+	_, err := st.Get(context.Background(), Key{Vault: "v"}, Options{}, func(context.Context) (Session, error) { return Session{}, boom })
 	if !errors.Is(err, boom) {
 		t.Fatalf("err %v", err)
 	}
-	if len(st.read()) != 0 {
+	if len(st.read().Sessions) != 0 {
 		t.Fatal("a failed mint stored a session")
 	}
 }
@@ -146,7 +146,7 @@ func TestClear(t *testing.T) {
 	if err := st.Clear(); err != nil {
 		t.Fatalf("clearing nothing: %v", err)
 	}
-	if err := st.save(session("vlt_1", time.Hour)); err != nil {
+	if err := st.put(session("vlt_1", time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Clear(); err != nil {
@@ -200,3 +200,64 @@ func TestCheck(t *testing.T) {
 		}
 	}
 }
+
+// A vault's id, name and slug share one session: it is filed by the
+// vault's id, and each reference typed is remembered for it, so the next
+// command finds it with no call.
+func TestAliasesShareOneSession(t *testing.T) {
+	st := NewStore(t.TempDir())
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	var n atomic.Int32
+	for _, ref := range []string{"Team", "vlt_1", "team-slug", Implicit} {
+		if _, err := st.Get(context.Background(), k, Options{Alias: ref}, minter(&n, session("vlt_1", time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n.Load() != 1 {
+		t.Fatalf("minted %d times, want 1", n.Load())
+	}
+	for _, ref := range []string{"Team", "vlt_1", "team-slug", Implicit} {
+		if e, ok := st.VaultOf("a", "t", ref); !ok || e.VaultID != "vlt_1" {
+			t.Fatalf("%s: VaultOf = %v %v", ref, e, ok)
+		}
+	}
+	if _, ok := st.VaultOf("a", "other-key", "Team"); ok {
+		t.Fatal("another key's alias was found")
+	}
+	if _, ok := st.VaultOf("a", "t", "Nope"); ok {
+		t.Fatal("an unknown reference was found")
+	}
+}
+
+// An alias is forgotten with its vault's last session, so a name that now
+// means another vault is looked up again.
+func TestAliasGoesWithItsSession(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	old := Key{API: "a", TokenID: "t", Vault: "vlt_old"}
+	if _, err := st.Get(context.Background(), old, Options{Alias: "Team"}, minter(&n, session("vlt_old", -time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.VaultOf("a", "t", "Team"); ok {
+		t.Fatal("an alias with no fresh session was found")
+	}
+	if _, err := st.Get(context.Background(), Key{API: "a", TokenID: "t", Vault: "vlt_new"}, Options{Alias: "Team"}, minter(&n, session("vlt_new", time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := st.VaultOf("a", "t", "Team"); !ok || e.VaultID != "vlt_new" {
+		t.Fatalf("VaultOf = %v %v", e, ok)
+	}
+	if strings.Count(string(must(os.ReadFile(filepath.Join(st.dir, FileName)))), `"ref": "Team"`) != 1 {
+		t.Fatal("the alias was stored twice")
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// put stores e as a mint would, with no alias.
+func (s *Store) put(e Session) error { return s.save(s.read(), e, "") }

@@ -133,9 +133,11 @@ type sessionSource struct {
 	// store is the cache; nil when the key has no id to file sessions
 	// under, so each run mints its own.
 	store *vaultsession.Store
-	id    vaultsession.Key
-	// vaultID and vaultName are set once the vault is known; until then
-	// resolve finds it.
+	// api and tokenID say whose sessions these are; ref is the vault as the
+	// person named it (or vaultsession.Implicit).
+	api, tokenID, ref string
+	// vaultID and vaultName are set once the vault is known: from the
+	// cache's memory of ref, or when resolve finds it.
 	vaultID, vaultName string
 	resolve            func(context.Context) (api.Vault, error)
 
@@ -144,25 +146,35 @@ type sessionSource struct {
 }
 
 // newSessionSource is the source for the vault named ref (or
-// vaultsession.Implicit) with the person's key.
+// vaultsession.Implicit) with the person's key. A vault the cache
+// remembers for ref, with a fresh session, needs no call to find.
 func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
-	s := &sessionSource{f: f, key: key, id: vaultsession.Key{API: f.APIHost(), TokenID: vaultsession.TokenID(key), Vault: ref}}
-	if s.id.TokenID != "" {
+	s := &sessionSource{f: f, key: key, api: f.APIHost(), tokenID: vaultsession.TokenID(key), ref: ref}
+	if s.tokenID != "" {
 		dir, err := config.CredentialsDir()
 		if err != nil {
 			return nil, err
 		}
 		s.store = vaultsession.NewStore(dir)
+		if e, ok := s.store.VaultOf(s.api, s.tokenID, ref); ok {
+			s.vaultID, s.vaultName = e.VaultID, e.VaultName
+		}
 	}
 	return s, nil
 }
 
+// id is the cache key of the vault's sessions: by the vault's id, so its
+// id, name and slug share one.
+func (s *sessionSource) id() vaultsession.Key {
+	return vaultsession.Key{API: s.api, TokenID: s.tokenID, Vault: s.vaultID}
+}
+
 // cached is the stored session, when one is still fresh. No network call.
 func (s *sessionSource) cached() (vaultsession.Session, bool) {
-	if s.store == nil {
+	if s.store == nil || s.vaultID == "" {
 		return vaultsession.Session{}, false
 	}
-	return s.store.Lookup(s.id)
+	return s.store.Lookup(s.id())
 }
 
 // Session is the current session, renewed when it runs low.
@@ -172,18 +184,25 @@ func (s *sessionSource) Session(ctx context.Context) (vaultsession.Session, erro
 	if s.cur.Credential != "" && s.cur.Fresh() {
 		return s.cur, nil
 	}
+	if s.vaultID == "" {
+		v, err := s.resolve(ctx)
+		if err != nil {
+			return vaultsession.Session{}, err
+		}
+		s.vaultID, s.vaultName = v.ID, v.Name
+	}
 	var sess vaultsession.Session
 	var err error
 	if s.store == nil {
 		sess, err = s.mint(ctx)
-		sess.Key = s.id
+		sess.Key = s.id()
 	} else {
-		sess, err = s.store.Get(ctx, s.id, s.mint)
+		sess, err = s.store.Get(ctx, s.id(), vaultsession.Options{Alias: s.ref}, s.mint)
 	}
 	if err != nil {
 		return vaultsession.Session{}, err
 	}
-	s.cur, s.vaultID, s.vaultName = sess, sess.VaultID, sess.VaultName
+	s.cur, s.vaultName = sess, sess.VaultName
 	return sess, nil
 }
 
@@ -197,17 +216,10 @@ func (s *sessionSource) Upstream(ctx context.Context) (localproxy.Upstream, erro
 	return localproxy.Gateway(sess.Gateway.Scheme, sess.Gateway.Address, gatewayUser, sess.Credential)
 }
 
-// mint exchanges the key for a new session: the vault is found first if
-// not known yet, then the session is asked for, then the gateway's
-// certificate is fetched once, so a reused session needs no call at all.
+// mint exchanges the key for a new session for the known vault, then
+// fetches the gateway's certificate once, so a reused session needs no
+// call at all.
 func (s *sessionSource) mint(ctx context.Context) (vaultsession.Session, error) {
-	if s.vaultID == "" {
-		v, err := s.resolve(ctx)
-		if err != nil {
-			return vaultsession.Session{}, err
-		}
-		s.vaultID, s.vaultName = v.ID, v.Name
-	}
 	f := s.f
 	client := agentapi.New(f.APIHost())
 	host, _ := os.Hostname()
@@ -226,11 +238,8 @@ func (s *sessionSource) mint(ctx context.Context) (vaultsession.Session, error) 
 		return vaultsession.Session{}, fmt.Errorf("could not get the gateway's certificate: %w", err)
 	}
 	sess := vaultsession.Session{
-		AgentID: got.AgentID, VaultID: got.VaultID, VaultName: s.vaultName, Credential: got.Credential,
+		AgentID: got.AgentID, VaultID: s.vaultID, VaultName: s.vaultName, Credential: got.Credential,
 		ExpiresAt: expires, Gateway: vaultsession.Gateway(got.Gateway), CAPEM: string(pem),
-	}
-	if sess.VaultID == "" {
-		sess.VaultID = s.vaultID
 	}
 	if err := sess.Check(); err != nil {
 		return vaultsession.Session{}, err
@@ -439,8 +448,8 @@ func sessionForwarderServer(f *Factory) (*localproxy.Server, error) {
 func spawnSessionForwarder(src *sessionSource, password string) (uint16, error) {
 	return spawnForwarder(sessionForwarderFlag, []string{
 		forwarderPasswordEnv + "=" + password,
-		sessionAPIEnv + "=" + src.id.API,
-		sessionRefEnv + "=" + src.id.Vault,
+		sessionAPIEnv + "=" + src.api,
+		sessionRefEnv + "=" + src.ref,
 		sessionVaultIDEnv + "=" + src.vaultID,
 		sessionVaultNameEnv + "=" + src.vaultName,
 	})
@@ -455,7 +464,7 @@ func (s *sessionSource) vaultLabel() string {
 	if s.vaultName != "" {
 		return s.vaultName
 	}
-	return s.id.Vault
+	return s.ref
 }
 
 // sessionConfig opens the vault session for run and starts the detached

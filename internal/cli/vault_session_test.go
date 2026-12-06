@@ -199,7 +199,7 @@ func TestSessionNearExpiryMintsAgain(t *testing.T) {
 	h := sessionHarness(t, sessionVaults[:1])
 	dir, _ := config.CredentialsDir()
 	writeFile(t, filepath.Join(dir, vaultsession.FileName), fmt.Sprintf(
-		`{"sessions":[{"api":%q,"tokenId":"person","vault":"*","vaultId":"vlt_1","credential":%q,"expiresAt":%q,"gateway":{"address":"gw:1","scheme":"http"},"caPem":%q}]}`,
+		`{"sessions":[{"api":%q,"tokenId":"person","vault":"vlt_1","vaultId":"vlt_1","credential":%q,"expiresAt":%q,"gateway":{"address":"gw:1","scheme":"http"},"caPem":%q}],"aliases":[{"api":%[1]q,"tokenId":"person","ref":"*","vaultId":"vlt_1"}]}`,
 		h.api.srv.URL, testCred, time.Now().Add(2*time.Minute).UTC().Format(time.RFC3339), testPEM))
 	h.ok("items")
 	if len(h.minted()) != 1 {
@@ -370,5 +370,25 @@ func TestVaultResolutionMakesNoFailingRequest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A vault's name, id and slug share one session, and once each was used, a
+// warm command with any of them makes no call.
+func TestSessionNameIDAndSlugShareOneCredential(t *testing.T) {
+	h := sessionHarness(t, sessionVaults)
+	refs := []string{"Personal", "vlt_1", "personal"}
+	for _, ref := range refs {
+		h.ok("exec", "--vault", ref, "--", "true")
+	}
+	if got := h.minted(); len(got) != 1 {
+		t.Fatalf("minted %v, want one session", got)
+	}
+	before := len(h.api.allCalls())
+	for _, ref := range refs {
+		h.ok("exec", "--vault", ref, "--", "true")
+	}
+	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
+		t.Fatalf("a warm command made calls: %+v", calls)
 	}
 }
