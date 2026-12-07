@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.9.0](https://github.com/onecli/onecli-cli/compare/v3.8.0...v3.9.0) (2026-12-07)
+
+
+### Features
+
+* **exec:** --item names the item a command's calls use, and items shows ids ([#164](https://github.com/onecli/onecli-cli/issues/164)) ([e84ac99](https://github.com/onecli/onecli-cli/commit/e84ac9992ba74263a94b6a35f03aeef91fc4b745))
+
 ## [3.8.0](https://github.com/onecli/onecli-cli/compare/v3.7.0...v3.8.0) (2026-12-06)
 
 
