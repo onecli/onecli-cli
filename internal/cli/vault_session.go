@@ -40,7 +40,7 @@ const (
 	// projectFileName holds a project's vault: {"vault": "<slug or id>"}.
 	projectFileName = ".onecli.json"
 	// gatewayUser is the user name the gateway proxy credential goes with.
-	gatewayUser = "x"
+	gatewayUser = agentenv.ProxyUser
 )
 
 // Variables that carry the session forwarder's settings to the helper
@@ -144,6 +144,10 @@ type sessionSource struct {
 	// resolvedNow is set when this run found the vault in the list, so a
 	// 404 for its session means the server has no vault sessions.
 	resolvedNow bool
+	// proxyUser is the proxy user name the forwarder sends the session's
+	// credential with: gatewayUser, or an item's (agentenv.ItemProxyUser)
+	// for one command. Set before the forwarder starts, never after.
+	proxyUser string
 
 	mu  sync.Mutex
 	cur vaultsession.Session
@@ -163,7 +167,7 @@ const recoverEvery = 30 * time.Second
 // vaultsession.Implicit) with the person's key. A vault the cache
 // remembers for ref, with a fresh session, needs no call to find.
 func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
-	s := &sessionSource{f: f, key: key, api: f.APIHost(), tokenID: vaultsession.TokenID(key), ref: ref}
+	s := &sessionSource{f: f, key: key, api: f.APIHost(), tokenID: vaultsession.TokenID(key), ref: ref, proxyUser: gatewayUser}
 	if s.tokenID != "" {
 		dir, err := config.CredentialsDir()
 		if err != nil {
@@ -241,7 +245,7 @@ func (s *sessionSource) Upstream(ctx context.Context) (localproxy.Upstream, erro
 		s.mu.Unlock()
 		return localproxy.Upstream{}, err
 	}
-	return localproxy.Gateway(sess.Gateway.Scheme, sess.Gateway.Address, gatewayUser, sess.Credential)
+	return localproxy.Gateway(sess.Gateway.Scheme, sess.Gateway.Address, s.proxyUser, sess.Credential)
 }
 
 var errSignInStopped = errors.New("the sign-in stopped working for this vault")
@@ -264,7 +268,7 @@ func (s *sessionSource) Refused(u localproxy.Upstream) bool {
 		return false
 	}
 	bad := s.cur.Credential
-	if localproxy.BasicAuth(gatewayUser, bad) != u.Auth {
+	if localproxy.BasicAuth(s.proxyUser, bad) != u.Auth {
 		// Another call replaced it already: try with that one.
 		return true
 	}

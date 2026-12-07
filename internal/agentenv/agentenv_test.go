@@ -227,6 +227,56 @@ func TestValidTokens(t *testing.T) {
 	}
 }
 
+// An item id is carried only when the gateway would read it back: the
+// gateway's own rule, 1 to 128 letters, digits, underscores or hyphens.
+func TestValidItemID(t *testing.T) {
+	cases := map[string]bool{
+		"itm_123":                              true,
+		"0d2c9a4e-8b1f-4c3a-9e7d-5a6b7c8d9e0f": true,
+		strings.Repeat("a", 128):               true,
+		strings.Repeat("a", 129):               false,
+		"":                                     false,
+		"itm.1":                                false,
+		"itm:1":                                false,
+		"itm@1":                                false,
+		"../itm":                               false,
+		"itm 1":                                false,
+	}
+	for in, want := range cases {
+		if got := ValidItemID(in); got != want {
+			t.Errorf("ValidItemID(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+// PairsAs names the item in every proxy URL and changes nothing else; the
+// file's own pairs keep the plain user name.
+func TestPairsAsAnItemChangesOnlyTheProxyUser(t *testing.T) {
+	s := good()
+	plainURL := "http://x:" + s.Credential + "@" + s.Address
+	itemURL := "http://connection-itm_1:" + s.Credential + "@" + s.Address
+	plain, item := s.Pairs(), s.PairsAs(ItemProxyUser("itm_1"))
+	if len(plain) != len(item) {
+		t.Fatalf("%d pairs, want %d", len(item), len(plain))
+	}
+	swapped := 0
+	for i, want := range plain {
+		if want[1] == plainURL {
+			want[1] = itemURL
+			swapped++
+		}
+		if item[i] != want {
+			t.Errorf("%s = %q, want %q", item[i][0], item[i][1], want[1])
+		}
+	}
+	if swapped == 0 {
+		t.Fatal("no proxy URL in the pairs")
+	}
+	if strings.Contains(s.Render(), "connection-") {
+		t.Fatal("agent.env holds an item")
+	}
+}
+
 func TestWriteMakesANewDirPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a", "b")
 	if _, err := Write(dir, good()); err != nil {

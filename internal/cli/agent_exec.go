@@ -34,7 +34,10 @@ type execOptions struct {
 	NoCA   bool
 	DryRun bool
 	Vault  string
-	Args   []string
+	// Item is the item every call of the command uses where more than one
+	// could serve it. "": the gateway asks (409 multiple_connections).
+	Item string
+	Args []string
 }
 
 func newExecCmd(f *Factory) *cobra.Command {
@@ -55,10 +58,16 @@ default from 'onecli vaults use', or the only vault your key can use. The
 command talks to a local proxy that adds a short-lived credential for the
 vault; the command itself never holds it.
 
+When more than one item could serve a call (two accounts of one app, or
+two keys for one host), the gateway refuses it with multiple_connections
+and lists their ids. --item names the one to use for every call the
+command makes, for a tool that cannot send the x-onecli-connection-id
+header. Its id comes from 'onecli items' or that answer.
+
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
   onecli exec --vault Production -- gh pr list
-  onecli exec -- gh pr list
+  onecli exec --item itm_123 -- gh pr list
   onecli exec --dry-run -- npm publish`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.Args = args
@@ -69,6 +78,7 @@ onecli exec ends with the command's own exit code.`,
 	cmd.Flags().SetInterspersed(false)
 	cmd.Flags().BoolVar(&o.NoCA, "no-ca", false, "Do not set the OneCLI certificate for the command")
 	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
+	cmd.Flags().StringVar(&o.Item, "item", "", "Use this `item` (its id) where more than one could serve a call")
 	addSessionVaultFlag(cmd, &o.Vault)
 	return cmd
 }
@@ -131,14 +141,16 @@ func (f *Factory) fetchCA(ctx context.Context, client *agentapi.Client) ([]byte,
 
 // agentRunConfig builds the gateway configuration from this agent's own
 // credential, in the same shape GET /v1/container-config answers, so run
-// and exec build the child's environment with the same code.
-func (f *Factory) agentRunConfig(ctx context.Context, client *agentapi.Client, withCA bool) (*api.ContainerConfig, error) {
+// and exec build the child's environment with the same code. proxyUser is
+// the proxy user name the proxy URLs carry (agentenv.ProxyUser, or an
+// item's for one command).
+func (f *Factory) agentRunConfig(ctx context.Context, client *agentapi.Client, withCA bool, proxyUser string) (*api.ContainerConfig, error) {
 	s, dir, err := agentSettings(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 	cfg := &api.ContainerConfig{Env: map[string]string{}}
-	for _, kv := range s.Pairs() {
+	for _, kv := range s.PairsAs(proxyUser) {
 		if slices.Contains(caTrustKeys, kv[0]) || kv[0] == "PGSSLROOTCERT" {
 			// Set by buildChildEnv to the combined bundle, or not at all.
 			continue
@@ -231,6 +243,10 @@ func (o *execOptions) run(ctx context.Context) error {
 	if len(args) == 0 {
 		return validationErr("no command given: use 'onecli exec -- <command> [args...]'")
 	}
+	if o.Item != "" && !agentenv.ValidItemID(o.Item) {
+		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg: "invalid item: give the id of one of your items", action: "see your items and their ids: onecli items"}
+	}
 	binary, err := exec.LookPath(args[0])
 	if err != nil {
 		return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
@@ -243,14 +259,19 @@ func (o *execOptions) run(ctx context.Context) error {
 	if session {
 		return o.runSession(ctx, binary, args)
 	}
-	cfg, err := f.agentRunConfig(ctx, f.AgentAPI(), !o.NoCA && !o.DryRun)
+	cfg, err := f.agentRunConfig(ctx, f.AgentAPI(), !o.NoCA && !o.DryRun, o.proxyUser())
 	if err != nil {
 		return err
 	}
 	if o.DryRun {
-		return f.Printer().DryRun("Would run the command with this agent's proxy settings", map[string]any{
+		return f.Printer().DryRun("Would run the command with this agent's proxy settings", o.dryRunDetail(map[string]any{
 			"binary": binary, "args": args, "env_set": envNames(cfg, !o.NoCA),
-		})
+		}))
+	}
+	// The credential the command gets: the items it may use are the ones
+	// --item may name.
+	if err := o.checkItem(ctx, f.AgentAPI(), cfg.Env[agentenv.CredentialVar]); err != nil {
+		return err
 	}
 	caPath, err := o.caPath(cfg)
 	if err != nil {
@@ -269,15 +290,19 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 		if err != nil {
 			return err
 		}
-		return f.Printer().DryRun("Would run the command through your sign-in's vault session", map[string]any{
+		return f.Printer().DryRun("Would run the command through your sign-in's vault session", o.dryRunDetail(map[string]any{
 			"binary": binary, "args": args, "vault": src.vaultLabel(),
 			"env_set": envNames(sessionRunConfig(vaultsession.Session{}, "", false), !o.NoCA),
-		})
+		}))
 	}
 	src, sess, err := f.openSession(ctx, o.Vault)
 	if err != nil {
 		return err
 	}
+	if err := o.checkItem(ctx, agentapi.New(f.APIHost()), sess.Credential); err != nil {
+		return err
+	}
+	src.proxyUser = o.proxyUser()
 	ln, err := localproxy.Listen()
 	if err != nil {
 		return err
@@ -295,6 +320,43 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 		return err
 	}
 	return o.start(binary, args, sessionChildEnv(cfg, caPath))
+}
+
+// proxyUser is the proxy user name the command's calls carry: the item's
+// when --item names one, else the plain one.
+func (o *execOptions) proxyUser() string {
+	if o.Item == "" {
+		return agentenv.ProxyUser
+	}
+	return agentenv.ItemProxyUser(o.Item)
+}
+
+// dryRunDetail is a dry run's detail, with the item when --item names one.
+// Without it the detail is what it was before --item, key for key.
+func (o *execOptions) dryRunDetail(detail map[string]any) map[string]any {
+	if o.Item != "" {
+		detail["item"] = o.Item
+	}
+	return detail
+}
+
+// checkItem confirms, before the command runs, that --item names an item
+// cred may use. The gateway would only ignore an id it finds nothing for,
+// and the command would get the multiple_connections it was meant to
+// avoid, so a typo fails here, with the list to pick from.
+func (o *execOptions) checkItem(ctx context.Context, client *agentapi.Client, cred string) error {
+	if o.Item == "" {
+		return nil
+	}
+	items, err := client.Items(ctx, cred)
+	if err != nil {
+		return agentFail(err)
+	}
+	if slices.ContainsFunc(items, func(it agentapi.Item) bool { return it.ID == o.Item }) {
+		return nil
+	}
+	return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+		msg: "no item you can use has this id", action: "see your items and their ids: onecli items"}
 }
 
 // envNames are the names of the variables a command run with cfg gets.
