@@ -132,6 +132,24 @@ func TestHermesBackgroundCheck(t *testing.T) {
 	}
 }
 
+func TestPsEnvValue(t *testing.T) {
+	for _, tc := range []struct {
+		name, out, want string
+		known           bool
+	}{
+		{"the variable is set", "python3 -m hermes PATH=/bin HTTPS_PROXY=http://g:1 HOME=/h", "http://g:1", true},
+		{"an environment without it", "python3 -m hermes PATH=/bin HOME=/h", "", true},
+		{"no environment shown", "/bin/sleep 300", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, known := psEnvValue(tc.out, "HTTPS_PROXY")
+			if got != tc.want || known != tc.known {
+				t.Errorf("got %q, %v; want %q, %v", got, known, tc.want, tc.known)
+			}
+		})
+	}
+}
+
 func TestCheckHermesBackground(t *testing.T) {
 	// This test process stands in for Hermes' background process: it is
 	// alive, and it was not started with the proxy asked for here.

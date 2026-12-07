@@ -136,16 +136,27 @@ func processEnvValue(pid int, key string) (value string, known bool) {
 		return "", true
 	}
 	// macOS and the BSDs: ps prints the environment after the command line.
+	// For some processes it prints none, so the environment only counts as
+	// read when a variable every process has is in it.
 	out, err := exec.Command("ps", "eww", "-o", "command=", "-p", strconv.Itoa(pid)).Output() //nolint:gosec // pid is a number
 	if err != nil || len(out) == 0 {
 		return "", false
 	}
-	for _, field := range strings.Fields(string(out)) {
-		if strings.HasPrefix(field, prefix) {
+	return psEnvValue(string(out), key)
+}
+
+// psEnvValue finds key in the output of 'ps eww'.
+func psEnvValue(out, key string) (value string, known bool) {
+	prefix := key + "="
+	for _, field := range strings.Fields(out) {
+		switch {
+		case strings.HasPrefix(field, prefix):
 			return field[len(prefix):], true
+		case strings.HasPrefix(field, "PATH="), strings.HasPrefix(field, "HOME="):
+			known = true
 		}
 	}
-	return "", true
+	return "", known
 }
 
 // envLookup returns the value of key in a KEY=VALUE list.
