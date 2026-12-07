@@ -99,7 +99,7 @@ func TestAgentRunConfigMatchesAgentEnv(t *testing.T) {
 	writeEnvFile(t, dir)
 	h := newHarness(t)
 	f := h.factory()
-	cfg, err := f.agentRunConfig(t.Context(), f.AgentAPI(), true)
+	cfg, err := f.agentRunConfig(t.Context(), f.AgentAPI(), true, agentenv.ProxyUser)
 	if err != nil {
 		t.Fatal(err)
 	}

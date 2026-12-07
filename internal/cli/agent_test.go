@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,6 +371,27 @@ func TestItemsWalksEveryPage(t *testing.T) {
 	h.ok("items")
 	if l := h.list(); len(l) != 2 || l[1]["needsApproval"] != true {
 		t.Fatalf("items JSON = %v", l)
+	}
+}
+
+// At a terminal the table shows each item's id, the one exec --item takes,
+// next to its name.
+func TestItemsTableShowsEachID(t *testing.T) {
+	agentEnv(t)
+	t.Setenv(agentenv.CredentialVar, testCred)
+	h := newHarness(t).terminal()
+	h.ok("items")
+	lines := strings.Split(strings.TrimSpace(h.stdout.String()), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("table %q", h.stdout)
+	}
+	if head := strings.Fields(lines[0]); len(head) < 2 || head[0] != "NAME" || head[1] != "ID" {
+		t.Fatalf("header %q", lines[0])
+	}
+	for i, id := range []string{"itm_1", "itm_2"} {
+		if row := strings.Fields(lines[i+1]); len(row) < 2 || row[1] != id {
+			t.Fatalf("row %q, want the id %s second", lines[i+1], id)
+		}
 	}
 }
 
@@ -916,6 +938,83 @@ func TestExecRefusals(t *testing.T) {
 		}
 		if strings.Contains(h.stdout.String(), testCred) {
 			t.Fatal("dry run printed the credential")
+		}
+	})
+}
+
+// ---- exec --item ----
+
+// The proxy variables of a command run with --item: every one carries the
+// item's proxy user name, so every call the command makes names the item.
+func TestExecItemNamesTheItemForEveryCall(t *testing.T) {
+	agentEnv(t)
+	t.Setenv(agentenv.CredentialVar, testCred)
+	h := newHarness(t)
+	h.ok("exec", "--no-ca", "--item", "itm_2", "--", "env")
+	env := strings.Split(h.stdout.String(), "\n")
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		want := k + "=http://connection-itm_2:" + testCred + "@gw.example.com:10255"
+		if !slices.Contains(env, want) {
+			t.Errorf("child env lacks %q", want)
+		}
+	}
+	if len(h.api.callsTo("GET /v2/agents/me/items")) == 0 {
+		t.Fatal("the item was not looked for among the agent's items")
+	}
+}
+
+func TestExecItemRefusals(t *testing.T) {
+	t.Run("an id the gateway could not read is never sent", func(t *testing.T) {
+		agentEnv(t)
+		t.Setenv(agentenv.CredentialVar, testCred)
+		for _, id := range []string{"itm.1", "../itm_1", "itm 1", strings.Repeat("a", 129)} {
+			h := newHarness(t)
+			h.fails(exitcode.CodeValidation, exitcode.Error, "exec", "--item", id, "--", "true")
+			if calls := h.api.allCalls(); len(calls) != 0 {
+				t.Fatalf("%q: calls were made: %v", id, calls)
+			}
+			if strings.Contains(h.stderr.String(), id) {
+				t.Fatalf("%q: the error repeats what was typed", id)
+			}
+		}
+	})
+	t.Run("an item that is not yours runs nothing", func(t *testing.T) {
+		agentEnv(t)
+		t.Setenv(agentenv.CredentialVar, testCred)
+		h := newHarness(t)
+		marker := filepath.Join(t.TempDir(), "ran")
+		res := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--no-ca", "--item", "itm_9", "--", "touch", marker)
+		if !strings.Contains(res.Action, "onecli items") {
+			t.Fatalf("action %q does not point at the list", res.Action)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("the command ran")
+		}
+	})
+	t.Run("a dry run names the item and looks for nothing", func(t *testing.T) {
+		agentEnv(t)
+		t.Setenv(agentenv.CredentialVar, testCred)
+		h := newHarness(t)
+		h.ok("exec", "--dry-run", "--item", "itm_9", "--", "true")
+		payload, _ := h.object()["payload"].(map[string]any)
+		if payload["item"] != "itm_9" {
+			t.Fatalf("payload %v", payload)
+		}
+		if n := len(h.api.callsTo("GET /v2/agents/me/items")); n != 0 {
+			t.Fatalf("a dry run listed the items %d times", n)
+		}
+		if strings.Contains(h.stdout.String(), testCred) {
+			t.Fatal("dry run printed the credential")
+		}
+	})
+	t.Run("without --item a dry run is as before", func(t *testing.T) {
+		agentEnv(t)
+		t.Setenv(agentenv.CredentialVar, testCred)
+		h := newHarness(t)
+		h.ok("exec", "--dry-run", "--", "true")
+		payload, _ := h.object()["payload"].(map[string]any)
+		if _, ok := payload["item"]; ok {
+			t.Fatalf("payload %v has an item", payload)
 		}
 	})
 }

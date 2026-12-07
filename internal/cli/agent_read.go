@@ -141,6 +141,7 @@ func runStatus(ctx context.Context, f *Factory, vault, quiet string) error {
 
 var agentItemsView = output.Table(
 	output.Column{Title: "Name", Key: "name"},
+	output.Column{Title: "Id", Key: "id"},
 	output.Column{Title: "Kind", Key: "kind"},
 	output.Column{Title: "Service", Key: "service"},
 	output.Column{Title: "Hosts", Key: "hosts"},
@@ -155,7 +156,8 @@ func newItemsCmd(f *Factory) *cobra.Command {
 		Use:   "items",
 		Short: "List what this agent can use",
 		Long: `List the apps and keys in this agent's vault that it may use, and the hosts
-each one is for. Never a value: the gateway adds it to the call.
+each one is for. Never a value: the gateway adds it to the call. The id is
+the one 'onecli exec --item' takes.
 
 Signed in with 'onecli login', it lists what your vault session may use.`,
 		Example: `  onecli items

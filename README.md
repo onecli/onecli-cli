@@ -111,6 +111,23 @@ as it is), `--param key` (a URL parameter) or `--path-template /bot{value}`
 Apps (GitHub, Gmail and the rest) are connected on the vault's page in the
 dashboard.
 
+## Two items for one call
+
+When more than one item could serve a call (two Gmail accounts, or two keys
+for one host), the gateway refuses it with `multiple_connections` (409) and
+lists their ids. A call names the one to use with the
+`x-onecli-connection-id` header. For a tool that cannot send a header, name
+it for every call the command makes:
+
+```bash
+onecli items                                   # each item's id
+onecli exec --item itm_123 -- gh pr list
+```
+
+The item counts only where it could serve the call: a call to another host
+is unchanged. An id that is not one of your items fails with `NOT_FOUND`
+before the command runs.
+
 ## Output
 
 At a terminal, answers are tables and short messages, with colour

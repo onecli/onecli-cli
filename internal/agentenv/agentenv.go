@@ -42,6 +42,12 @@ const (
 	CredentialPrefix = "oc_agent_"
 	// ConnectTokenPrefix starts every connect token.
 	ConnectTokenPrefix = "oc_connect_"
+	// ProxyUser is the proxy user name an agent credential goes with. It
+	// names nothing: the credential, sent as the password, says who calls.
+	ProxyUser = "x"
+	// itemProxyUserPrefix starts the proxy user name that names one item
+	// (see ItemProxyUser).
+	itemProxyUserPrefix = "connection-"
 )
 
 var (
@@ -51,7 +57,20 @@ var (
 	dirRE     = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	apiHostRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$`)
 	lineRE    = regexp.MustCompile(`^export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'$`)
+	// itemIDRE is an item id the gateway reads from a proxy user name: 1
+	// to 128 letters, digits, underscores or hyphens.
+	itemIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
+
+// ValidItemID reports whether id is an item id ItemProxyUser can carry.
+func ValidItemID(id string) bool { return itemIDRE.MatchString(id) }
+
+// ItemProxyUser is the proxy user name that names item id for every call
+// made with it ("connection-<id>"): where more than one item could serve a
+// call, the gateway uses that one, as the x-onecli-connection-id header
+// does for one request. Elsewhere the gateway ignores it. id must pass
+// ValidItemID.
+func ItemProxyUser(id string) string { return itemProxyUserPrefix + id }
 
 // Plain reports whether s holds only letters, digits and underscores.
 func Plain(s string) bool { return plainRE.MatchString(s) }
@@ -149,9 +168,10 @@ func (s Settings) Check() error {
 	return nil
 }
 
-// ProxyURL is the gateway proxy URL with the credential inside.
-func (s Settings) ProxyURL() string {
-	return s.Scheme + "://x:" + s.Credential + "@" + s.Address
+// ProxyURL is the gateway proxy URL with the credential inside, sent with
+// the proxy user name user.
+func (s Settings) ProxyURL(user string) string {
+	return s.Scheme + "://" + user + ":" + s.Credential + "@" + s.Address
 }
 
 // NoProxy is the NO_PROXY list. The agent's own calls to a self-hosted api
@@ -189,8 +209,12 @@ func (s Settings) NoProxy() string {
 var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
 // Pairs returns the exported variables in file order.
-func (s Settings) Pairs() [][2]string {
-	proxy := s.ProxyURL()
+func (s Settings) Pairs() [][2]string { return s.PairsAs(ProxyUser) }
+
+// PairsAs is Pairs with the proxy URLs sent as user, such as an
+// ItemProxyUser for one command. agent.env always holds Pairs.
+func (s Settings) PairsAs(user string) [][2]string {
+	proxy := s.ProxyURL(user)
 	noProxy := s.NoProxy()
 	var out [][2]string
 	if s.AgentID != "" {

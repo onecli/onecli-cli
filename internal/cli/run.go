@@ -150,7 +150,7 @@ func (c *runOptions) run(ctx context.Context) error {
 			return err
 		}
 	case fromAgentEnv:
-		if cfg, err = f.agentRunConfig(ctx, f.AgentAPI(), true); err != nil {
+		if cfg, err = f.agentRunConfig(ctx, f.AgentAPI(), true, agentenv.ProxyUser); err != nil {
 			return err
 		}
 	default:

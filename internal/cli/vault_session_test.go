@@ -322,18 +322,20 @@ func TestLogoutAndLoginClearSessions(t *testing.T) {
 	}
 }
 
-// End to end: the command's call goes through the forwarder, which adds
-// the session's credential on the way to the gateway.
-func TestExecSessionCallReachesTheGatewayWithTheCredential(t *testing.T) {
+// stubGatewaySession is a session harness whose sessions name a stand-in
+// gateway. It answers "through-gateway" and keeps the Proxy-Authorization
+// it last got. It skips the test where curl is not installed.
+func stubGatewaySession(t *testing.T) (*harness, *atomic.Value) {
+	t.Helper()
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl not installed")
 	}
-	var seen atomic.Value
+	seen := &atomic.Value{}
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen.Store(r.Header.Get("Proxy-Authorization"))
 		_, _ = io.WriteString(w, "through-gateway")
 	}))
-	defer gw.Close()
+	t.Cleanup(gw.Close)
 	h := sessionHarness(t, sessionVaults[:1])
 	h.api.on("POST /v2/vaults/vlt_1/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 201, map[string]any{
@@ -342,12 +344,46 @@ func TestExecSessionCallReachesTheGatewayWithTheCredential(t *testing.T) {
 			"gateway":   map[string]any{"address": gw.Listener.Addr().String(), "scheme": "http"},
 		})
 	})
+	return h, seen
+}
+
+// End to end: the command's call goes through the forwarder, which adds
+// the session's credential on the way to the gateway.
+func TestExecSessionCallReachesTheGatewayWithTheCredential(t *testing.T) {
+	h, seen := stubGatewaySession(t)
 	h.ok("exec", "--", "curl", "-s", "http://example.com/x")
 	if h.stdout.String() != "through-gateway" {
 		t.Fatalf("stdout %q", h.stdout)
 	}
 	if seen.Load() != localproxy.BasicAuth(gatewayUser, testCred) {
 		t.Fatalf("gateway saw %v", seen.Load())
+	}
+}
+
+// With --item in a session, the forwarder sends the session's credential
+// with the item's proxy user name, once the session's items hold it.
+func TestExecSessionItemReachesTheGatewayAsTheItem(t *testing.T) {
+	h, seen := stubGatewaySession(t)
+	h.ok("exec", "--item", "itm_1", "--", "curl", "-s", "http://example.com/x")
+	if h.stdout.String() != "through-gateway" {
+		t.Fatalf("stdout %q", h.stdout)
+	}
+	if seen.Load() != localproxy.BasicAuth(agentenv.ItemProxyUser("itm_1"), testCred) {
+		t.Fatalf("gateway saw %v", seen.Load())
+	}
+
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--item", "itm_9", "--", "curl", "-s", "http://example.com/x")
+}
+
+func TestExecSessionItemDryRunMintsNothing(t *testing.T) {
+	h := sessionHarness(t, sessionVaults)
+	h.ok("exec", "--dry-run", "--vault", "Production", "--item", "itm_1", "--", "true")
+	if len(h.minted()) != 0 {
+		t.Fatal("a dry run minted a session")
+	}
+	payload, _ := h.object()["payload"].(map[string]any)
+	if payload["item"] != "itm_1" {
+		t.Fatalf("payload %v", payload)
 	}
 }
 

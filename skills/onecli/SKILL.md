@@ -44,6 +44,10 @@ onecli disconnect                 # when you are done
   token from standard input with `onecli connect -` when you can.
 - `check` answers `allowed`, `blocked`, `needs_approval`, `no_item` or
   `destination_refused`. Do not send a call that is blocked.
+- A call refused with `multiple_connections` (409) could use more than one
+  item, and lists their ids. Send the `x-onecli-connection-id` header with
+  one of them, or, for a tool that cannot add a header, run it with
+  `onecli exec --item <id> -- <command>`. `onecli items` shows every id.
 - When `connect` with no token prints a link and a code, show both to your
   person exactly as printed, and wait.
 
