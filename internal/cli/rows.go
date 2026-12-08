@@ -14,7 +14,8 @@ import (
 func quote(s string) string { return "\"" + output.Clean(s) + "\"" }
 
 // The JSON the owner commands print: snake_case, like every command, and
-// never a secret, but for the token of a session `sessions create` starts.
+// never a secret, but for the token of a session `sessions create` or
+// `start` starts.
 
 // vaultOut is a vault as the vaults commands print it.
 type vaultOut struct {

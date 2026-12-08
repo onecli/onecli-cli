@@ -24,9 +24,9 @@ func newLogoutCmd(f *Factory) *cobra.Command {
 		Short: "Remove the stored key and end your sign-in's sessions",
 		Long: `Remove the API key from this machine, and end the agent sessions your
 sign-in's commands shared here ('onecli exec' and the like). Sessions you
-started for other places with 'onecli sessions create' go on. The
-key itself stays valid until it expires or is revoked: to turn it off for
-good, run 'onecli keys revoke <key>' first.`,
+started for other places with 'onecli start' or 'onecli sessions create'
+go on. The key itself stays valid until it expires or is revoked: to turn
+it off for good, run 'onecli keys revoke <key>' first.`,
 		Example: `  onecli logout`,
 		Args:    exactArgs(),
 		RunE:    func(cmd *cobra.Command, _ []string) error { return f.logout(cmd.Context()) },

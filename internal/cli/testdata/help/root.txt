@@ -20,6 +20,7 @@ Owner commands (sign in first with onecli login):
   login       Sign in with your browser
   logout      Remove the stored key and end your sign-in's sessions
   whoami      Show who you are signed in as
+  start       Start an agent session for another place and print its token
   vaults      Manage vaults and their services
   sessions    Manage agent sessions
   requests    Answer what agent sessions ask for

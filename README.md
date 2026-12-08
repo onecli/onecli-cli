@@ -74,10 +74,18 @@ agent is connected. Or start the session yourself and hand over its token,
 which is shown once:
 
 ```bash
-onecli sessions create --vault Production --services github --for 7d
-# on the agent's machine, with the API that sessions create printed
+onecli start --vault Production --services github --for 7d
+# on the agent's machine, with the API that start printed
 printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
 ```
+
+`onecli start` is the quick form of `onecli sessions create`: without
+`--vault` it uses the vault you use (`ONECLI_VAULT`, `.onecli.json`, or
+`onecli vaults use`), and says which. With the token it prints the lines
+to run where the agent runs, among them a setup command for a place with
+no onecli: put `ONECLI_API_HOST` and `ONECLI_AGENT_TOKEN` in its
+environment, run that command there once, and it writes the agent's
+settings.
 
 ## Commands
 
@@ -136,6 +144,7 @@ machine's own address. Its calls through the gateway work.
 
 ```
 onecli login | logout | whoami
+onecli start --services <services>
 onecli vaults list | get | create | rename | delete | use
 onecli vaults services list | get | add | rename | move | delete
 onecli sessions list | get | create | rename | extend | add-service | remove-service | end

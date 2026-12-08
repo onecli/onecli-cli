@@ -98,8 +98,8 @@ builds and signs a snapshot with a throwaway key on every PR.
   service's value is read from stdin or a hidden prompt only, never a flag
   or an argument; dry runs show `[hidden]` and do not read it. Two secrets
   are ever printed: a new agent session's token, once, from
-  `sessions create`, and a demo sandbox's desktop link from `demo open`,
-  only when no browser opened it. A session token is taken from stdin or
+  `start` or `sessions create`, and a demo sandbox's desktop link from
+  `demo open`, only when no browser opened it. A session token is taken from stdin or
   `ONECLI_AGENT_TOKEN`, never an argument. Errors never repeat an argument that may be a secret
   (`shownWord`).
 - Every write takes `--dry-run`. Anything that cannot be undone asks first
@@ -111,8 +111,8 @@ builds and signs a snapshot with a throwaway key on every PR.
   (`resolveVault`): never a guess; a shared name is a `CONFLICT`.
 - A `<service>` argument is an id, an exact name, or an app or a host only
   one service has (`resolveService`): never a guess either.
-- `sessions create` is never retried silently: its answer shows a secret
-  once, so it sends no `Idempotency-Key`.
+- `start` and `sessions create` are never retried silently: their answer
+  shows a secret once, so they send no `Idempotency-Key`.
 - No aliases, no hidden commands or flags, no "this moved" stubs
   (`TestRemovedCommandsAreUnknown`). A removed spelling is an unknown one.
 - Every visible command has a one-line `Short` (no full stop), a `Long`

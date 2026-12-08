@@ -49,6 +49,14 @@ const (
 	// serviceProxyUserPrefix starts the proxy user name that names one
 	// service (see ServiceProxyUser).
 	serviceProxyUserPrefix = "service-"
+	// SetupCommand is the one line that sets a place up from the token and
+	// the API in its environment when onecli is not there: it fetches the
+	// API's connect script and runs it, which writes agent.env and the
+	// gateway's certificate files. It holds no secret: the script reads the
+	// token from TokenVar. It is the line the SDKs give as setupCommand and
+	// the dashboard shows under a new session's variables, word for word.
+	SetupCommand = `s=$(env -u CURL_CA_BUNDLE -u SSL_CERT_FILE curl --noproxy '*' -fsSL "$` + APIHostVar +
+		`/v1/install/connect") && printf %s "$s" | sh`
 )
 
 var (

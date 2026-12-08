@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"net/url"
 	"strings"
@@ -206,9 +207,12 @@ func newSessionsGetCmd(f *Factory) *cobra.Command {
 	}
 }
 
-// createSessionOptions are `sessions create`.
+// createSessionOptions are `sessions create` and `start`.
 type createSessionOptions struct {
 	f *Factory
+	// pickVault is `start`: with no --vault, the vault the person uses
+	// (see namedVault), else the only one their key can use.
+	pickVault bool
 
 	Vault    string
 	Services []string
@@ -238,7 +242,9 @@ var startedSessionView = output.Message(func(s startedSessionOut, st output.Styl
 	apiVar := sessionenv.APIHostVar + "=" + output.Clean(s.API)
 	b.WriteString("Where the agent runs, give it both, the token without typing it on a command line:\n")
 	b.WriteString("  " + st.Cyan(apiVar+" onecli connect --token -") + st.Dim("   (reads the token from standard input)") + "\n")
-	b.WriteString("  " + st.Cyan(apiVar+" "+sessionenv.TokenVar+"=<token>") + st.Dim("   (in a sandbox's environment, for an SDK or 'onecli connect --from-env')") + "\n\n")
+	b.WriteString("  " + st.Cyan(apiVar+" "+sessionenv.TokenVar+"=<token>") + st.Dim("   (in a sandbox's environment, for an SDK or 'onecli connect --from-env')") + "\n")
+	b.WriteString("With no onecli there, set both in its environment, then run this there once:\n")
+	b.WriteString("  " + st.Cyan(sessionenv.SetupCommand) + "\n\n")
 	b.WriteString(st.Dim("The token is shown only now. Anyone who holds it can use the session's services until it ends.") + "\n")
 	return b.String()
 })
@@ -260,7 +266,8 @@ A service added to the vault later is not in the session until you add it
 with 'onecli sessions add-service'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
-Running the command twice starts two sessions.
+Running the command twice starts two sessions. 'onecli start' is the
+quick way: the same command, on the vault you use when --vault is unset.
 ` + vaultArgHelp + "\n" + serviceArgHelp,
 		Example: `  onecli sessions create --vault Production --services all
   onecli sessions create --vault Production --services github,Stripe --for 7d
@@ -272,15 +279,17 @@ Running the command twice starts two sessions.
   # Only the token, for a script
   onecli sessions create --vault Production --services all --fields token`,
 		Args: exactArgs(),
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := refuseEmpty(cmd, "vault", "services", "for", "name", "kind", "provider"); err != nil {
-				return err
-			}
-			return o.run(cmd)
-		},
+		RunE: o.runE,
 	}
-	fl := cmd.Flags()
 	addVaultFlag(cmd, &o.Vault, "The `vault` the session is on")
+	o.addFlags(cmd)
+	return cmd
+}
+
+// addFlags adds every flag of `sessions create` but --vault, which is
+// required there and not for `start`.
+func (o *createSessionOptions) addFlags(cmd *cobra.Command) {
+	fl := cmd.Flags()
 	fl.StringSliceVar(&o.Services, "services", nil, "The `services` it can use, comma-separated, or the word all")
 	_ = cmd.MarkFlagRequired("services")
 	fl.StringSliceVar(&o.Sources, "sources", nil, sourcesFlagHelp)
@@ -289,7 +298,37 @@ Running the command twice starts two sessions.
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent uses it: claude, codex, cursor, hermes, opencode, openclaw")
 	fl.StringVar(&o.Provider, "provider", "", "A `label` for where it runs, such as a sandbox provider")
 	addDryRunFlag(cmd, &o.DryRun)
-	return cmd
+}
+
+func (o *createSessionOptions) runE(cmd *cobra.Command, _ []string) error {
+	if err := refuseEmpty(cmd, "vault", "services", "for", "name", "kind", "provider"); err != nil {
+		return err
+	}
+	return o.run(cmd)
+}
+
+// sessionVault is the vault a new session goes on: the one --vault names,
+// or for `start` the one the person uses (see namedVault), else the only
+// one their key can use. `start` says on stderr which one it took.
+func (o *createSessionOptions) sessionVault(ctx context.Context, client *api.Client) (string, error) {
+	if !o.pickVault {
+		return resolveVaultID(ctx, client, o.Vault)
+	}
+	ref, folder, err := o.f.namedVault(o.Vault)
+	if err != nil {
+		return "", err
+	}
+	var v api.Vault
+	if ref != "" {
+		v, err = resolveVault(ctx, client, ref)
+	} else {
+		v, _, err = o.f.onlyVault(ctx, client)
+	}
+	if err != nil {
+		return "", err
+	}
+	o.f.Printer().Stderr(usingVault(v.Name, folder))
+	return v.ID, nil
 }
 
 func (o *createSessionOptions) run(cmd *cobra.Command) error {
@@ -311,7 +350,7 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	vaultID, err := resolveVaultID(ctx, client, o.Vault)
+	vaultID, err := o.sessionVault(ctx, client)
 	if err != nil {
 		return err
 	}
