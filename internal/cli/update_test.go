@@ -30,22 +30,8 @@ func (h *harness) releases() *updatetest.Server {
 	return srv
 }
 
-// detached records the background checks runs start, instead of starting
-// them.
-func detached(t *testing.T) *[][]string {
-	t.Helper()
-	var started [][]string
-	saved := startDetached
-	startDetached = func(args ...string) error {
-		started = append(started, args)
-		return nil
-	}
-	t.Cleanup(func() { startDetached = saved })
-	return &started
-}
-
 func TestUpdateInstallsTheNewestRelease(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t)
 	h.releases()
 	h.ok("update")
@@ -59,7 +45,7 @@ func TestUpdateInstallsTheNewestRelease(t *testing.T) {
 }
 
 func TestUpdateAtATerminal(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t).terminal()
 	h.releases()
 	h.ok("update")
@@ -69,7 +55,7 @@ func TestUpdateAtATerminal(t *testing.T) {
 }
 
 func TestUpdateWhenCurrent(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t)
 	h.releases()
 	h.updater.Current = update.Version{Major: 3, Minor: 6}
@@ -87,7 +73,7 @@ func TestUpdateWhenCurrent(t *testing.T) {
 // A release named installs even when it is older: how a person steps back
 // from a bad one.
 func TestUpdateToANamedOlderRelease(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t)
 	h.releases()
 	h.ok("update", "v3.4.0")
@@ -100,7 +86,7 @@ func TestUpdateToANamedOlderRelease(t *testing.T) {
 }
 
 func TestUpdateDryRunChangesNothing(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t)
 	srv := h.releases()
 	h.ok("update", "--dry-run")
@@ -120,7 +106,7 @@ func TestUpdateDryRunChangesNothing(t *testing.T) {
 }
 
 func TestUpdateFails(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -181,9 +167,9 @@ func TestUpdateFails(t *testing.T) {
 }
 
 func TestCommandsStartTheBackgroundCheckWhenDue(t *testing.T) {
-	agentEnv(t)
-	started := detached(t)
+	sessionHome(t)
 	h := newHarness(t)
+	started := &h.detached
 	h.releases()
 	h.ok("version")
 	if len(*started) != 1 || len((*started)[0]) != 1 || (*started)[0][0] != updateCheckArg {
@@ -208,12 +194,12 @@ func TestTheBackgroundCheckDoesNotStart(t *testing.T) {
 		{"a completion request", nil, []string{"__complete", "vaults", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			agentEnv(t)
+			sessionHome(t)
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
-			started := detached(t)
 			h := newHarness(t)
+			started := &h.detached
 			h.releases()
 			h.run(tc.args...)
 			if len(*started) != 0 {
@@ -227,9 +213,9 @@ func TestTheBackgroundCheckDoesNotStart(t *testing.T) {
 }
 
 func TestUpdatesOffInTheConfig(t *testing.T) {
-	agentEnv(t)
-	started := detached(t)
+	sessionHome(t)
 	h := newHarness(t)
+	started := &h.detached
 	h.releases()
 	t.Setenv(update.ModeVar, "off") // this run checks for nothing either
 	h.ok("config", "set", "update", "off")
@@ -246,7 +232,7 @@ func TestUpdatesOffInTheConfig(t *testing.T) {
 }
 
 func TestConfigRefusesAnUpdateModeThatIsNot(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t)
 	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "update", "sometimes")
 	h.ok("config", "get", "update")
@@ -259,9 +245,8 @@ func TestConfigRefusesAnUpdateModeThatIsNot(t *testing.T) {
 // 3.6.0, and returns the harness.
 func noticeAfterCheck(t *testing.T) *harness {
 	t.Helper()
-	agentEnv(t)
+	sessionHome(t)
 	t.Setenv(update.ModeVar, "notify")
-	detached(t)
 	h := newHarness(t).terminal()
 	h.releases()
 	if err := h.updater.Check(t.Context(), update.Notify); err != nil {
@@ -316,8 +301,7 @@ func TestNoticeOnlyForAPersonWatching(t *testing.T) {
 // In auto mode a person hears of a release only when installing it on its
 // own failed.
 func TestNoticeInAutoModeAfterAFailedInstall(t *testing.T) {
-	agentEnv(t)
-	detached(t)
+	sessionHome(t)
 	h := newHarness(t).terminal()
 	srv := h.releases()
 	if err := h.updater.Check(t.Context(), update.Auto); err != nil {

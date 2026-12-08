@@ -1,7 +1,6 @@
 package update
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,7 @@ func listServer(t *testing.T, status int, header map[string]string, body string)
 	t.Helper()
 	got := make(chan *http.Request, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got <- r.Clone(context.Background())
+		got <- r.Clone(t.Context())
 		for k, v := range header {
 			w.Header().Set(k, v)
 		}

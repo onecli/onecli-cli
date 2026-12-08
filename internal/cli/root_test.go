@@ -4,12 +4,14 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the help golden files in testdata/help")
@@ -21,8 +23,11 @@ func TestHelpGolden(t *testing.T) {
 		{"connect", "--help"},
 		{"run", "--help"},
 		{"vaults", "--help"},
-		{"vaults", "items", "add", "--help"},
-		{"tokens", "create", "--help"},
+		{"vaults", "services", "add", "--help"},
+		{"sessions", "--help"},
+		{"sessions", "create", "--help"},
+		{"requests", "--help"},
+		{"request", "--help"},
 		{"login", "--help"},
 		{"update", "--help"},
 		{"help", "output"},
@@ -99,15 +104,15 @@ func TestEveryCommandHasHelp(t *testing.T) {
 func TestHelpIsTextEverywhere(t *testing.T) {
 	h := newHarness(t)
 	h.ok("vaults", "--help")
-	if !strings.HasPrefix(h.stdout.String(), "Manage vaults") && !strings.Contains(h.stdout.String(), "Usage:") {
+	if !strings.HasPrefix(h.stdout.String(), "Manage the vaults") || !strings.Contains(h.stdout.String(), "Usage:") {
 		t.Fatalf("help = %s", h.stdout)
 	}
 	h.ok("vaults")
 	if !strings.Contains(h.stdout.String(), "Usage:") {
 		t.Fatal("a group alone shows its help")
 	}
-	h.ok("help", "vaults", "items")
-	if !strings.Contains(h.stdout.String(), "onecli vaults items") {
+	h.ok("help", "vaults", "services")
+	if !strings.Contains(h.stdout.String(), "onecli vaults services") {
 		t.Fatalf("help for a nested command = %s", h.stdout)
 	}
 	e := h.fails(exitcode.CodeUsage, exitcode.Error, "help", "nope")
@@ -145,11 +150,11 @@ func TestUsageErrors(t *testing.T) {
 // may be a secret never reaches the error, but the flag's name does.
 func TestFlagErrorsHideValues(t *testing.T) {
 	cases := [][]string{
-		{"tokens", "create", "--vault", "v", "--expires-in", canary},
-		{"tokens", "create", "--vault", "v", "--expires-in=" + canary},
+		{"request", "github", "--timeout", canary},
+		{"request", "github", "--timeout=" + canary},
 		{"connect", "--timeout", canary},
 		{"vaults", "list", "--json=" + canary},
-		{"agents", "list", "--mine=" + canary},
+		{"sessions", "end", "ses_1", "--yes=" + canary},
 		{"vaults", "list", "-" + canary},
 		{"vaults", "list", "---" + canary},
 	}
@@ -162,7 +167,7 @@ func TestFlagErrorsHideValues(t *testing.T) {
 		}
 	}
 	h := newHarness(t)
-	if e := h.fails(exitcode.CodeUsage, exitcode.Error, "tokens", "create", "--vault", "v", "--expires-in", "soon"); !strings.Contains(e.Error, `"soon" for "--expires-in"`) {
+	if e := h.fails(exitcode.CodeUsage, exitcode.Error, "request", "github", "--timeout", "soon"); !strings.Contains(e.Error, `"soon" for "--timeout"`) {
 		t.Errorf("a plain value and the flag's name should stay: %q", e.Error)
 	}
 }
@@ -188,7 +193,7 @@ func TestVersion(t *testing.T) {
 }
 
 func TestConfig(t *testing.T) {
-	agentEnv(t)
+	sessionHome(t)
 	h := newHarness(t)
 	h.ok("config", "set", "api-host", "https://onecli.example.com")
 	if got := h.object(); got["key"] != "api-host" || got["value"] != "https://onecli.example.com" {
@@ -207,7 +212,7 @@ func TestConfig(t *testing.T) {
 		t.Fatalf("a plain unknown key is named: %q", e.Error)
 	}
 	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "api-host", "not a url")
-	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "agent", "../x")
+	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "nope", "x")
 
 	// A secret typed in the wrong place is never repeated.
 	const canary = "sk_live_CANARY_7c1e"
@@ -222,44 +227,13 @@ func TestConfig(t *testing.T) {
 			t.Fatalf("an error repeated the secret: %s", h.stderr)
 		}
 	}
-	// Still taken, for setups from before 3.0.
-	h.ok("config", "set", "project", "default")
-}
-
-func TestResolveAgent(t *testing.T) {
-	agentEnv(t)
-	t.Setenv("ONECLI_AGENT", "")
-	if got, err := resolveAgent(""); err != nil || got != "" {
-		t.Fatalf("unset: %q, %v", got, err)
-	}
-	h := newHarness(t)
-	h.ok("config", "set", "agent", "pinned-agent")
-	if got, _ := resolveAgent(""); got != "pinned-agent" {
-		t.Fatalf("config: %q", got)
-	}
-	t.Setenv("ONECLI_AGENT", "env-agent")
-	if got, _ := resolveAgent(""); got != "env-agent" {
-		t.Fatalf("env: %q", got)
-	}
-	if got, _ := resolveAgent("flag-agent"); got != "flag-agent" {
-		t.Fatalf("flag: %q", got)
-	}
-	for _, bad := range []string{"../etc/passwd", "agent?foo=bar", "agent%2e", "agent\x00"} {
-		if _, err := resolveAgent(bad); err == nil {
-			t.Errorf("%q taken", bad)
-		}
-	}
-	t.Setenv("ONECLI_AGENT", "bad agent")
-	if _, err := resolveAgent(""); err == nil {
-		t.Error("a bad ONECLI_AGENT taken")
-	}
 }
 
 // Colour only where a person reads it. (NO_COLOR and TERM=dumb are
 // checked where the streams are made, in package output.)
 func TestColour(t *testing.T) {
 	for _, tty := range []bool{true, false} {
-		agentEnv(t)
+		sessionHome(t)
 		h := newHarness(t)
 		h.inTTY, h.outTTY, h.errTTY = tty, tty, tty
 		h.colour = true
@@ -268,4 +242,131 @@ func TestColour(t *testing.T) {
 			t.Fatalf("terminal %v: colour %v: %q", tty, got, h.stderr)
 		}
 	}
+}
+
+// cmdWords are the words of a command line before its first flag.
+func cmdWords(args []string) []string {
+	for i, a := range args {
+		if strings.HasPrefix(a, "-") {
+			return args[:i]
+		}
+	}
+	return args
+}
+
+// No command is hidden, deprecated or has an alias, and no flag is hidden
+// or deprecated: what the help lists is all there is.
+func TestNoCommandOrFlagIsHiddenDeprecatedOrAliased(t *testing.T) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Hidden || len(c.Aliases) > 0 || c.Deprecated != "" {
+			t.Errorf("%s is hidden, deprecated or has an alias", c.CommandPath())
+		}
+		c.Flags().VisitAll(func(fl *pflag.Flag) {
+			if fl.Hidden || fl.Deprecated != "" {
+				t.Errorf("%s --%s is hidden or deprecated", c.CommandPath(), fl.Name)
+			}
+		})
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(NewRootCmd(newHarness(t).factory()))
+}
+
+// An unknown flag is named as it was typed, also before a "--".
+func TestUnknownFlagBeforeADashDashIsNamed(t *testing.T) {
+	h := newHarness(t)
+	e := h.fails(exitcode.CodeUsage, exitcode.Error, "exec", "--bogus", "--", "true")
+	if e.Error != "unknown flag: --bogus" {
+		t.Fatalf("error = %q", e.Error)
+	}
+}
+
+// shellJoinRE finds where an example's onecli command ends: a pipe, a
+// redirect or a comment with a space on both sides (so not the < of
+// <session>), or the gap before a description in a list of commands.
+var shellJoinRE = regexp.MustCompile(`\s[|<>#]\s|\s{2,}\S`)
+
+// continuedRE is a line that goes on in the next one.
+var continuedRE = regexp.MustCompile(`\\\n\s*`)
+
+// exampleArgs returns the arguments of one example line: what follows
+// "onecli" up to a pipe or a redirect, split as a shell would, with
+// quotes taken off. ok is false for a line that runs no onecli.
+func exampleArgs(line string) (args []string, ok bool) {
+	i := strings.Index(line, "onecli ")
+	if strings.HasPrefix(strings.TrimSpace(line), "#") || i < 0 {
+		return nil, strings.TrimSpace(line) == "onecli"
+	}
+	var word strings.Builder
+	var quote rune
+	inWord := false
+	flush := func() {
+		if inWord {
+			args = append(args, word.String())
+			word.Reset()
+			inWord = false
+		}
+	}
+	rest := line[i+len("onecli "):]
+	if cut := shellJoinRE.FindStringIndex(rest); cut != nil {
+		rest = rest[:cut[0]]
+	}
+	for _, r := range rest {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote, inWord = r, true
+		case r == ' ':
+			flush()
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	flush()
+	return args, true
+}
+
+// Every example in every help is a command line this build takes: the
+// command exists, each flag is one of its flags with a value it can read,
+// and the arguments are as many as it wants. An example that no longer
+// runs teaches an agent a command that fails.
+func TestEveryHelpExampleParses(t *testing.T) {
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		// A line that ends in a backslash goes on in the next one.
+		for n, line := range strings.Split(continuedRE.ReplaceAllString(c.Example, ""), "\n") {
+			args, ok := exampleArgs(line)
+			if !ok {
+				continue
+			}
+			root := NewRootCmd(ownerHarness(t).factory())
+			cmd, rest, err := root.Find(args)
+			if err != nil {
+				t.Errorf("%s, example %d %q: %v", c.CommandPath(), n+1, line, err)
+				continue
+			}
+			if cmd.DisableFlagParsing {
+				continue // run and exec read their own flags, up to the --
+			}
+			if err := cmd.ParseFlags(rest); err != nil {
+				t.Errorf("%s, example %d %q: %v", c.CommandPath(), n+1, line, err)
+				continue
+			}
+			if err := cmd.ValidateArgs(cmd.Flags().Args()); err != nil {
+				t.Errorf("%s, example %d %q: %v", c.CommandPath(), n+1, line, err)
+			}
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(NewRootCmd(ownerHarness(t).factory()))
 }

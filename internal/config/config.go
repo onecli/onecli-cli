@@ -14,10 +14,8 @@ import (
 
 const (
 	envVar     = "ONECLI_ENV"
-	apiKeyVar  = "ONECLI_API_KEY"
+	APIKeyVar  = "ONECLI_API_KEY"
 	apiHostVar = "ONECLI_API_HOST"
-	agentVar   = "ONECLI_AGENT"
-	vaultVar   = "ONECLI_VAULT"
 
 	envProduction = "production"
 	envDev        = "dev"
@@ -64,30 +62,20 @@ func APIHost() string {
 	return defaultAPIHost
 }
 
-// APIKeyFromEnv returns the API key from the environment variable, if set.
-func APIKeyFromEnv() string {
-	return os.Getenv(apiKeyVar)
-}
-
-// Agent returns the configured agent identifier, or empty string if not set.
-// This is the machine-local agent pin ("this terminal runs as writer-bot"),
-// used by `onecli run` when no --agent flag is given; empty means the
-// project's server-side default agent.
-// Precedence: ONECLI_AGENT env var > config file > empty.
-func Agent() string {
-	if v := os.Getenv(agentVar); v != "" {
-		return v
+// APIHostNamed reports whether an API is named for this CLI: in
+// ONECLI_API_HOST or as api-host in the config file. With neither,
+// APIHost answers the hosted default, which nobody chose.
+func APIHostNamed() bool {
+	if os.Getenv(apiHostVar) != "" {
+		return true
 	}
 	cfg, err := readConfig()
-	if err != nil {
-		return ""
-	}
-	return cfg["agent"]
+	return err == nil && cfg["api-host"] != ""
 }
 
-// VaultFromEnv is the vault ONECLI_VAULT names, or "".
-func VaultFromEnv() string {
-	return os.Getenv(vaultVar)
+// APIKeyFromEnv returns the API key from the environment variable, if set.
+func APIKeyFromEnv() string {
+	return os.Getenv(APIKeyVar)
 }
 
 // DefaultVault is the vault 'onecli vaults use' saved in the config file,
@@ -160,8 +148,6 @@ var ErrInvalidConfigValue = errors.New("invalid config value")
 // nil means any non-empty string is valid.
 var validKeys = map[string]func(string) error{
 	"api-host": validateURL,
-	"project":  nil,
-	"agent":    validate.ResourceID,
 	"update":   validateUpdateMode,
 	"vault":    validateVaultRef,
 }
@@ -169,8 +155,6 @@ var validKeys = map[string]func(string) error{
 // configDefaults maps each config key to its default value.
 var configDefaults = map[string]string{
 	"api-host": defaultAPIHost,
-	"project":  "",
-	"agent":    "",
 	"update":   string(update.Auto),
 	"vault":    "",
 }
@@ -246,7 +230,8 @@ func writeConfig(cfg configData) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	// Only its owner has a reason to read the folder or the file.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("creating config directory: %w", err)
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -254,7 +239,7 @@ func writeConfig(cfg configData) error {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
 	data = append(data, '\n')
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("writing config file: %w", err)
 	}
 	return nil
@@ -271,8 +256,6 @@ func GetConfigValue(key string) (string, error) {
 	switch key {
 	case "api-host":
 		return APIHost(), nil
-	case "agent":
-		return Agent(), nil
 	case "update":
 		return string(UpdateMode()), nil
 	}

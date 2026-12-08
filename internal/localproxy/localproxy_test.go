@@ -1,6 +1,7 @@
 package localproxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // start serves s on a loopback port and returns its address.
@@ -275,15 +278,17 @@ func refusingGateway(t *testing.T, good string, n *atomic.Int32) string {
 
 // A refused credential is reported, and when Refused got another one the
 // same CONNECT is tried once more with it: the command sees the tunnel.
+// Accepted hears only the credential the gateway took.
 func TestRefusedCredentialIsReplacedAndTriedOnce(t *testing.T) {
 	var n atomic.Int32
 	good := BasicAuth("x", "oc_agent_new")
 	gw := refusingGateway(t, good, &n)
 	var cur atomic.Value
 	cur.Store(BasicAuth("x", "oc_agent_old"))
-	var refused []string
+	var refused, accepted []string
 	addr := start(t, &Server{
 		Upstream: func(context.Context) (Upstream, error) { return Upstream{Address: gw, Auth: cur.Load().(string)}, nil },
+		Accepted: func(u Upstream) { accepted = append(accepted, u.Auth) },
 		Refused: func(u Upstream) bool {
 			refused = append(refused, u.Auth)
 			cur.Store(good)
@@ -307,6 +312,9 @@ func TestRefusedCredentialIsReplacedAndTriedOnce(t *testing.T) {
 	}
 	if len(refused) != 1 || refused[0] != BasicAuth("x", "oc_agent_old") || n.Load() != 2 {
 		t.Fatalf("refused %v, %d CONNECTs", refused, n.Load())
+	}
+	if len(accepted) != 1 || accepted[0] != good {
+		t.Fatalf("accepted %v", accepted)
 	}
 }
 
@@ -333,6 +341,195 @@ func TestStatusOf(t *testing.T) {
 	} {
 		if got := statusOf([]byte(head)); got != want {
 			t.Errorf("statusOf(%q) = %d, want %d", head, got, want)
+		}
+	}
+}
+
+// A request may name another user Users accepts, with the same password:
+// the gateway gets that user with the gateway credential's password.
+func TestAnAcceptedUserIsPassedOnWithTheGatewayPassword(t *testing.T) {
+	var got atomic.Value
+	gw := recorder(t, &got)
+	up, err := Gateway("http", gw.Listener.Addr().String(), "x", "oc_agent_tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := start(t, &Server{Password: "runpass", Upstream: static(up),
+		Users: func(user string) bool { return user == "service-svc_1" }})
+
+	cases := []struct {
+		name, user, password string
+		want                 string
+	}{
+		{name: "the forwarder's own user", user: Username, password: "runpass", want: BasicAuth("x", "oc_agent_tok")},
+		{name: "an accepted user", user: "service-svc_1", password: "runpass", want: BasicAuth("service-svc_1", "oc_agent_tok")},
+		{name: "an accepted user, wrong password", user: "service-svc_1", password: "guess"},
+		{name: "a user nobody accepts", user: "service-other", password: "runpass"},
+		{name: "a password with a colon in the user's place", user: "runpass", password: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got.Store("")
+			header := "Proxy-Authorization: " + BasicAuth(tc.user, tc.password) + "\r\n"
+			resp := send(t, addr, fmt.Sprintf(plainGet, header))
+			if tc.want == "" {
+				if !strings.HasPrefix(resp, "HTTP/1.1 407") || got.Load() != "" {
+					t.Fatalf("response %q, gateway saw %q", resp, got.Load())
+				}
+				return
+			}
+			if !strings.Contains(resp, "200 OK") || got.Load() != tc.want {
+				t.Fatalf("response %q, gateway saw %q, want %q", resp, got.Load(), tc.want)
+			}
+		})
+	}
+}
+
+const localGet = "GET /hello?x=1 HTTP/1.1\r\nHost: %s\r\n\r\n"
+
+// A request sent to the forwarder itself is answered by Local and never
+// reaches the gateway. It must name the forwarder's own address.
+func TestARequestToTheForwarderItselfIsAnsweredLocally(t *testing.T) {
+	var got atomic.Value
+	gw := recorder(t, &got)
+	up := Upstream{Address: gw.Listener.Addr().String(), Auth: BasicAuth("x", "oc_agent_tok")}
+	local := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, "local "+r.URL.Path+" "+r.URL.RawQuery)
+	})
+	addr := start(t, &Server{Password: "runpass", Upstream: static(up), Local: local})
+	_, port, _ := net.SplitHostPort(addr)
+
+	resp := send(t, addr, fmt.Sprintf(localGet, addr))
+	if !strings.HasPrefix(resp, "HTTP/1.1 202 Accepted\r\n") || !strings.HasSuffix(resp, "\r\n\r\nlocal /hello x=1") ||
+		!strings.Contains(resp, "Connection: close\r\n") {
+		t.Fatalf("response %q", resp)
+	}
+	for name, host := range map[string]string{
+		"a name that resolves here": "rebind.example.com:" + port,
+		"localhost":                 "localhost:" + port,
+		"another port":              "127.0.0.1:1",
+		"no port":                   "127.0.0.1",
+	} {
+		if resp := send(t, addr, fmt.Sprintf(localGet, host)); !strings.HasPrefix(resp, "HTTP/1.1 403") {
+			t.Errorf("%s: response %q, want 403", name, resp)
+		}
+	}
+	// With no Local, and for the enforce forwarder that asks no password,
+	// it is a 404: never a call passed to the gateway with the credential.
+	bare := start(t, &Server{Upstream: static(up)})
+	if resp := send(t, bare, fmt.Sprintf(localGet, bare)); !strings.HasPrefix(resp, "HTTP/1.1 404") {
+		t.Errorf("no Local: response %q, want 404", resp)
+	}
+	if got.Load() != nil {
+		t.Fatalf("a local request reached the gateway with %q", got.Load())
+	}
+	// A body over the limit is not handed over whole.
+	big := start(t, &Server{Upstream: static(up), Local: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.ReadAll(r.Body); err != nil {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+		}
+	})})
+	body := strings.Repeat("a", maxLocalBody+1)
+	resp = send(t, big, fmt.Sprintf("POST /x HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n\r\n%s", big, len(body), body))
+	if !strings.HasPrefix(resp, "HTTP/1.1 413") {
+		t.Errorf("a body over the limit: response %.40q, want 413", resp)
+	}
+}
+
+// The gateway's own block of this address is heard, with its wait, and the
+// answer still reaches the command as it came. A 429 of anything else is
+// not one.
+func TestThrottledIsHeardOnlyForTheGatewaysOwnBlock(t *testing.T) {
+	for name, tt := range map[string]struct {
+		head string
+		want []time.Duration
+	}{
+		"the gateway blocks this address": {"HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: throttled\r\nretry-after: 290\r\nContent-Length: 0\r\n\r\n", []time.Duration{290 * time.Second}},
+		"no wait given":                   {"HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: throttled\r\nContent-Length: 0\r\n\r\n", []time.Duration{0}},
+		"a rule's rate limit":             {"HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: rate_limited\r\nretry-after: 9\r\nContent-Length: 0\r\n\r\n", nil},
+		"the upstream's own 429":          {"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 9\r\nContent-Length: 0\r\n\r\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = gw.Close() })
+			go func() {
+				conn, err := gw.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = conn.Read(make([]byte, 4096))
+				_, _ = io.WriteString(conn, tt.head)
+			}()
+			heard := make(chan time.Duration, 1)
+			addr := start(t, &Server{
+				Upstream:  func(context.Context) (Upstream, error) { return Upstream{Address: gw.Addr().String(), Auth: "x"}, nil },
+				Throttled: func(wait time.Duration) { heard <- wait },
+			})
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			_, _ = io.WriteString(conn, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+			got, _ := io.ReadAll(conn)
+			if string(got) != tt.head {
+				t.Fatalf("the command saw %q", got)
+			}
+			var waits []time.Duration
+			select {
+			case w := <-heard:
+				waits = append(waits, w)
+			default:
+			}
+			if !slices.Equal(waits, tt.want) {
+				t.Fatalf("heard %v, want %v", waits, tt.want)
+			}
+		})
+	}
+}
+
+// Local may answer without reading the request's body (a refusal does).
+// The forwarder reads what is left before it answers and closes, so the
+// caller still gets the answer: closing over unread bytes resets the
+// connection, and on Linux that can take the answer with it.
+func TestALocalAnswerComesWholeWhenTheBodyWasNotRead(t *testing.T) {
+	addr := start(t, &Server{
+		Upstream: func(context.Context) (Upstream, error) { return Upstream{}, errors.New("unused") },
+		Local: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "no")
+		}),
+	})
+	for range 50 {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The head first, the body after: as a caller that sends a body
+		// of unknown length does.
+		if _, err := fmt.Fprintf(conn, "POST /x HTTP/1.1\r\nHost: %s\r\nTransfer-Encoding: chunked\r\n\r\n", addr); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		chunk := strings.Repeat("a", 32<<10)
+		if _, err := fmt.Fprintf(conn, "%x\r\n%s\r\n0\r\n\r\n", len(chunk), chunk); err != nil {
+			t.Fatalf("sending the body: %v", err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("reading the answer: %v", err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		_ = conn.Close()
+		if err != nil || resp.StatusCode != http.StatusForbidden || string(got) != "no" {
+			t.Fatalf("answer %d %q, %v", resp.StatusCode, got, err)
 		}
 	}
 }

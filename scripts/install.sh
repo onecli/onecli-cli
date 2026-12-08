@@ -1,17 +1,18 @@
 #!/bin/sh
 set -e
 
-# OneCLI CLI - manage agents, secrets, and configuration from the terminal
+# OneCLI CLI - give AI agents your apps and keys without handing them the secrets
 # Source: https://github.com/onecli/onecli-cli
 # License: Apache 2.0
 #
 # Usage: curl -fsSL https://onecli.sh/cli/install | sh
 #        curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
+#        curl -fsSL https://onecli.sh/cli/install | ONECLI_INSTALL_DIR=~/bin sh
 #
 # This script downloads the latest onecli binary (or the version named by
 # ONECLI_VERSION) from GitHub Releases, checks it against the release's
-# checksums, installs it to /usr/local/bin (or ~/.local/bin), and verifies
-# the install. onecli then keeps itself up to date (onecli update).
+# checksums, installs it to /usr/local/bin (or ~/.local/bin, or the folder
+# named by ONECLI_INSTALL_DIR, which must exist), and verifies the install. onecli then keeps itself up to date (onecli update).
 
 REPO="onecli/onecli-cli"
 BINARY="onecli"
@@ -111,7 +112,13 @@ main() {
   tar -xzf "$TMPDIR/$ARCHIVE" -C "$TMPDIR"
 
   # Install
-  if [ -w /usr/local/bin ]; then
+  if [ -n "${ONECLI_INSTALL_DIR:-}" ]; then
+    if [ ! -d "$ONECLI_INSTALL_DIR" ] || [ ! -w "$ONECLI_INSTALL_DIR" ]; then
+      echo "Error: ONECLI_INSTALL_DIR is not a folder you can write to: $ONECLI_INSTALL_DIR" >&2
+      exit 1
+    fi
+    INSTALL_DIR="$ONECLI_INSTALL_DIR"
+  elif [ -w /usr/local/bin ]; then
     INSTALL_DIR="/usr/local/bin"
   elif [ -d "$HOME/.local/bin" ] || mkdir -p "$HOME/.local/bin" 2>/dev/null; then
     INSTALL_DIR="$HOME/.local/bin"
@@ -165,22 +172,27 @@ main() {
   echo ""
   "$INSTALL_DIR/$BINARY" version 2>/dev/null || echo "$BINARY installed successfully"
 
-  # 3.0 to 3.3 name the vault list `manager vaults list`; 3.4 on, `vaults list`.
-  case "$VERSION" in
-    1.*|2.*|3.0.*|3.1.*|3.2.*|3.3.*) VAULTS_LIST="onecli manager vaults list" ;;
-    *)                         VAULTS_LIST="onecli vaults list        " ;;
-  esac
-
+  # An onecli from before agent sessions has other commands than the ones
+  # below: say so, and name no command it does not have.
+  if ! "$INSTALL_DIR/$BINARY" help sessions >/dev/null 2>&1; then
+    echo ""
+    echo "$BINARY $VERSION is from before agent sessions, which the docs and the dashboard's prompt use."
+    if [ -z "${ONECLI_VERSION:-}" ]; then
+      echo "It is the newest release today. A newer one may still be publishing: run this again in a few minutes."
+    fi
+    echo "Run '$BINARY --help' for the commands this one has."
+  else
   echo ""
   echo "Get started:"
   echo "  Easiest: paste the prompt from your OneCLI dashboard into your agent. It runs the rest."
   echo ""
   echo "  Or by hand, on the agent's machine:"
   echo "  onecli login                    # sign in once: it prints a link to approve in your browser"
-  echo "  $VAULTS_LIST      # your vaults and their ids"
-  echo "  onecli connect --vault <id>     # connect this machine's agent to a vault"
+  echo "  onecli vaults list              # your vaults and their ids"
+  echo "  onecli connect --vault <id> --for 7d   # start an agent session here, for a week (unset: 1 hour)"
   echo "  onecli status                   # connected, and to which vault"
-  echo "  onecli items                    # what the agent can use"
+  echo "  onecli services                 # what the agent can use"
+  fi
 
   # Remind user to reload shell if PATH was just added
   if [ -n "$PATH_ADDED" ] && [ -n "$SHELL_RC" ]; then

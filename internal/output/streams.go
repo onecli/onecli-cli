@@ -4,10 +4,8 @@
 package output
 
 import (
-	"bytes"
 	"io"
 	"os"
-	"strings"
 
 	"golang.org/x/term"
 )
@@ -43,13 +41,6 @@ func System(getenv func(string) string) *Streams {
 		s.readSecret = func() ([]byte, error) { return term.ReadPassword(fd) }
 	}
 	return s
-}
-
-// Buffers returns streams over in-memory buffers, none a terminal, for
-// tests. in is what standard input holds.
-func Buffers(in string) (s *Streams, stdout, stderr *bytes.Buffer) {
-	stdout, stderr = &bytes.Buffer{}, &bytes.Buffer{}
-	return &Streams{In: strings.NewReader(in), Out: stdout, Err: stderr}, stdout, stderr
 }
 
 // SetTerminal says which streams act as a terminal. For tests.

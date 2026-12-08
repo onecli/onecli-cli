@@ -1,0 +1,676 @@
+package cli
+
+// A sign-in's agent sessions: a person signed in with `onecli login` (or
+// ONECLI_API_KEY) runs agent commands through a vault they can use, with
+// no `onecli connect`. Their key starts a short agent session on that
+// vault (POST /v2/agent-sessions) and moves its end forward while it is
+// in use. `exec`, `status`, `services` and `check` share one per vault,
+// kept in the credentials folder (internal/sessionstore) and ended by
+// `onecli logout`. `run` starts its own and ends it when the agent exits.
+// The token is only ever handed to the loopback forwarder: a command run
+// through it never holds it.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+	"github.com/spf13/cobra"
+)
+
+const (
+	// vaultEnvVar names the vault a sign-in uses; a session's commands get
+	// it, so a nested onecli uses the same vault.
+	vaultEnvVar = "ONECLI_VAULT"
+	// projectFileName holds a project's vault: {"vault": "<slug or id>"}.
+	projectFileName = ".onecli.json"
+	// gatewayUser is the user name the gateway proxy credential goes with.
+	gatewayUser = sessionenv.ProxyUser
+)
+
+const (
+	// sharedSessionLife is how long the session `exec` and the reads share
+	// lasts from its last extension.
+	sharedSessionLife = time.Hour
+	// runSessionLife is the same for the session of one `onecli run`. It
+	// is short, so a run that is killed and cannot end its session leaves
+	// one that runs out by itself.
+	runSessionLife = 15 * time.Minute
+	// keepAliveEvery is how often a run's forwarder looks at its session's
+	// end, to move it forward before it runs low.
+	keepAliveEvery = time.Minute
+)
+
+// addSessionVaultFlag adds the optional --vault of an agent command.
+func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
+	cmd.Flags().StringVar(vault, "vault", "", "Use this `vault` with your sign-in, not the session connected here (id, name or slug)")
+}
+
+// actionSignIn is the next step when this place has no way in at all.
+const actionSignIn = "sign in: 'onecli login'; or ask your person for an agent session: 'onecli connect'"
+
+// sessionWay is how an agent command reaches its agent session.
+type sessionWay int
+
+const (
+	// wayToken: with the session token this place holds.
+	wayToken sessionWay = iota
+	// wayRun: through the forwarder of the `onecli run` it is inside.
+	wayRun
+	// waySignIn: with a session the person's sign-in starts.
+	waySignIn
+)
+
+// sessionWayFor picks how an agent command reaches its session, in this
+// order (help topic "environment" says it too):
+//
+//  1. ONECLI_AGENT_TOKEN: the session whose token it is.
+//  2. ONECLI_RUN_SESSION: the session of the `onecli run` it is inside.
+//  3. agent.env: the session connected here.
+//  4. The person's sign-in, with the vault it picks.
+//
+// A vault named with --vault or ONECLI_VAULT asks for the sign-in outright.
+func (f *Factory) sessionWayFor(vaultFlag string) (sessionWay, error) {
+	if vaultFlag != "" || f.Getenv(vaultEnvVar) != "" {
+		return waySignIn, nil
+	}
+	if sessionenv.ValidToken(os.Getenv(sessionenv.TokenVar)) {
+		return wayToken, nil
+	}
+	if f.Getenv(runSessionVar) != "" {
+		return wayRun, nil
+	}
+	if hasSessionToken() {
+		return wayToken, nil
+	}
+	if f.PersonKey() != "" {
+		return waySignIn, nil
+	}
+	dir, _ := sessionenv.Dir()
+	return wayToken, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, action: actionSignIn,
+		msg: "not signed in and no agent session: " + noTokenReason(dir)}
+}
+
+// sessionSource gives out the current agent session of a sign-in for one
+// vault, starting one when there is none and moving its end forward when
+// it runs low. It is safe to share between goroutines: the forwarder asks
+// it on each new connection.
+type sessionSource struct {
+	f   *Factory
+	key string
+	// store is the shared cache. nil means the source owns its session
+	// (one `onecli run`, or a key with no id to file sessions under).
+	store *sessionstore.Store
+	// api and tokenID say whose sessions these are; ref is the vault as the
+	// person named it (or sessionstore.Implicit).
+	api, tokenID, ref string
+	// vaultID and vaultName are set once the vault is known: from the
+	// cache's memory of ref, or when resolve finds it.
+	vaultID, vaultName string
+	resolve            func(context.Context) (api.Vault, error)
+	// folder is where the .onecli.json that named the vault is, "" when
+	// the person named it another way (see namedVault).
+	folder string
+	// services are the ids of the services a new session gets. nil means
+	// every service the vault has when it starts.
+	services []string
+	// sources are the ids of the paired password managers a new session
+	// may read from. None unless the person named them: never implied.
+	// sourceRows are the same ones as the vault listed them, for the
+	// line a run prints.
+	sources    []string
+	sourceRows []api.Source
+	// name is the name a new session gets (see sessionNames): this
+	// machine's for the shared one, the command's and the machine's for a
+	// run. "" lets the server pick.
+	name string
+	// life is how long the session lasts from its last extension.
+	life time.Duration
+	// proxyUser is the proxy user name the forwarder sends the session's
+	// token with: gatewayUser, or a service's (sessionenv.ServiceProxyUser)
+	// for one command. Set before the forwarder starts, never after.
+	proxyUser string
+	// gateway is the person's --gateway, "" when not given (see
+	// localGatewayAddress).
+	gateway string
+
+	mu  sync.Mutex
+	cur sessionstore.Session
+	// For a forwarder: tokens the gateway refused, the credential it last
+	// took, when a token was last replaced, and whether the session stopped for good (calls are then
+	// refused, with no more tries). warn hears the one line that says so.
+	refused     map[string]bool
+	accepted    string
+	lastRecover time.Time
+	stopped     bool
+	// paused: the session read paused when its token was last refused. It
+	// is not stopped: the same token works again by itself.
+	paused bool
+	warn   io.Writer
+}
+
+// recoverEvery bounds how often a forwarder replaces a refused token.
+const recoverEvery = 30 * time.Second
+
+// newSessionSource is the source for the vault named ref (or
+// sessionstore.Implicit) with the person's key. A vault the cache
+// remembers for ref, with a fresh session, needs no call to find.
+func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
+	s := &sessionSource{f: f, key: key, api: f.APIHost(), tokenID: sessionstore.TokenID(key), ref: ref,
+		proxyUser: gatewayUser, life: sharedSessionLife, name: machineName()}
+	if s.tokenID != "" {
+		dir, err := config.CredentialsDir()
+		if err != nil {
+			return nil, err
+		}
+		s.store = sessionstore.NewStore(dir)
+		if e, ok := s.store.VaultOf(s.api, s.tokenID, ref); ok {
+			s.vaultID, s.vaultName = e.VaultID, e.VaultName
+		}
+	}
+	return s, nil
+}
+
+// id is the cache key of the vault's session: by the vault's id, so its
+// id, name and slug share one.
+func (s *sessionSource) id() sessionstore.Key {
+	return sessionstore.Key{API: s.api, TokenID: s.tokenID, Vault: s.vaultID}
+}
+
+// cached is the stored session, when one is still fresh. No network call.
+func (s *sessionSource) cached() (sessionstore.Session, bool) {
+	if s.store == nil || s.vaultID == "" {
+		return sessionstore.Session{}, false
+	}
+	return s.store.Lookup(s.id())
+}
+
+// Session is the current session, with its end moved forward when it runs
+// low. A shared one goes through the cache under its lock, so commands
+// running together end on one session.
+func (s *sessionSource) Session(ctx context.Context) (sessionstore.Session, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur.Fresh() {
+		return s.cur, nil
+	}
+	return s.renewLocked(ctx, "")
+}
+
+// renewLocked extends the session held or starts another, with s.mu held.
+// avoid is a token the gateway refused: a session with it is never kept.
+func (s *sessionSource) renewLocked(ctx context.Context, avoid string) (sessionstore.Session, error) {
+	if s.vaultID == "" {
+		v, err := s.resolve(ctx)
+		if err != nil {
+			return sessionstore.Session{}, err
+		}
+		s.vaultID, s.vaultName = v.ID, v.Name
+	}
+	var sess sessionstore.Session
+	var err error
+	if s.store == nil {
+		stale := s.cur
+		if avoid != "" && stale.Token == avoid {
+			stale = sessionstore.Session{}
+		}
+		sess, err = s.start(ctx, stale)
+		sess.Key = s.id()
+	} else {
+		sess, err = s.store.Get(ctx, s.id(), sessionstore.Options{Alias: s.ref, Avoid: avoid}, s.start)
+	}
+	if err != nil {
+		return sessionstore.Session{}, err
+	}
+	// One held from an earlier run was checked against that run's
+	// --gateway, not this one's: the address its calls go to now must be
+	// one that can be used. It is never ended for it.
+	if err := checkServedGateway(localGatewayAddress(sess.Gateway.Address, s.gateway, s.api)); err != nil {
+		return sessionstore.Session{}, err
+	}
+	s.cur, s.vaultName = sess, sess.VaultName
+	return sess, nil
+}
+
+// Upstream is the gateway with the current session's token, for the
+// forwarder. Once the session stopped for good, every call is refused.
+func (s *sessionSource) Upstream(ctx context.Context) (localproxy.Upstream, error) {
+	if s.isStopped() {
+		return localproxy.Upstream{}, errSessionStopped
+	}
+	sess, err := s.Session(ctx)
+	if err != nil {
+		s.mu.Lock()
+		s.fail(err)
+		s.mu.Unlock()
+		return localproxy.Upstream{}, err
+	}
+	return localproxy.Gateway(sess.Gateway.Scheme, localGatewayAddress(sess.Gateway.Address, s.gateway, s.api), s.proxyUser, sess.Token)
+}
+
+var errSessionStopped = errors.New("the agent session stopped working for this vault")
+
+func (s *sessionSource) isStopped() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stopped
+}
+
+// Refused is told the gateway refused u's token. A session a person ended
+// never comes back: the forwarder stops, with one line that says so. One
+// that is paused is kept, with one line that says so, and nothing is
+// started in its place: its token works again by itself. One
+// that ran out (the machine slept past its end) is replaced by a new
+// session with the same choices, at most once per token and once per
+// recoverEvery. It reports whether the call should be tried again.
+func (s *sessionSource) Refused(u localproxy.Upstream) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || s.cur.Token == "" {
+		return false
+	}
+	bad := s.cur
+	if localproxy.BasicAuth(s.proxyUser, bad.Token) != u.Auth {
+		// Another call replaced it already: try with that one.
+		return true
+	}
+	if s.refused[bad.Token] || time.Since(s.lastRecover) < recoverEvery {
+		return false
+	}
+	if s.refused == nil {
+		s.refused = map[string]bool{}
+	}
+	s.refused[bad.Token], s.lastRecover = true, time.Now()
+	ctx := context.Background()
+	// A person ended it while this command ran: it does not come back by
+	// itself. A shared session ended before this command's first call is
+	// only an old entry in the cache, and a new one takes its place.
+	during := s.store == nil || s.accepted == u.Auth
+	// Paused is asked of the session itself, with its own token. The
+	// person's read cannot say it: a session is paused when its starter can
+	// no longer use the vault, the starter is this person, and a vault they
+	// cannot use is "not found" to them.
+	_, own := sessionapi.New(s.api).Me(ctx, bad.Token)
+	switch {
+	case isPaused(own):
+		// Not over, and not usable now: a new session would start from the
+		// same person and be paused too. Say it once and start nothing.
+		// It is not a stop either: the same token works again by itself,
+		// so it stays the session of this run and is asked about again on
+		// a later call.
+		if !s.paused && s.warn != nil {
+			_, _ = fmt.Fprintln(s.warn, "onecli: the agent session on vault "+output.Clean(s.label())+
+				" is paused: you can no longer use this vault. It works again when you can. Ask for access, or use a vault you can use")
+		}
+		s.paused = true
+		delete(s.refused, bad.Token)
+		return false
+	case s.paused && own == nil:
+		// It is back. The gateway may take a moment more to see it: the
+		// call is tried again with the same token, and nothing is started.
+		s.paused = false
+		delete(s.refused, bad.Token)
+		return true
+	case own != nil && !sessionRefused(own):
+		// No answer about the session (the network, a busy API): it may be
+		// paused. Start nothing and stop nothing, and ask again on a later
+		// refusal.
+		delete(s.refused, bad.Token)
+		return false
+	}
+	got, err := api.New(s.api, s.key).Session(ctx, bad.SessionID)
+	switch {
+	case err != nil:
+	case got.Status == "ended" && during:
+		s.drop(bad.Token)
+		s.stop("onecli: the agent session on vault " + output.Clean(s.label()) + " was ended: run the command again to start a new one")
+		return false
+	}
+	s.drop(bad.Token)
+	if _, err := s.renewLocked(ctx, bad.Token); err != nil {
+		if !s.fail(err) {
+			// Not the sign-in (the network, say): try again later.
+			delete(s.refused, bad.Token)
+		}
+		return false
+	}
+	return true
+}
+
+// sessionRefused reports whether err is the API refusing a session's own
+// token: the session is over.
+func sessionRefused(err error) bool {
+	e, ok := errors.AsType[*sessionapi.Error](err)
+	return ok && e.StatusCode == http.StatusUnauthorized
+}
+
+// drop forgets a session's token in the cache commands share. Called with
+// s.mu held.
+func (s *sessionSource) drop(token string) {
+	if s.store != nil {
+		_ = s.store.Drop(s.id(), token)
+	}
+}
+
+// Accepted hears that the gateway took u's credential.
+func (s *sessionSource) Accepted(u localproxy.Upstream) {
+	s.mu.Lock()
+	s.accepted = u.Auth
+	s.mu.Unlock()
+}
+
+// fail stops the forwarder when err says the sign-in no longer works for
+// the vault (the key stopped, or the vault is no longer usable), with one
+// line on warn. It reports whether it stopped. Called with s.mu held.
+func (s *sessionSource) fail(err error) bool {
+	ce, ok := errors.AsType[*cliError](err)
+	if !ok {
+		return false
+	}
+	switch ce.exit {
+	case exitcode.AuthRequired, exitcode.Forbidden:
+		s.stop("onecli: your sign-in stopped working for vault " + output.Clean(s.label()) + ": run onecli login")
+	case exitcode.NotFound:
+		s.stop("onecli: vault " + output.Clean(s.label()) + " is no longer usable with your sign-in: ask for access, or name another vault")
+	default:
+		return false
+	}
+	return true
+}
+
+// stop refuses every later call, saying why once. Called with s.mu held.
+func (s *sessionSource) stop(line string) {
+	if !s.stopped && s.warn != nil {
+		_, _ = fmt.Fprintln(s.warn, line)
+	}
+	s.stopped = true
+}
+
+// label names the vault for a person.
+func (s *sessionSource) label() string {
+	if s.vaultName != "" {
+		return s.vaultName
+	}
+	if s.vaultID != "" {
+		return s.vaultID
+	}
+	return s.ref
+}
+
+// start gives a session that lasts s.life from now for the known vault:
+// stale with its end moved forward when it is still live, else a new one.
+// A new one also fetches the gateway's certificate once, so a reused
+// session needs no call at all.
+func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (sessionstore.Session, error) {
+	f := s.f
+	client := api.New(s.api, s.key)
+	seconds := int(s.life / time.Second)
+	if stale.Live() {
+		got, err := client.ChangeSession(ctx, stale.SessionID, api.SessionChange{ExpiresIn: seconds})
+		switch {
+		case err == nil:
+			if stale.ExpiresAt, err = sessionEnd(got.ExpiresAt); err != nil {
+				return sessionstore.Session{}, err
+			}
+			return stale, nil
+		case !api.IsStatus(err, http.StatusNotFound) && !api.IsStatus(err, http.StatusConflict):
+			return sessionstore.Session{}, ownerFail(err)
+		}
+		// It ended or is gone: a new one takes its place.
+	}
+	in := api.NewSession{VaultID: s.vaultID, Services: api.AllServices, ExpiresIn: seconds,
+		Runtime: f.detectRuntime(), Kind: f.agentKind("")}
+	if s.services != nil {
+		in.Services = s.services
+	}
+	in.SourceIDs = s.sources
+	got, err := startNamedSession(ctx, client, in, s.name)
+	if err != nil {
+		return sessionstore.Session{}, ownerFail(err)
+	}
+	expires, err := sessionEnd(got.ExpiresAt)
+	if err != nil {
+		return sessionstore.Session{}, err
+	}
+	// A session this call started and cannot use is ended here: left
+	// alone it would stay live on the vault, with a token nobody holds.
+	if err := checkServedGateway(localGatewayAddress(got.Gateway.Address, s.gateway, s.api)); err != nil {
+		_ = client.EndSession(ctx, got.ID)
+		return sessionstore.Session{}, err
+	}
+	pem, err := f.fetchCA(ctx, sessionapi.New(s.api))
+	if err != nil {
+		_ = client.EndSession(ctx, got.ID)
+		return sessionstore.Session{}, fmt.Errorf("could not get the gateway's certificate: %w", err)
+	}
+	sess := sessionstore.Session{
+		SessionID: got.ID, VaultID: s.vaultID, VaultName: s.vaultName, Token: got.Token,
+		ExpiresAt: expires, Gateway: sessionstore.Gateway(got.Gateway), CAPEM: string(pem),
+	}
+	if err := sess.Check(); err != nil {
+		return sessionstore.Session{}, err
+	}
+	return sess, nil
+}
+
+// issueNameTaken is the detail of the 409 that says a live session on
+// the vault has the name asked for.
+const issueNameTaken = "name_taken"
+
+// machineName is this machine's name as a session's: its hostname, or ""
+// when it has none a session may be named.
+func machineName() string {
+	host, _ := os.Hostname()
+	if host == "" || checkSessionName(host) != nil {
+		return ""
+	}
+	return host
+}
+
+// runSessionName names the session of one `onecli run`: the command and
+// the machine, "claude · guy-mbp", as a person reads it in the list.
+func runSessionName(command string) string {
+	name := filepath.Base(command)
+	if host := machineName(); host != "" {
+		name += " · " + host
+	}
+	if checkSessionName(name) != nil {
+		return ""
+	}
+	return name
+}
+
+// sessionNames are the names a session the CLI names is tried with, in
+// order: name, then "name 2" to "name 9". The server refuses a second
+// live session with one name on a vault, and one machine holds several:
+// two terminals with the same agent, two homes. "" gives one try with no
+// name: the server picks.
+func sessionNames(name string) []string {
+	if name == "" {
+		return []string{""}
+	}
+	names := []string{name}
+	for n := 2; n <= 9; n++ {
+		next := name + " " + strconv.Itoa(n)
+		if checkSessionName(next) != nil {
+			break
+		}
+		names = append(names, next)
+	}
+	return names
+}
+
+// startNamedSession starts a session with the first of name's
+// sessionNames that is free. When all are taken the server's own answer
+// comes back.
+func startNamedSession(ctx context.Context, client *api.Client, in api.NewSession, name string) (api.StartedSession, error) {
+	var got api.StartedSession
+	var err error
+	for _, in.Name = range sessionNames(name) {
+		if got, err = client.StartSession(ctx, in); !nameTaken(err) {
+			break
+		}
+	}
+	return got, err
+}
+
+// nameTaken reports whether err is the server refusing a session's name
+// because a live session on the vault has it.
+func nameTaken(err error) bool {
+	e, ok := errors.AsType[*api.APIError](err)
+	return ok && e.StatusCode == http.StatusConflict && e.HasIssue(issueNameTaken)
+}
+
+// namedSessionFail is ownerFail for a session a person named: a taken
+// name says what to do about it.
+func namedSessionFail(err error) error {
+	if nameTaken(err) {
+		return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict, msg: err.Error(),
+			action: "end the session that has the name ('onecli sessions end <session>'), or pick another name"}
+	}
+	return ownerFail(err)
+}
+
+// sessionEnd reads the end the server gave a sign-in's session. The
+// server never lets a session outlast the key that started it, so an end
+// too near to use means the key itself is about to expire.
+func sessionEnd(expiresAt *string) (time.Time, error) {
+	if expiresAt == nil {
+		return time.Time{}, errors.New("the server's answer had no end date for the session")
+	}
+	t, err := time.Parse(time.RFC3339, *expiresAt)
+	if err != nil {
+		return time.Time{}, errors.New("the server's answer had an end date that is not an ISO 8601 time")
+	}
+	if time.Until(t) < sessionstore.MinRemaining {
+		return time.Time{}, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+			msg: "your key expires in a few minutes, so it cannot start an agent session", action: "onecli login"}
+	}
+	return t, nil
+}
+
+// end ends the session held, for a source that owns it. It is how a run's
+// session ends when its agent exits.
+func (s *sessionSource) end(ctx context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur.SessionID == "" {
+		return
+	}
+	_ = api.New(s.api, s.key).EndSession(ctx, s.cur.SessionID)
+	s.cur, s.stopped = sessionstore.Session{}, true
+}
+
+// keepAlive moves the session's end forward while the forwarder runs.
+func (s *sessionSource) keepAlive() {
+	for {
+		time.Sleep(keepAliveEvery)
+		if s.isStopped() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		_, _ = s.Session(ctx)
+		cancel()
+	}
+}
+
+// endStoredSessions ends every session the sign-in's commands share, for
+// the API in use, and forgets them. It is what `onecli logout` does before
+// the key goes. A session that cannot be ended runs out within the hour:
+// its id is returned, so the caller never says it ended.
+func (f *Factory) endStoredSessions(ctx context.Context, key string) (notEnded []string) {
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		return nil
+	}
+	store := sessionstore.NewStore(dir)
+	if key != "" {
+		for _, sess := range store.All() {
+			if sess.API == "" || sess.TokenID != sessionstore.TokenID(key) {
+				continue
+			}
+			// Each is ended at the API that started it, with the key that
+			// started it. One that is gone already has ended.
+			if err := api.New(sess.API, key).EndSession(ctx, sess.SessionID); err != nil && !api.IsStatus(err, http.StatusNotFound) {
+				notEnded = append(notEnded, sess.SessionID)
+			}
+		}
+	}
+	_ = store.Clear()
+	return notEnded
+}
+
+// openSession resolves the vault the person means and returns its session
+// source with a current session: from the cache when one is fresh (no
+// network call), else extended or started. It says on stderr which vault is used.
+func (f *Factory) openSession(ctx context.Context, vaultFlag string) (*sessionSource, sessionstore.Session, error) {
+	src, err := f.sessionSourceFor(ctx, vaultFlag)
+	if err != nil {
+		return nil, sessionstore.Session{}, err
+	}
+	sess, err := src.Session(ctx)
+	if err != nil {
+		return nil, sessionstore.Session{}, err
+	}
+	f.Printer().Stderr(usingVault(sess.VaultName, src.folder))
+	return src, sess, nil
+}
+
+// sessionSourceFor is the session source for the vault the person means:
+// the one they named (see namedVault), else the only one their key can
+// use. With several, a person at a terminal picks one for this run.
+func (f *Factory) sessionSourceFor(ctx context.Context, vaultFlag string) (*sessionSource, error) {
+	key, err := f.ownerKey()
+	if err != nil {
+		return nil, err
+	}
+	ref, folder, err := f.namedVault(vaultFlag)
+	if err != nil {
+		return nil, err
+	}
+	client := api.New(f.APIHost(), key)
+	if ref != "" {
+		src, err := f.newSessionSource(key, ref)
+		if err != nil {
+			return nil, err
+		}
+		src.folder = folder
+		src.resolve = func(ctx context.Context) (api.Vault, error) { return resolveVault(ctx, client, ref) }
+		return src, nil
+	}
+	src, err := f.newSessionSource(key, sessionstore.Implicit)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := src.cached(); ok {
+		return src, nil
+	}
+	v, picked, err := f.onlyVault(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	if picked {
+		// A pick holds for this run only: it is filed under the vault, not
+		// as the implicit one.
+		if src, err = f.newSessionSource(key, v.ID); err != nil {
+			return nil, err
+		}
+	}
+	src.vaultID, src.vaultName = v.ID, v.Name
+	return src, nil
+}

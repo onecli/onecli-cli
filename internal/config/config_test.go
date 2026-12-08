@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/update"
@@ -132,101 +133,6 @@ func TestGetConfigValueAPIHostEnvTakesPrecedence(t *testing.T) {
 	}
 }
 
-// "project" is a 2.x key nothing reads: a script that sets it keeps
-// working, and ONECLI_PROJECT no longer changes what it reads back.
-func TestProjectIsAStoredKeyOnly(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("ONECLI_ENV", "")
-	t.Setenv("ONECLI_PROJECT", "env-proj")
-
-	if err := SetConfigValue("project", "file-proj"); err != nil {
-		t.Fatal(err)
-	}
-	val, err := GetConfigValue("project")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if val != "file-proj" {
-		t.Errorf("GetConfigValue(project) = %q, want the stored file-proj", val)
-	}
-}
-
-func TestAgentDefault(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("ONECLI_AGENT", "")
-
-	if got := Agent(); got != "" {
-		t.Errorf("Agent() = %q, want empty", got)
-	}
-}
-
-func TestAgentEnvOverride(t *testing.T) {
-	t.Setenv("ONECLI_AGENT", "env-agent")
-	if got := Agent(); got != "env-agent" {
-		t.Errorf("Agent() = %q, want env-agent", got)
-	}
-}
-
-func TestAgentFromConfigFile(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("ONECLI_ENV", "")
-	t.Setenv("ONECLI_AGENT", "")
-
-	if err := SetConfigValue("agent", "file-agent"); err != nil {
-		t.Fatal(err)
-	}
-	if got := Agent(); got != "file-agent" {
-		t.Errorf("Agent() = %q, want file-agent", got)
-	}
-}
-
-func TestAgentEnvTakesPrecedenceOverFile(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("ONECLI_ENV", "")
-
-	_ = SetConfigValue("agent", "file-agent")
-	t.Setenv("ONECLI_AGENT", "env-agent")
-
-	if got := Agent(); got != "env-agent" {
-		t.Errorf("Agent() = %q, env var should take precedence", got)
-	}
-}
-
-func TestGetConfigValueAgentRespectsEnv(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("ONECLI_ENV", "")
-
-	_ = SetConfigValue("agent", "file-agent")
-	t.Setenv("ONECLI_AGENT", "env-agent")
-
-	val, err := GetConfigValue("agent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if val != "env-agent" {
-		t.Errorf("GetConfigValue(agent) = %q, env var should take precedence", val)
-	}
-}
-
-func TestSetConfigValueAgentRejectsInvalidIdentifier(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("ONECLI_ENV", "")
-
-	// The agent value reaches URLs and shell contexts downstream — reject
-	// hardened-input violations at the boundary, like the --agent flag does.
-	for _, bad := range []string{"", "two words", "a?b", "a%20b", "../etc"} {
-		if err := SetConfigValue("agent", bad); !errors.Is(err, ErrInvalidConfigValue) {
-			t.Errorf("SetConfigValue(agent, %q) = %v, want ErrInvalidConfigValue", bad, err)
-		}
-	}
-}
-
 func TestGetConfigValueDefaultWhenNoFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("HOME", dir)
@@ -283,5 +189,54 @@ func TestSetConfigValueUpdateTakesOnlyAMode(t *testing.T) {
 	}
 	if err := SetConfigValue("update", "notify"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The config folder and file are for their owner alone.
+func TestConfigIsWrittenForItsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
+	t.Setenv("HOME", t.TempDir())
+	if err := SetConfigValue("update", "notify"); err != nil {
+		t.Fatal(err)
+	}
+	path, err := ConfigFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{path: 0o600, filepath.Dir(path): 0o700} {
+		st, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := st.Mode().Perm(); got != want {
+			t.Errorf("%s has mode %o, want %o", p, got, want)
+		}
+	}
+}
+
+// An API is named by the variable or by api-host in the config file. The
+// hosted default that APIHost falls back to is not a name.
+func TestAPIHostNamed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ONECLI_ENV", "")
+	t.Setenv(apiHostVar, "")
+	if APIHostNamed() {
+		t.Fatal("nothing is named, yet APIHostNamed is true")
+	}
+	if APIHost() != defaultAPIHost {
+		t.Fatalf("APIHost = %q", APIHost())
+	}
+	t.Setenv(apiHostVar, "http://127.0.0.1:1")
+	if !APIHostNamed() {
+		t.Fatal("the variable names an API")
+	}
+	t.Setenv(apiHostVar, "")
+	if err := SetConfigValue("api-host", "http://127.0.0.1:2"); err != nil {
+		t.Fatal(err)
+	}
+	if !APIHostNamed() || APIHost() != "http://127.0.0.1:2" {
+		t.Fatalf("the config file names an API: named %v, host %q", APIHostNamed(), APIHost())
 	}
 }

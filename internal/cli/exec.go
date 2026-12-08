@@ -1,0 +1,438 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+	"github.com/spf13/cobra"
+)
+
+// execOptions are `onecli exec -- <command>`: one command with the proxy
+// and the OneCLI certificate set for it only. Unlike `run`, it uses the
+// session this place holds and touches no agent config.
+type execOptions struct {
+	f *Factory
+
+	NoCA   bool
+	DryRun bool
+	Vault  string
+	// ServiceID is the service every call of the command uses where more
+	// than one could serve it. "": the gateway asks (409 multiple_services).
+	ServiceID string
+	Args      []string
+}
+
+func newExecCmd(f *Factory) *cobra.Command {
+	o := &execOptions{f: f}
+	cmd := &cobra.Command{
+		Use:   "exec [flags] -- <command> [args...]",
+		Short: "Run one command through the gateway (an agent runs this)",
+		Long: `Run one command with this agent session's proxy settings and the OneCLI
+certificate set for it only: its calls go through the gateway, which adds
+the credential of the service each call is for. Nothing else in your
+shell changes.
+
+An agent runs it for one tool, such as curl, gh or npm. To start a whole
+agent through the gateway, a person uses 'onecli run'.
+
+Signed in with 'onecli login' instead, it runs the command through a vault
+you can use: --vault, else ONECLI_VAULT, the nearest .onecli.json, the
+default from 'onecli vaults use', or the only vault your key can use. Your
+sign-in starts a short agent session for all the vault's services, and
+the command talks to a local proxy that adds its token; the command
+itself never holds it.
+
+When more than one service could serve a call (two accounts of one app,
+or two keys for one host), the gateway refuses it with multiple_services
+and lists their ids. --service-id names the one to use for every call the
+command makes, for a tool that cannot send the x-onecli-service-id
+header. Its id comes from 'onecli services' or that answer.
+
+onecli exec ends with the command's own exit code.`,
+		Example: `  onecli exec -- curl https://api.github.com/user
+  onecli exec --vault Production -- gh pr list
+  onecli exec --service-id <service> -- gh pr list
+  onecli exec --dry-run -- npm publish`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			o.Args = args
+			return o.run(cmd.Context())
+		},
+	}
+	// Flags after the command belong to the command.
+	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().BoolVar(&o.NoCA, "no-ca", false, "Do not set the OneCLI certificate for the command")
+	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
+	cmd.Flags().StringVar(&o.ServiceID, "service-id", "", "Use the service with this `id` where more than one could serve a call")
+	addSessionVaultFlag(cmd, &o.Vault)
+	return cmd
+}
+
+// heldSettings resolves this place's settings: agent.env when it holds
+// the token in use, else the token and GET /v2/agent-sessions/me.
+func (f *Factory) heldSettings(ctx context.Context, client *sessionapi.Client) (sessionenv.Settings, string, error) {
+	token, dir, err := f.sessionToken()
+	if err != nil {
+		return sessionenv.Settings{}, "", err
+	}
+	s := sessionenv.Settings{
+		Token:      token,
+		APIHost:    client.BaseURL(),
+		CAFile:     filepath.Join(dir, sessionenv.CAFileName),
+		BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
+	}
+	vals, _ := sessionenv.Read(filepath.Join(dir, sessionenv.FileName))
+	if vals[sessionenv.TokenVar] == token {
+		if u, perr := url.Parse(vals["HTTPS_PROXY"]); perr == nil && u.Host != "" {
+			s.Scheme, s.Address = u.Scheme, u.Host
+			s.SessionID, s.VaultID = vals[sessionenv.SessionIDVar], vals[sessionenv.VaultIDVar]
+		}
+	}
+	if s.Address == "" {
+		self, err := client.Me(ctx, token)
+		if err != nil {
+			return sessionenv.Settings{}, "", sessionFail(err)
+		}
+		// As this machine reaches it: the rule connect writes agent.env by.
+		s.Scheme, s.Address = self.Gateway.Scheme, localGatewayAddress(self.Gateway.Address, "", client.BaseURL())
+		if err := checkServedGateway(s.Address); err != nil {
+			return sessionenv.Settings{}, "", err
+		}
+		s.SessionID, s.VaultID = self.ID, self.Vault.ID
+	}
+	if err := s.Check(); err != nil {
+		return sessionenv.Settings{}, "", err
+	}
+	return s, dir, nil
+}
+
+// gatewayPEM reads the gateway's certificate next to agent.env, or fetches
+// it. A file in a dir that group or others can write is not trusted: it
+// may have been planted, and every command run here would trust it. The
+// file is the certificate of the gateway of the session agent.env holds:
+// with another token in use (see fileTokenInUse) it is another gateway's,
+// and the certificate is fetched from the API in use.
+func (f *Factory) gatewayPEM(ctx context.Context, client *sessionapi.Client, dir string) ([]byte, error) {
+	if sessionenv.PrivateDir(dir) && fileTokenInUse(dir) {
+		if data, err := os.ReadFile(filepath.Join(dir, sessionenv.CAFileName)); err == nil &&
+			bytes.Contains(data, []byte("-----BEGIN CERTIFICATE-----")) {
+			return data, nil
+		}
+	}
+	return f.fetchCA(ctx, client)
+}
+
+// fetchCA fetches the gateway's certificate, warning first when the API
+// is plain http to a host other than loopback.
+func (f *Factory) fetchCA(ctx context.Context, client *sessionapi.Client) ([]byte, error) {
+	if w := sessionapi.PlainHTTPWarning(client.BaseURL()); w != "" {
+		f.Printer().Stderr(w)
+	}
+	return client.CA(ctx)
+}
+
+// heldRunConfig builds the gateway configuration from the session this
+// place holds, so run and exec build the child's environment with the
+// same code. proxyUser is the proxy user name the proxy URLs carry
+// (sessionenv.ProxyUser, or a service's for one command).
+func (f *Factory) heldRunConfig(ctx context.Context, client *sessionapi.Client, withCA bool, proxyUser string) (*api.GatewayConfig, error) {
+	s, dir, err := f.heldSettings(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &api.GatewayConfig{Env: map[string]string{}}
+	for _, kv := range s.PairsAs(proxyUser) {
+		if slices.Contains(caTrustKeys, kv[0]) || kv[0] == "PGSSLROOTCERT" {
+			// Set by buildChildEnv to the combined bundle, or not at all.
+			continue
+		}
+		cfg.Env[kv[0]] = kv[1]
+	}
+	if withCA {
+		pem, err := f.gatewayPEM(ctx, client, dir)
+		if err != nil {
+			return nil, fmt.Errorf("could not get the gateway's certificate: %w", err)
+		}
+		cfg.CACertificate = string(pem)
+	}
+	return cfg, nil
+}
+
+// hasSessionToken reports whether this place holds a session token.
+func hasSessionToken() bool {
+	dir, err := sessionenv.Dir()
+	if err != nil {
+		return false
+	}
+	token, _ := sessionenv.Token(dir)
+	return token != ""
+}
+
+// childEnv is the environment of a command run with gateway access, shared
+// by run and exec. caPath "" means no certificate is set. withPG also points
+// Postgres clients at the certificate, as agent.env does.
+func childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
+	// The person's key never reaches the command: it works through an
+	// agent session, which is for chosen services and has an end.
+	env := stripKey(buildChildEnv(os.Environ(), cfg.Env, caPath), config.APIKeyVar)
+	if caPath != "" && withPG {
+		env = append(stripKey(env, "PGSSLROOTCERT"), "PGSSLROOTCERT="+caPath)
+	}
+	return suppressUndiciProxyWarning(env)
+}
+
+// stripKey drops every KEY=... entry from env.
+func stripKey(env []string, key string) []string {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, key+"=") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+func (o *execOptions) run(ctx context.Context) error {
+	f := o.f
+	if err := f.checkPlatform(); err != nil {
+		return err
+	}
+	args := o.Args
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return validationErr("no command given: use 'onecli exec -- <command> [args...]'")
+	}
+	if o.ServiceID != "" && !sessionenv.ValidServiceID(o.ServiceID) {
+		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg: "invalid service id: give the id of one of your services", action: actionSeeServices}
+	}
+	binary, err := exec.LookPath(args[0])
+	if err != nil {
+		return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+			msg: fmt.Sprintf("command not found: %s", args[0]), action: "check its name, or give its full path"}
+	}
+	way, err := f.sessionWayFor(o.Vault)
+	if err != nil {
+		return err
+	}
+	switch way {
+	case waySignIn:
+		return o.runSession(ctx, binary, args)
+	case wayRun:
+		return o.runInsideRun(ctx, binary, args)
+	}
+	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.proxyUser())
+	if err != nil {
+		return err
+	}
+	if o.DryRun {
+		return f.Printer().DryRun("Would run the command with this agent session's proxy settings", o.dryRunDetail(map[string]any{
+			"binary": binary, "args": args, "env_set": envNames(cfg, !o.NoCA),
+		}))
+	}
+	// The token the command gets: the services it can use are the ones
+	// --service-id may name.
+	if err := o.checkService(ctx, f.SessionAPI(), cfg.Env[sessionenv.TokenVar]); err != nil {
+		return err
+	}
+	caPath, err := o.caPath(cfg)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, childEnv(cfg, caPath, true))
+}
+
+// runSession runs the command with a sign-in: through a forwarder in
+// this process that adds the token of the sign-in's session, whose end is
+// moved forward when a long command outlives it. The command never holds
+// the token.
+func (o *execOptions) runSession(ctx context.Context, binary string, args []string) error {
+	f := o.f
+	if o.DryRun {
+		src, err := f.sessionSourceFor(ctx, o.Vault)
+		if err != nil {
+			return err
+		}
+		return f.Printer().DryRun("Would run the command through an agent session your sign-in starts", o.dryRunDetail(map[string]any{
+			"binary": binary, "args": args, "vault": src.vaultLabel(),
+			"env_set": envNames(forwarderRunConfig(sessionstore.Session{}, "", false), !o.NoCA),
+		}))
+	}
+	src, sess, err := f.openSession(ctx, o.Vault)
+	if err != nil {
+		return err
+	}
+	if err := o.checkService(ctx, sessionapi.New(f.APIHost()), sess.Token); err != nil {
+		return err
+	}
+	src.proxyUser = o.proxyUser()
+	ln, err := localproxy.Listen()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	password := rand.Text()
+	src.warn = f.Streams.Err
+	go func() {
+		_ = (&localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted, Password: password,
+			Throttled: (&gatewayNotices{w: f.Streams.Err}).Throttled}).Serve(ln)
+	}()
+
+	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
+	caPath, err := o.caPath(cfg)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, sessionChildEnv(cfg, caPath))
+}
+
+// runInsideRun runs the command inside an `onecli run`: the environment
+// it was given already sends its calls through the run's forwarder, for
+// the run's session, so it starts as it is. --service-id changes only the
+// user name the command gives the forwarder, which passes it on.
+func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []string) error {
+	f := o.f
+	client, err := f.runSessionClient()
+	if err != nil {
+		return err
+	}
+	if o.DryRun {
+		return f.Printer().DryRun("Would run the command through the agent session of this onecli run",
+			o.dryRunDetail(map[string]any{"binary": binary, "args": args}))
+	}
+	if !f.runAlive() {
+		return errRunEnded()
+	}
+	env := stripKey(os.Environ(), config.APIKeyVar)
+	if o.ServiceID != "" {
+		if err := o.checkService(ctx, client, ""); err != nil {
+			return err
+		}
+		if env, err = serviceProxyEnv(env, o.ServiceID); err != nil {
+			return err
+		}
+	}
+	return o.start(binary, args, env)
+}
+
+// serviceProxyEnv is env with the forwarder's user name, in each proxy
+// variable, changed to the one that names service id. A proxy variable
+// that is not the forwarder's is refused: the service would not be named.
+func serviceProxyEnv(env []string, id string) ([]string, error) {
+	out := slices.Clone(env)
+	changed := false
+	for i, kv := range out {
+		k, v, _ := strings.Cut(kv, "=")
+		if !slices.Contains([]string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}, k) {
+			continue
+		}
+		u, err := url.Parse(v)
+		if err != nil || u.User == nil || u.User.Username() != localproxy.Username || u.Hostname() != "127.0.0.1" {
+			return nil, validationErr("--service-id needs the proxy settings onecli run made, and " + k + " is not one of them")
+		}
+		password, _ := u.User.Password()
+		u.User = url.UserPassword(sessionenv.ServiceProxyUser(id), password)
+		out[i], changed = k+"="+u.String(), true
+	}
+	if !changed {
+		return nil, validationErr("--service-id needs the proxy settings onecli run made, and none is set")
+	}
+	return out, nil
+}
+
+// actionSeeServices is where a service's id is read.
+const actionSeeServices = "see your services and their ids: onecli services"
+
+// proxyUser is the proxy user name the command's calls carry: the
+// service's when --service-id names one, else the plain one.
+func (o *execOptions) proxyUser() string {
+	if o.ServiceID == "" {
+		return sessionenv.ProxyUser
+	}
+	return sessionenv.ServiceProxyUser(o.ServiceID)
+}
+
+// dryRunDetail is a dry run's detail, with the service when --service-id
+// names one.
+func (o *execOptions) dryRunDetail(detail map[string]any) map[string]any {
+	if o.ServiceID != "" {
+		detail["service_id"] = o.ServiceID
+	}
+	return detail
+}
+
+// checkService confirms, before the command runs, that --service-id names
+// a service token can use. The gateway would only ignore an id it finds
+// nothing for, and the command would get the multiple_services it was
+// meant to avoid, so a typo fails here, with the list to pick from.
+func (o *execOptions) checkService(ctx context.Context, client *sessionapi.Client, token string) error {
+	if o.ServiceID == "" {
+		return nil
+	}
+	services, err := client.Services(ctx, token)
+	if err != nil {
+		return sessionFail(err)
+	}
+	if slices.ContainsFunc(services, func(sv sessionapi.Service) bool { return sv.ID == o.ServiceID }) {
+		return nil
+	}
+	return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+		msg: "no service this session can use has this id", action: actionSeeServices}
+}
+
+// envNames are the names of the variables a command run with cfg gets.
+func envNames(cfg *api.GatewayConfig, withCA bool) []string {
+	names := make([]string, 0, len(cfg.Env)+len(caTrustKeys)+1)
+	for k := range cfg.Env {
+		names = append(names, k)
+	}
+	if withCA {
+		names = append(names, caTrustKeys...)
+		names = append(names, "PGSSLROOTCERT")
+	}
+	slices.Sort(names)
+	return names
+}
+
+// caPath writes the bundle the command trusts, or "" when cfg has no
+// certificate: system roots plus the gateway's, since SSL_CERT_FILE
+// replaces a trust store and the command may reach hosts past the proxy.
+func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
+	if cfg.CACertificate == "" {
+		return "", nil
+	}
+	return writeGatewayCACert(cfg.CACertificate)
+}
+
+// start runs the command with env and ends with its exit code.
+func (o *execOptions) start(binary string, args, env []string) error {
+	cmd := exec.Command(binary, args[1:]...)
+	cmd.Args[0] = args[0]
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.f.Streams.In, o.f.Streams.Out, o.f.Streams.Err
+	if err := cmd.Run(); err != nil {
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+			return &exitStatus{code: ee.ExitCode()}
+		}
+		return fmt.Errorf("could not start %s: %w", args[0], err)
+	}
+	return nil
+}

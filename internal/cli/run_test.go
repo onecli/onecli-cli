@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/testnet"
 
 	"gopkg.in/yaml.v3"
 )
@@ -102,42 +106,6 @@ func TestStripProxyCredentials(t *testing.T) {
 	}
 }
 
-func TestRewriteContainerHomeEnv(t *testing.T) {
-	t.Run("rewrites container CODEX_HOME to local", func(t *testing.T) {
-		env := map[string]string{
-			"CODEX_HOME":  "/home/node/.codex",
-			"HTTPS_PROXY": "https://proxy:8080",
-		}
-		rewriteContainerHomeEnv(env, "/Users/me")
-		if got, want := env["CODEX_HOME"], filepath.Join("/Users/me", ".codex"); got != want {
-			t.Errorf("CODEX_HOME = %q, want %q", got, want)
-		}
-		if env["HTTPS_PROXY"] != "https://proxy:8080" {
-			t.Errorf("HTTPS_PROXY mutated: %q", env["HTTPS_PROXY"])
-		}
-	})
-
-	t.Run("no-op when var absent", func(t *testing.T) {
-		env := map[string]string{"PATH": "/usr/bin"}
-		rewriteContainerHomeEnv(env, "/Users/me")
-		if _, ok := env["CODEX_HOME"]; ok {
-			t.Error("CODEX_HOME should not be added when absent")
-		}
-	})
-
-	t.Run("no-op when home empty", func(t *testing.T) {
-		env := map[string]string{"CODEX_HOME": "/home/node/.codex"}
-		rewriteContainerHomeEnv(env, "")
-		if env["CODEX_HOME"] != "/home/node/.codex" {
-			t.Errorf("CODEX_HOME = %q, want unchanged", env["CODEX_HOME"])
-		}
-	})
-
-	t.Run("nil map is safe", func(t *testing.T) {
-		rewriteContainerHomeEnv(nil, "/Users/me")
-	})
-}
-
 func TestAgentSkillDir(t *testing.T) {
 	tests := []struct {
 		cmd  string
@@ -194,7 +162,7 @@ func TestEnsureEnv(t *testing.T) {
 func TestCodexSkipsGatewayHook(t *testing.T) {
 	// Codex renders injected hook context visibly in its transcript
 	// (Claude injects it silently), so `onecli run` must NOT register the
-	// gateway hook for Codex — the auto-loaded onecli-gateway skill carries
+	// gateway hook for Codex: the auto-loaded onecli-gateway skill carries
 	// the same guidance without the per-prompt noise.
 	spec, ok := agentSkillDir("codex")
 	if !ok {
@@ -263,11 +231,59 @@ func TestSuppressUndiciProxyWarning(t *testing.T) {
 	})
 }
 
+// The gateway is reached where this machine can reach it: the person's
+// --gateway first. Else a Docker-internal name becomes the API's own
+// host, and any other name is the server's, byte for byte.
+//
+// This pins a safety property, not a convenience: the address is where
+// the session's token is sent, so it is only ever the server's exact
+// name or the API's own host, and NO name is looked up to pick it. A
+// lookup lets whoever answers it choose where the token goes. The test
+// fails if one is made (testnet counts them).
+func TestLocalGatewayAddress(t *testing.T) {
+	tests := []struct{ name, address, flag, api, want string }{
+		{"not a Docker-internal name: the server's, byte for byte", "Gw.Example.com:10255", "", "https://app.example.com", "Gw.Example.com:10255"},
+		{"an address: kept", "10.1.2.3:10255", "", "https://app.example.com", "10.1.2.3:10255"},
+		{"a Docker-internal name: the API's own host", "host.docker.internal:10255", "", "http://localhost:10254", "localhost:10255"},
+		{"the other Docker-internal name", "gateway.docker.internal:10255", "", "http://10.0.0.5:10254", "10.0.0.5:10255"},
+		{"a Docker-internal name with a compose service as the API", "host.docker.internal:10255", "", "http://api:10254", "api:10255"},
+		{"--gateway with a host keeps the port", "gw.example.com:10255", "127.0.0.1", "https://app.example.com", "127.0.0.1:10255"},
+		{"--gateway with a host and port wins over a Docker-internal name", "host.docker.internal:10255", "gateway:20255", "http://api:20256", "gateway:20255"},
+		{"an address with no port is left alone", "gw.example.com", "", "https://app.example.com", "gw.example.com"},
+	}
+	before := testnet.Lookups()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := localGatewayAddress(tt.address, tt.flag, tt.api); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if n := testnet.Lookups() - before; n != 0 {
+		t.Fatalf("%d names were looked up to pick the gateway's address: none may be", n)
+	}
+}
+
+// A signed-in run's forwarder dials the gateway at that same address.
+func TestASignedInRunReachesTheGatewayNamedByTheFlag(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	src, err := h.factory().newSessionSource(testKey, "Team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.vaultID, src.vaultName, src.gateway = "vlt_1", "Team", "127.0.0.1:20255"
+	up, err := src.Upstream(t.Context())
+	if err != nil || up.Address != "127.0.0.1:20255" {
+		t.Fatalf("upstream %q (%v)", up.Address, err)
+	}
+}
+
 func TestProxyURLWithHost(t *testing.T) {
 	tests := []struct{ name, raw, host, want string }{
-		{"rewrites host keeping port+creds", "http://aoc_tok:x@127.0.0.1:10255", "host.docker.internal", "http://aoc_tok:x@host.docker.internal:10255"},
-		{"no port", "http://aoc_tok@localhost", "host.docker.internal", "http://aoc_tok@host.docker.internal"},
+		{"rewrites host keeping port+creds", "http://oc_agent_tok:x@127.0.0.1:10255", "host.docker.internal", "http://oc_agent_tok:x@host.docker.internal:10255"},
+		{"no port", "http://oc_agent_tok@localhost", "host.docker.internal", "http://oc_agent_tok@host.docker.internal"},
 		{"empty input", "", "host.docker.internal", ""},
+		{"a host with its own port keeps it", "http://oc_agent_tok:x@host.docker.internal:10255", "gw.example.com:8443", "http://oc_agent_tok:x@gw.example.com:8443"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -307,7 +323,7 @@ func TestHermesSandboxEnv(t *testing.T) {
 	cfg.Terminal.DockerVolumes = []string{"/data:/data"}
 
 	env := hermesSandboxEnv(cfg, "/home/u/.onecli/ca-bundle.pem", "/home/u/.onecli/pyca",
-		"http://aoc_t:x@host.docker.internal:10255")
+		"http://oc_agent_t:x@host.docker.internal:10255")
 
 	if v, _ := envValue(env, "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES"); v != "false" {
 		t.Errorf("persist = %q, want false", v)
@@ -324,7 +340,7 @@ func TestHermesSandboxEnv(t *testing.T) {
 	if de["FOO"] != "bar" {
 		t.Errorf("user docker_env clobbered: FOO=%q", de["FOO"])
 	}
-	if de["HTTPS_PROXY"] != "http://aoc_t:x@host.docker.internal:10255" {
+	if de["HTTPS_PROXY"] != "http://oc_agent_t:x@host.docker.internal:10255" {
 		t.Errorf("HTTPS_PROXY = %q", de["HTTPS_PROXY"])
 	}
 	if de["SSL_CERT_FILE"] != "/etc/ssl/onecli-ca.pem" {
@@ -364,11 +380,11 @@ func TestHermesSandboxEnv_NoCA(t *testing.T) {
 }
 
 func TestContainerProxyURLFor(t *testing.T) {
-	const server = "http://aoc_tok:x@host.docker.internal:10255"
+	const server = "http://oc_agent_tok:x@host.docker.internal:10255"
 	tests := []struct{ name, gatewayHost, want string }{
-		{"loopback 127.0.0.1 → host.docker.internal", "127.0.0.1", "http://aoc_tok:x@host.docker.internal:10255"},
-		{"loopback localhost → host.docker.internal", "localhost", "http://aoc_tok:x@host.docker.internal:10255"},
-		{"routable cloud host kept as-is", "api.onecli.sh", "http://aoc_tok:x@api.onecli.sh:10255"},
+		{"loopback 127.0.0.1 → host.docker.internal", "127.0.0.1", "http://oc_agent_tok:x@host.docker.internal:10255"},
+		{"loopback localhost → host.docker.internal", "localhost", "http://oc_agent_tok:x@host.docker.internal:10255"},
+		{"routable cloud host kept as-is", "api.onecli.sh", "http://oc_agent_tok:x@api.onecli.sh:10255"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -809,7 +825,7 @@ func TestGatewayDetectHook_EmitsJSONEnvelope(t *testing.T) {
 
 	t.Run("gateway active", func(t *testing.T) {
 		cmd := exec.Command("bash", script)
-		cmd.Env = []string{"HTTPS_PROXY=http://aoc_tok:x@127.0.0.1:10255"}
+		cmd.Env = []string{"ONECLI_GATEWAY=true", "HTTPS_PROXY=http://onecli:pw@127.0.0.1:41234"}
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("hook failed: %v", err)
@@ -847,9 +863,9 @@ func TestGatewayDetectHook_EmitsJSONEnvelope(t *testing.T) {
 // TestMaybeInstallGatewayHook_DedicatedHooksFile covers the dedicated
 // hooks-file registration path (a home-relative hooksFile, no matcher, plus
 // the one-time trust notice), exercised via a Codex-style ~/.codex/hooks.json.
-// Note: `onecli run` no longer registers this hook for Codex itself (Codex
-// renders injected hook context visibly; see supportedAgents) — this verifies
-// the underlying helper for any agent that opts into a dedicated hooks file.
+// `onecli run` registers no hook for Codex itself (Codex renders injected
+// hook context visibly, see supportedAgents). This covers the helper for
+// any agent that opts into a dedicated hooks file.
 func TestMaybeInstallGatewayHook_DedicatedHooksFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test overrides HOME, which UserHomeDir ignores on windows")
@@ -869,7 +885,7 @@ func TestMaybeInstallGatewayHook_DedicatedHooksFile(t *testing.T) {
 }
 `)
 
-	streams, _, stderr := output.Buffers("")
+	streams, _, stderr := bufferStreams("")
 	out := output.NewPrinter(streams, output.ModeJSON, nil)
 	maybeInstallGatewayHook(out, "Codex", ".agents", ".codex/hooks.json")
 
@@ -911,7 +927,7 @@ func TestMaybeInstallGatewayHook_DedicatedHooksFile(t *testing.T) {
 }
 
 func TestUpsertGatewayProxyURL(t *testing.T) {
-	gw := "http://aoc_new:x@127.0.0.1:10255"
+	gw := "http://oc_agent_new:x@127.0.0.1:10255"
 	tests := []struct {
 		name    string
 		content string
@@ -932,7 +948,7 @@ func TestUpsertGatewayProxyURL(t *testing.T) {
 		},
 		{
 			name:    "stale gateway url refreshed in place",
-			content: "# codex config\nmodel = \"o4\"\n\n[network]\nproxy_url = \"http://aoc_old:x@127.0.0.1:10255\"\nkeep = true\n",
+			content: "# codex config\nmodel = \"o4\"\n\n[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\"\nkeep = true\n",
 			want:    "# codex config\nmodel = \"o4\"\n\n[network]\nproxy_url = \"" + gw + "\"\nkeep = true\n",
 			status:  proxyURLRefreshed,
 		},
@@ -950,8 +966,8 @@ func TestUpsertGatewayProxyURL(t *testing.T) {
 		},
 		{
 			name:    "unparseable proxy_url line untouched",
-			content: "[network]\nproxy_url = \"http://aoc_old:x@127.0.0.1:10255\" # pinned\n",
-			want:    "[network]\nproxy_url = \"http://aoc_old:x@127.0.0.1:10255\" # pinned\n",
+			content: "[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\" # pinned\n",
+			want:    "[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\" # pinned\n",
 			status:  proxyURLForeign,
 		},
 	}
@@ -980,25 +996,25 @@ func TestMaybeInjectNativeProxyConfig_RefreshesStaleToken(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	stale := "model = \"o4\"\n\n[network]\nproxy_url = \"http://aoc_old:x@127.0.0.1:10255\"\n"
+	stale := "model = \"o4\"\n\n[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\"\n"
 	if err := os.WriteFile(configPath, []byte(stale), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	streams, _, stderr := output.Buffers("")
+	streams, _, stderr := bufferStreams("")
 	out := output.NewPrinter(streams, output.ModeJSON, nil)
-	env := []string{"HTTPS_PROXY=http://aoc_new:x@127.0.0.1:10255"}
-	maybeInjectNativeProxyConfig(out, "Codex", ".codex", env, "")
+	env := []string{"HTTPS_PROXY=http://oc_agent_new:x@127.0.0.1:10255"}
+	maybeInjectNativeProxyConfig(out, "Codex", ".codex", env)
 
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := string(data)
-	if !strings.Contains(content, "aoc_new") {
+	if !strings.Contains(content, "oc_agent_new") {
 		t.Errorf("stale token was not refreshed: %s", content)
 	}
-	if strings.Contains(content, "aoc_old") {
+	if strings.Contains(content, "oc_agent_old") {
 		t.Errorf("stale token still present: %s", content)
 	}
 	if !strings.Contains(content, "model = \"o4\"") {
@@ -1014,7 +1030,7 @@ func TestMaybeInjectNativeProxyConfig_RefreshesStaleToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	maybeInjectNativeProxyConfig(out, "Codex", ".codex", env, "")
+	maybeInjectNativeProxyConfig(out, "Codex", ".codex", env)
 	data, err = os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1055,5 +1071,219 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The child's environment is the slice handed to exec, so Codex's CA
+// variable must be in that slice: once, with the gateway's file.
+func TestWithCodexCA(t *testing.T) {
+	env := []string{"USER=u", "CODEX_CA_CERTIFICATE=/stale.pem"}
+	got := withCodexCA(env, "/ca.pem")
+	if v, ok := envValue(got, "CODEX_CA_CERTIFICATE"); !ok || v != "/ca.pem" {
+		t.Fatalf("CODEX_CA_CERTIFICATE = %q, %v", v, ok)
+	}
+	if n := strings.Count(strings.Join(got, "\n"), "CODEX_CA_CERTIFICATE="); n != 1 {
+		t.Fatalf("the variable is set %d times: %v", n, got)
+	}
+	if got := withCodexCA(env, ""); len(got) != 2 || got[1] != "CODEX_CA_CERTIFICATE=/stale.pem" {
+		t.Fatalf("with no CA file the environment changed: %v", got)
+	}
+}
+
+// An address in agent.env is used as written by every command, run
+// included: the Docker-internal rule applies only where the CLI learns
+// the address from the server. A file the served connect script wrote
+// names the gateway as the server gave it, and a person may have named a
+// Docker-internal host with --gateway: in the file the two look the
+// same, so neither is rewritten. This fails if the old rewrite of run
+// comes back.
+func TestAGatewayInAgentEnvIsUsedAsWritten(t *testing.T) {
+	const written = "host.docker.internal:10255"
+	want := "http://x:" + testToken + "@" + written
+	shown := func(s string) string { return strings.ReplaceAll(s, testToken, "<token>") }
+	proxyOf := func(env []string) string {
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "HTTPS_PROXY="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	setups := map[string]func(t *testing.T, dir string){
+		"a file as the served script writes it": func(t *testing.T, dir string) {
+			if _, err := sessionenv.Write(dir, sessionenv.Settings{
+				SessionID: "ses_1", VaultID: "vlt_1", Token: testToken,
+				Scheme: "http", Address: written, CAFile: filepath.Join(dir, sessionenv.CAFileName),
+				BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"connect --gateway with a Docker-internal name": func(t *testing.T, _ string) {
+			t.Setenv(sessionenv.TokenVar, testToken)
+			h := newHarness(t)
+			h.ok("connect", "--from-env", "--gateway", written, "--no-profile")
+			if got := h.object()["gateway"]; got != "http://"+written {
+				t.Fatalf("connect wrote %v", got)
+			}
+			t.Setenv(sessionenv.TokenVar, "")
+		},
+	}
+	for name, setup := range setups {
+		t.Run(name, func(t *testing.T) {
+			_, dir := sessionHome(t)
+			setup(t, dir)
+			before := testnet.Lookups()
+
+			h := newHarness(t)
+			h.ok("run", "--", "sh")
+			if len(h.execed) != 1 {
+				t.Fatalf("run started %d commands", len(h.execed))
+			}
+			if got := proxyOf(h.execed[0].Env); got != want {
+				t.Errorf("run: the agent's proxy is %q, want it as written", shown(got))
+			}
+
+			// exec and attach read the same settings.
+			f := newHarness(t).factory()
+			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Env["HTTPS_PROXY"]; got != want {
+				t.Errorf("exec and attach: the proxy is %q, want it as written", shown(got))
+			}
+			h = newHarness(t)
+			h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)
+			if got := h.stdout.String(); got != want {
+				t.Errorf("exec: the command's proxy is %q, want it as written", shown(got))
+			}
+
+			// Only the person's --gateway on run replaces it.
+			h = newHarness(t)
+			h.ok("run", "--gateway", "10.0.0.7:20255", "--", "sh")
+			if got := proxyOf(h.execed[0].Env); got != "http://x:"+testToken+"@10.0.0.7:20255" {
+				t.Errorf("run --gateway: the agent's proxy is %q", shown(got))
+			}
+			if n := testnet.Lookups() - before; n != 0 {
+				t.Fatalf("%d names were looked up", n)
+			}
+		})
+	}
+}
+
+// With no agent.env the address comes from the server, and there the
+// rule applies, with the API's own host whatever it is.
+func TestAGatewayLearnedFromTheServerFollowsTheRule(t *testing.T) {
+	for api, want := range map[string]string{
+		"http://10.0.0.5:10254":   "10.0.0.5:10255",
+		"https://app.example.com": "app.example.com:10255",
+		"http://api:10254":        "api:10255",
+		"http://127.0.0.1:10254":  "127.0.0.1:10255",
+	} {
+		if got := localGatewayAddress("host.docker.internal:10255", "", api); got != want {
+			t.Errorf("API %s: %q, want %q", api, got, want)
+		}
+	}
+	// A signed-in run's own session: its forwarder's upstream.
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	c := &runOptions{f: h.factory(), Args: []string{"claude"}}
+	src, err := c.runSource(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Session(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	src.mu.Lock()
+	src.cur.Gateway.Address = "host.docker.internal:10255"
+	src.mu.Unlock()
+	up, err := src.Upstream(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up.Address != "127.0.0.1:10255" {
+		t.Fatalf("a signed-in run's gateway is %q, want the API's own host", up.Address)
+	}
+}
+
+// CR-33: each caller hands the rule the API it called. The stand-in is
+// reached as localhost here, so the host written must be localhost: a
+// caller that passes no API falls back to 127.0.0.1 and fails this.
+func TestEachCallerGivesTheRuleTheAPIItCalled(t *testing.T) {
+	const served, want = "host.docker.internal:10255", "localhost:10255"
+	me := func(h *harness) {
+		h.api.on("GET /v2/agent-sessions/me", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, map[string]any{"id": "ses_1", "name": "linux", "vault": map[string]any{"id": "vlt_1", "name": "Team"},
+				"expiresAt": nil, "gateway": map[string]any{"address": served, "scheme": "http"}})
+		})
+	}
+	before := testnet.Lookups()
+	t.Run("connect", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		h.apiAs = "localhost"
+		me(h)
+		h.ok("connect", "--from-env", "--no-profile")
+		if got := h.object()["gateway"]; got != "http://"+want {
+			t.Fatalf("connect wrote %v", got)
+		}
+	})
+	t.Run("a token with no agent.env", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		h.apiAs = "localhost"
+		me(h)
+		h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)
+		if got := h.stdout.String(); got != "http://x:"+testToken+"@"+want {
+			t.Fatalf("exec: the proxy is %q", strings.ReplaceAll(got, testToken, "<token>"))
+		}
+	})
+	t.Run("a run's own session", func(t *testing.T) {
+		h, s := sessionHarness(t, sessionVaults[:1])
+		h.apiAs = "localhost"
+		s.gateway = served
+		c := &runOptions{f: h.factory(), Args: []string{"claude"}}
+		src, err := c.runSource(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		up, err := src.Upstream(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if up.Address != want {
+			t.Fatalf("a signed-in run's gateway is %q", up.Address)
+		}
+	})
+	if n := testnet.Lookups() - before; n != 0 {
+		t.Fatalf("%d names were asked of a name server", n)
+	}
+}
+
+// --gateway is a host, or a host and a port in range. Anything else is
+// refused before any call, with words about the flag.
+func TestGatewayFlagIsAHostOrAHostAndPort(t *testing.T) {
+	for _, good := range []string{"", "gateway", "gw.example.com", "10.0.0.7", "host.docker.internal:10255", "127.0.0.1:1", "gw:65535", "onecli_gateway", "onecli_gateway:10255"} {
+		if err := checkGatewayFlag(good); err != nil {
+			t.Errorf("%q refused: %v", good, err)
+		}
+	}
+	for _, bad := range []string{":10255", "gw:", "gw:0", "gw:99999", "gw:65536", "http://gw:1", "gw/x:1", "u@gw:1", "gw :1", "gw\n:1", "[::1]:1", "::1", "gw:1:2", "-gw", "gw-", "_gw", "gw_"} {
+		if err := checkGatewayFlag(bad); err == nil {
+			t.Errorf("%q taken", bad)
+		}
+	}
+	for _, cmd := range [][]string{{"connect", "--gateway", "gw:99999"}, {"run", "--gateway", ":1", "--", "sh"}} {
+		h := newHarness(t)
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, cmd...)
+		if !strings.Contains(e.Error, "--gateway") {
+			t.Errorf("%v: the refusal does not name the flag: %+v", cmd, e)
+		}
+		if n := len(h.api.allCalls()); n != 0 {
+			t.Errorf("%v: %d calls before the refusal", cmd, n)
+		}
 	}
 }

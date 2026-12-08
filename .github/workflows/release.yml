@@ -12,7 +12,8 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@v4
+      # Pinned by commit: this job holds a token that can write to the repository.
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
           release-type: go
           token: ${{ secrets.ONECLI_OSS_RELEASE }}

@@ -1,7 +1,9 @@
 # OneCLI CLI
 
-The `onecli` command: agents connect to a vault and call APIs through the
-OneCLI gateway; people manage vaults, items, agents, tokens and keys.
+The `onecli` command: an agent holds an agent session (a token for chosen
+services of one vault, with an end date) and calls APIs through the OneCLI
+gateway; people manage vaults, their services, agent sessions, access
+requests and keys.
 Go, cobra + pflag, one static binary.
 
 ## Commands
@@ -20,8 +22,6 @@ Before a PR: `gofmt -l .` is empty, `go vet ./...`, `golangci-lint run ./...`
 and `go test -race ./...` pass. Help text is pinned in
 `internal/cli/testdata/help/`: after changing it on purpose, run
 `go test ./internal/cli -run HelpGolden -update` and review the diff.
-`ONECLI_V3_BIN=<a 3.2 binary> go test ./internal/cli -run SameAnswersAs3x`
-checks the command lines from before 3.4 still answer exactly as 3.2 did.
 
 ## Layout
 
@@ -30,19 +30,29 @@ cmd/onecli/          # main: os.Exit(cli.Main(version, os.Args[1:])), nothing el
 internal/cli/        # the command tree, one file per command family
   root.go            #   root command, groups, Run, usage errors
   factory.go         #   Factory: streams, env, clients; the only way out to the world
-  flags.go checks.go #   shared flags (--yes, --dry-run, --quiet) and input checks
+  flags.go checks.go #   shared flags (--yes, --dry-run) and input checks
   errors.go          #   cliError → exit code + {error, code, action}
   help.go            #   help layout and topics (output, exit-codes, environment)
-  agent_*.go run*.go #   agent commands: connect, status, items, check, request, exec, run, attach, disconnect
-  vaults.go vault_items.go agents.go tokens.go keys.go login.go  # owner commands
-  compat.go          #   hidden aliases from before 3.4 (manager …, auth …) and 2.x REMOVED stubs
-  demo.go            #   hidden preview: the person's free hosted demo sandbox (/v2/demo-sandbox)
+  connect.go status.go services.go check.go request.go exec.go attach.go disconnect.go run*.go
+                     #   agent commands, one file each (run has several)
+  held_session.go    #   the session this place holds: its token, agent.env, the certificate
+  kind.go platform.go #  which agent and system this is
+  vaults.go vaults_use.go vault_services.go sessions.go requests.go keys.go login.go
+                     #   owner commands, one file per group
+  session_common.go  #   a session's end (--for, --no-expiry) and how a <service> is named
+  vault_ref.go vault_pick.go confirm.go rows.go
+                     #   naming a vault, choosing one, asking first, the JSON a command prints
+  signin_session.go  #   the agent session a sign-in's commands share
+  run_session.go     #   the session `run` uses: the one held here, or its own
+  demo.go            #   preview: the person's free hosted demo sandbox (/v2/demo-sandbox)
   update.go          #   onecli update, the background check it starts, and the notice after a command
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
-internal/api/        # client for the person's calls (/v2, API key)
-internal/agentapi/   # client for an agent's own calls (agent credential)
-internal/agentenv/   # agent.env, the CA bundle, the shell profile line
+internal/api/        # client for the person's calls (/v2, API key), one file per resource
+internal/sessionapi/ # client for a session's own calls (its token)
+internal/sessionenv/ # agent.env, the CA bundle, the shell profile line
 internal/auth/       # the stored API key (~/.onecli/credentials/api-key, 0600)
+internal/sessionstore/ # the sign-in's agent sessions (~/.onecli/credentials/sessions.json, 0600)
+internal/localproxy/ # the loopback forwarder that adds a session's token for a command
 internal/config/     # ~/.onecli/config.json and the ONECLI_* variables
 internal/exitcode/   # exit codes and error codes
 internal/update/     # self-update: releases, signature and checksum checks, the swap, the daily check
@@ -84,12 +94,13 @@ builds and signs a snapshot with a throwaway key on every PR.
 
 ## Rules for commands
 
-- **No secret value is ever printed, logged or put in an error.** An item's
-  value is read from stdin or a hidden prompt only, never a flag or an
-  argument; dry runs show `[hidden]` and do not read it. Two credentials
-  are ever printed: a new connect token, once, from `tokens create`, and a
-  demo sandbox's desktop link from `demo open`, only when no browser
-  opened it. Errors never repeat an argument that may be a secret
+- **No secret value is ever printed, logged or put in an error.** A
+  service's value is read from stdin or a hidden prompt only, never a flag
+  or an argument; dry runs show `[hidden]` and do not read it. Two secrets
+  are ever printed: a new agent session's token, once, from
+  `sessions create`, and a demo sandbox's desktop link from `demo open`,
+  only when no browser opened it. A session token is taken from stdin or
+  `ONECLI_AGENT_TOKEN`, never an argument. Errors never repeat an argument that may be a secret
   (`shownWord`).
 - Every write takes `--dry-run`. Anything that cannot be undone asks first
   (`f.confirm`), and needs `--yes` when no person can answer (a pipe, CI,
@@ -98,9 +109,12 @@ builds and signs a snapshot with a throwaway key on every PR.
   value is a `VALIDATION_ERROR` and is never sent.
 - A `<vault>` argument is an id, or an exact name or slug
   (`resolveVault`): never a guess; a shared name is a `CONFLICT`.
-- Agent commands keep their 3.2 names, flags and JSON: the server's skill
-  and scripts run them. The `manager`/`auth` aliases print the 3.2 shapes
-  exactly; change them only with a test against a 3.2 binary.
+- A `<service>` argument is an id, an exact name, or an app or a host only
+  one service has (`resolveService`): never a guess either.
+- `sessions create` is never retried silently: its answer shows a secret
+  once, so it sends no `Idempotency-Key`.
+- No aliases, no hidden commands or flags, no "this moved" stubs
+  (`TestRemovedCommandsAreUnknown`). A removed spelling is an unknown one.
 - Every visible command has a one-line `Short` (no full stop), a `Long`
   when there is more to say, an `Example`, and lines under 80 columns.
 
@@ -110,7 +124,9 @@ Command tests run the real tree in memory: `newHarness(t)` gives a fake
 API (`h.api`, `httptest`), buffers for the streams, and `h.ok(...)` /
 `h.fails(code, exit, ...)`. `h.terminal()` makes the streams act as a
 terminal; `h.in` is stdin, `h.secret` what a hidden prompt reads.
-`ownerHarness(t)` signs in and serves the owner routes from fixtures.
+`ownerHarness(t)` signs in and serves the owner routes from fixtures;
+`sessionHarness(t, vaults)` is a sign-in with no session here, against an
+API that starts, extends and ends agent sessions and records each.
 Use the `canary` value for anything secret, and assert it appears in the
 request body and nowhere else (`h.mustNotContain`). For updates,
 `h.releases()` gives the run a stand-in 3.5.0 binary and a fake release

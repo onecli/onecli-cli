@@ -13,17 +13,17 @@ import (
 // ── enforceUpstream ─────────────────────────────────────────────────────
 
 func TestEnforceUpstream(t *testing.T) {
-	up, err := enforceUpstream("http://x:aoc_secret@gw.example.com:10255")
+	up, err := enforceUpstream("http://x:oc_agent_secret@gw.example.com:10255")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if up.Address != "gw.example.com:10255" || up.TLS != nil {
 		t.Errorf("upstream = %+v", up)
 	}
-	if up.Auth != localproxy.BasicAuth("x", "aoc_secret") {
+	if up.Auth != localproxy.BasicAuth("x", "oc_agent_secret") {
 		t.Errorf("auth = %q", up.Auth)
 	}
-	up, err = enforceUpstream("https://x:aoc_secret@gw.example.com")
+	up, err = enforceUpstream("https://x:oc_agent_secret@gw.example.com")
 	if err != nil || up.Address != "gw.example.com:443" || up.TLS == nil {
 		t.Errorf("https upstream = %+v (%v)", up, err)
 	}
@@ -115,10 +115,10 @@ func TestEnforceAgentArgs(t *testing.T) {
 // ── spawnEnforceForwarder validation ────────────────────────────────────
 
 func TestSpawnEnforceForwarderRejectsBadProxyURL(t *testing.T) {
-	if _, err := spawnEnforceForwarder(""); err == nil {
+	if _, err := spawnEnforceForwarder("", ""); err == nil {
 		t.Error("empty proxy URL must fail")
 	}
-	if _, err := spawnEnforceForwarder("http://no-creds.example.com:1"); err == nil {
+	if _, err := spawnEnforceForwarder("http://no-creds.example.com:1", ""); err == nil {
 		t.Error("credentialless proxy URL must fail")
 	}
 }

@@ -13,17 +13,17 @@ const demoSandboxPath = "/v2/demo-sandbox"
 // seconds), so the CLI waits past that: the edge's answer is the one shown.
 const demoSandboxTimeout = 75 * time.Second
 
-// DemoSandbox is the caller's live hosted demo sandbox, connected as one
-// agent. The API answers no other: no route takes an id.
+// DemoSandbox is the caller's live hosted demo sandbox, which holds one
+// agent session. The API answers no other: no route takes an id.
 type DemoSandbox struct {
-	ID        string `json:"id"`
-	State     string `json:"state"`
-	AgentID   string `json:"agentId"`
-	AgentName string `json:"agentName"`
-	VaultID   string `json:"vaultId"`
-	Provider  string `json:"provider"`
-	CreatedAt string `json:"createdAt"`
-	EndsAt    string `json:"endsAt"`
+	ID          string `json:"id"`
+	State       string `json:"state"`
+	SessionID   string `json:"sessionId"`
+	SessionName string `json:"sessionName"`
+	VaultID     string `json:"vaultId"`
+	Provider    string `json:"provider"`
+	CreatedAt   string `json:"createdAt"`
+	EndsAt      string `json:"endsAt"`
 }
 
 // DemoSandboxExec is what one command run in the demo sandbox answered.
@@ -58,7 +58,7 @@ func (c *Client) DemoSandbox(ctx context.Context) (DemoSandbox, error) {
 	return res, err
 }
 
-// EndDemoSandbox deletes the caller's demo sandbox and disconnects its agent.
+// EndDemoSandbox deletes the caller's demo sandbox and ends its agent session.
 func (c *Client) EndDemoSandbox(ctx context.Context) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: demoSandboxPath}, nil)
 }

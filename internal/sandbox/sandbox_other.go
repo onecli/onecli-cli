@@ -25,6 +25,6 @@ func profile(uint16) string { return "" }
 func wrapArgv(_, binary string, args []string) []string {
 	// Unreachable in practice: callers gate on Available() first. Return a
 	// direct invocation so a misuse runs the command rather than a broken
-	// argv (unconfined — hence the Available() gate).
+	// argv (unconfined, hence the Available() gate).
 	return append([]string{binary}, args...)
 }

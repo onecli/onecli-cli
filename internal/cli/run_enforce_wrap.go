@@ -3,7 +3,7 @@ package cli
 // Enforce-wrap mode: the agent-agnostic half of `onecli run --enforce`.
 //
 // The native path (run_enforce.go) borrows Claude Code's own sandbox and
-// therefore only ever covers Claude Code — and only its Bash tool. The
+// therefore only ever covers Claude Code, and only its Bash tool. The
 // wrap path inverts ownership: onecli brings its own OS sandbox and puts
 // the ENTIRE agent process tree inside it, so any agent (Codex, Cursor,
 // Gemini, a bare shell) gets the same guarantee, including its own model
@@ -29,8 +29,8 @@ import (
 // the sandbox blocks a direct dial to the gateway host, so the proxy env
 // (and everything derived from it: Codex's proxy_url TOML, Electron
 // settings) must route through the forwarder. Credentials are kept
-// intact — the forwarder overrides them anyway, and Codex's config
-// refresh logic keys on the embedded aoc_ marker.
+// intact: the forwarder overrides them anyway, and Codex's config
+// refresh keys on the session token in them (ownProxyURL).
 func rewriteProxyEnvToLoopback(env map[string]string, port uint16) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
 	for _, k := range proxyEnvKeys {
@@ -55,7 +55,7 @@ func enforceWrapQuirkArgs(framework string) []string {
 		// Codex's internal Seatbelt (sandbox_apply) gets EPERM inside an
 		// outer Seatbelt profile, which breaks every shell command it
 		// runs. Disable its inner sandbox: network governance moves to
-		// the OneCLI sandbox (strictly stronger — whole process tree),
+		// the OneCLI sandbox (strictly stronger: whole process tree),
 		// filesystem confinement falls back to Codex's approval flow
 		// plus the deferred-egress denies in the profile.
 		return []string{"-c", "sandbox_mode=danger-full-access"}
@@ -67,7 +67,7 @@ func enforceWrapQuirkArgs(framework string) []string {
 // that change the agent's own behavior, or "".
 func enforceWrapNotice(framework string) string {
 	if framework == "codex" {
-		return "onecli: Codex's internal sandbox is disabled under enforce — the OneCLI sandbox governs all egress instead; filesystem safety falls back to Codex approvals."
+		return "onecli: Codex's internal sandbox is disabled under enforce: the OneCLI sandbox governs all egress instead; filesystem safety falls back to Codex approvals."
 	}
 	return ""
 }
@@ -90,18 +90,21 @@ func enforceWrapLauncher() (string, error) {
 // resolveEnforceWrap prepares wrap mode: verifies platform support,
 // spawns the loopback forwarder, repoints the proxy env at it, and
 // materializes the sandbox profile. Returns the profile handle and the
-// forwarder port. Must run BEFORE the child env is built — everything
+// forwarder port. Must run BEFORE the child env is built: everything
 // derived from cfg.Env has to carry the loopback URL. Fails closed, like
 // the native path.
 func resolveEnforceWrap(env map[string]string) (profilePath string, port uint16, err error) {
 	if err := sandbox.Available(); err != nil {
 		return "", 0, err
 	}
-	port, err = spawnEnforceForwarder(firstProxyURL(env))
+	port, err = spawnEnforceForwarder(firstProxyURL(env), env[runSessionVar])
 	if err != nil {
 		return "", 0, err
 	}
 	rewriteProxyEnvToLoopback(env, port)
+	if handle := enforcedRunHandle(env[runSessionVar], port); handle != "" {
+		env[runSessionVar] = handle
+	}
 	// The profile is rendered AFTER the forwarder exists: its network allow
 	// is scoped to that exact port, which is what keeps the host's LAN
 	// interfaces out of reach.

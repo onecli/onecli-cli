@@ -16,7 +16,7 @@ func detachedSysProcAttr() *syscall.SysProcAttr {
 
 // processAliveByPID reports whether pid is still running. Signal 0
 // probes without delivering; EPERM means it exists but belongs to
-// another user — still alive.
+// another user: still alive.
 func processAliveByPID(pid int) bool {
 	if pid <= 0 {
 		return false

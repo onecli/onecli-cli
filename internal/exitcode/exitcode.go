@@ -19,12 +19,12 @@ const (
 const (
 	CodeError        = "ERROR"
 	CodeAuthRequired = "AUTH_REQUIRED"
-	CodeNotFound     = "NOT_FOUND"
-	CodeConflict     = "CONFLICT"
-	CodeForbidden    = "FORBIDDEN"
-	// CodeGone marks a retired endpoint (HTTP 410): the action names the
-	// replacement. Exits with Error.
-	CodeGone = "GONE"
+	// CodeSessionPaused marks an agent session that is paused, not over:
+	// its token works again by itself, so nothing is to be connected.
+	CodeSessionPaused = "SESSION_PAUSED"
+	CodeNotFound      = "NOT_FOUND"
+	CodeConflict      = "CONFLICT"
+	CodeForbidden     = "FORBIDDEN"
 	// CodeValidation marks input the CLI or the server refused (422).
 	CodeValidation = "VALIDATION_ERROR"
 	// CodeUsage marks a command line that does not parse: an unknown
@@ -35,16 +35,13 @@ const (
 	CodeConfirmationRequired = "CONFIRMATION_REQUIRED"
 	// CodeCancelled marks a change a person declined at the prompt.
 	CodeCancelled = "CANCELLED"
-	// CodeRemoved marks a command this version no longer has: the action
-	// names its replacement.
-	CodeRemoved = "REMOVED"
 	// CodeUnavailable marks an answer the server could not give (503).
 	CodeUnavailable = "UNAVAILABLE"
 	// CodeRateLimited marks a 429.
 	CodeRateLimited = "RATE_LIMITED"
-	// CodeExpired marks a sign-up or sign-in that ran out of time.
+	// CodeExpired marks a request nobody answered in time.
 	CodeExpired = "EXPIRED"
-	// CodeAccessDenied marks a sign-up the person did not approve.
+	// CodeAccessDenied marks a request the person did not allow.
 	CodeAccessDenied = "ACCESS_DENIED"
 	// CodeInterrupted marks a command stopped by Ctrl+C or SIGTERM.
 	CodeInterrupted = "INTERRUPTED"

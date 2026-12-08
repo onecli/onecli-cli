@@ -1,51 +1,80 @@
-Connect this agent to a vault. It writes agent.env (mode 0600) with the
-agent's own credential and the gateway's address, and a line in your shell
-profile that reads it.
+Start an agent session here: a token for chosen services of one vault,
+with an end date. It writes agent.env (mode 0600) with the session's token
+and the gateway's address, and a line in your shell profile that reads it.
 
 Three ways to connect:
-  with a connect token     from 'onecli tokens create', used once
-  with --vault             with your stored API key (after onecli login)
-  with neither             prints a link and a code for your person to
-                           approve, then waits
+  with nothing          prints a link and a code, then waits. Your person
+                        opens the link, checks that the page shows the
+                        same code, and picks the vault, the services and
+                        the end date
+  with --token - or     uses a token you already hold, from 'onecli
+  --from-env            sessions create': read from standard input, or
+                        from ONECLI_AGENT_TOKEN. Never an argument. A
+                        token is good only at the API that issued it, so
+                        that API must be named, in ONECLI_API_HOST or in
+                        the config file: with none named the token is
+                        sent nowhere
+  with --vault          starts a session with your own sign-in (after
+                        onecli login), for all the vault's services or
+                        the ones --services names
 
-The connect token is sent once and never written to disk.
+A session ends at its end date, or when 'onecli disconnect' ends it. To
+connect this place again, disconnect it first.
+
+The gateway's address is written as the server gives it. One the server
+names by a Docker-internal host (host.docker.internal) is written with the
+API's own host. Where this place reaches the gateway somewhere else, say
+so: --gateway <host:port>, the host a name or an IPv4 address.
+
+Inside 'onecli run' it is refused: the run has its own agent session.
+There, 'onecli request' asks your person for another service.
 
 Usage:
-  onecli connect [<connect-token>] [flags]
+  onecli connect [flags]
 
 Examples:
-  # With a connect token from 'onecli tokens create'
-  onecli connect oc_connect_...
-
-  # Read the token from standard input, so it is not in shell history
-  printf '%s' "$TOKEN" | onecli connect -
-
-  # Ask your person to approve: prints a link and a code, then waits
+  # Ask your person: prints a link and a code, then waits
   onecli connect
 
-  # With your own API key, to a vault you can use (its id, name or slug)
-  onecli connect --vault Production
+  # With a token from 'onecli sessions create', kept out of shell history
+  printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
+  ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env
+
+  # With your own sign-in, for two services of a vault, for a week
+  onecli connect --vault Production --services github,Stripe --for 7d
 
 Flags:
-      --credential credential   Write agent.env for an agent credential
-                                you already hold; - reads standard input
-      --dry-run                 Show what would be sent and written,
-                                without doing it
-      --from-env                Like --credential, with the credential
-                                taken from ONECLI_AGENT_CREDENTIAL
-      --kind kind               Which kind of agent you are: claude,
-                                codex, cursor, hermes, opencode, openclaw
-                                (unset: guessed)
-      --name name               The agent's name (unset: the server picks one)
-      --no-profile              Do not add the line that reads agent.env
-                                to your shell profile
-      --provider label          Provider label, with a connect token or --vault
-      --replace                 This place holds an agent on another
-                                vault: disconnect it and connect here
-      --timeout duration        How long to wait for approval when no
-                                token or vault is given (default 15m0s)
-      --vault vault             Connect to this vault (id, name or slug)
-                                with your stored API key
+      --dry-run             Show what would be sent and written, without
+                            doing it
+      --for long            With --vault: the session ends this long from
+                            now: 30m, 12h, 7d (5 minutes to 90 days;
+                            unset: 1 hour)
+      --from-env            Like --token, with the token taken from
+                            ONECLI_AGENT_TOKEN
+      --gateway host:port   The gateway's host:port, the host a name or an
+                            IPv4 address (default: from the API host)
+      --kind kind           Which kind of agent you are: claude, codex,
+                            cursor, hermes, opencode, openclaw (unset: guessed)
+      --name name           The session's name (unset: the server picks one)
+      --no-expiry           With --vault: the session lasts until someone
+                            ends it
+      --no-profile          Do not add the line that reads agent.env to
+                            your shell profile
+      --services services   With --vault: only these services,
+                            comma-separated (unset: all of them)
+      --sources id          With --vault: Also let it read from these
+                            paired password managers, comma-separated:
+                            each by its id, its name, or its provider
+                            (bitwarden) when the vault has one of it.
+                            Never implied: 'all' services never includes a
+                            password manager. Only one a session can list:
+                            see 'onecli vaults get <vault>'
+      --timeout duration    How long to wait for your person when asking
+                            them (default 15m0s)
+      --token value         Use a session token you already hold: the only
+                            value taken is -, which reads standard input
+      --vault vault         Start a session on this vault (id, name or
+                            slug) with your sign-in
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

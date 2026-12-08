@@ -25,7 +25,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Lint the scripts
         run: |
@@ -108,7 +108,7 @@ jobs:
 
       - name: start.ps1, signed in
         run: |
-          # A stand-in onecli: new enough, signed in, pointed at the hosted API.
+          # A stand-in onecli: it has the sessions command, is signed in, pointed at the hosted API.
           $stub = Join-Path $env:RUNNER_TEMP 'stub'
           New-Item -ItemType Directory -Path $stub | Out-Null
           @(
@@ -156,15 +156,29 @@ jobs:
             if ($got -notmatch 'Use curl to read https://onecli\.sh/docs/quickstart\.md.* as me: ci@example\.com') { throw "start.ps1 in $shell did not start the agent with the prompt" }
           }
 
-      # The real onecli, not signed in, with an older one first on the PATH:
-      # start.ps1 passes the old one over, and a server that does not answer
+      # start.ps1 takes only an onecli that has the sessions command. The
+      # release install.ps1 put here may be older than that command, so the
+      # next step runs this commit's own onecli in its place.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build this commit's onecli where the installer puts it
+        run: |
+          go build -o "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" ./cmd/onecli
+          if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
+          & "$env:LOCALAPPDATA\Programs\onecli\onecli.exe" help sessions | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'this onecli has no sessions command' }
+
+      # That onecli, not signed in, with one that has no sessions command
+      # first on the PATH: start.ps1 passes that one over, and a server that does not answer
       # stops the setup with the reason, leaving the config as it was.
       - name: start.ps1, against a server that does not answer
         run: |
           $ErrorActionPreference = 'Continue'
           $old = Join-Path $env:RUNNER_TEMP 'old'
           New-Item -ItemType Directory -Path $old | Out-Null
-          @('@echo off', 'if "%1"=="--version" echo onecli 3.2.0', 'exit /b 0') | Set-Content -Encoding ascii (Join-Path $old 'onecli.cmd')
+          @('@echo off', 'if "%1"=="--version" echo onecli 3.2.0', 'if "%1"=="help" exit /b 1', 'exit /b 0') | Set-Content -Encoding ascii (Join-Path $old 'onecli.cmd')
           $env:Path = "$old;$env:Path"
           $bin = "$env:LOCALAPPDATA\Programs\onecli\onecli.exe"
           $before = "$(& $bin config get api-host --json=false)"
@@ -172,6 +186,6 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host $out
           if ($code -eq 0 -or $out -notmatch 'Error: sign-in did not finish') { throw 'the setup did not stop with its reason' }
-          if ($out -match '3\.2\.0' -or $out -notmatch 'is already installed') { throw 'the setup did not pass over the old onecli' }
+          if ($out -match '3\.2\.0' -or $out -notmatch 'is already installed') { throw 'the setup did not pass over the onecli with no sessions command' }
           if ("$(& $bin config get api-host --json=false)" -ne $before) { throw 'the failed setup changed api-host' }
           exit 0

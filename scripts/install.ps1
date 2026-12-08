@@ -1,4 +1,4 @@
-# OneCLI CLI for Windows - manage agents, secrets, and configuration from the terminal
+# OneCLI CLI for Windows - give AI agents your apps and keys without handing them the secrets
 # Source: https://github.com/onecli/onecli-cli
 # License: Apache 2.0
 #

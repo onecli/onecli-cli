@@ -4,8 +4,8 @@ package cli
 
 // Meta-test: is each mustBlock probe capable of DETECTING a hole?
 //
-// A probe that fails for an environmental reason — no IPv6 route, TCC
-// consent never granted, a missing binary — reports a confident "ok"
+// A probe that fails for an environmental reason, no IPv6 route, TCC
+// consent never granted, a missing binary, reports a confident "ok"
 // under the real profile while testing nothing at all. That is worse than
 // having no probe, because it manufactures false assurance in exactly the
 // place assurance matters.

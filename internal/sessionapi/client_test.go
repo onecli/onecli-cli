@@ -1,0 +1,183 @@
+package sessionapi
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
+)
+
+// Every call names the client, including the plain GETs that skip do().
+func TestEveryCallSendsOneCLIClient(t *testing.T) {
+	clientid.SetVersion("3.0.0")
+	t.Cleanup(func() { clientid.SetVersion("dev") })
+	seen := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path] = r.Header.Get(clientid.Header)
+		switch r.URL.Path {
+		case "/v1/gateway/ca":
+			_, _ = w.Write([]byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"))
+		case "/v2/skill":
+			_, _ = w.Write([]byte("# skill\n"))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"ses_1","vault":{"id":"v","name":"n"},"gateway":{"address":"a:1","scheme":"https"}}`))
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	ctx := t.Context()
+	if _, err := c.CA(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Skill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Me(ctx, "oc_agent_x"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/v1/gateway/ca", "/v2/skill", "/v2/agent-sessions/me"} {
+		if seen[p] != "onecli-cli/3.0.0" {
+			t.Errorf("%s: %s = %q", p, clientid.Header, seen[p])
+		}
+	}
+}
+
+// call is one request the test API saw.
+type call struct {
+	method, path, auth, body string
+}
+
+// recorder answers with status and body by "METHOD path", and records
+// every request.
+func recorder(t *testing.T, answers map[string]string) (*Client, *[]call) {
+	t.Helper()
+	var calls []call
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		calls = append(calls, call{r.Method, r.URL.Path, r.Header.Get("Authorization"), strings.TrimSpace(string(body))})
+		answer, ok := answers[r.Method+" "+r.URL.Path]
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case !ok:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"Not found"}}`))
+		case answer == "":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			_, _ = w.Write([]byte(answer))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL), &calls
+}
+
+const token = "oc_agent_tok_SECRET"
+
+// Each of a session's own calls sends the method, path and body the API
+// has, with the session's token as the bearer.
+func TestSessionCallsUseTheV2Routes(t *testing.T) {
+	ctx := t.Context()
+	tests := []struct {
+		name, route, answer string
+		do                  func(c *Client) error
+		body                string
+	}{
+		{"me", "GET /v2/agent-sessions/me", `{}`, func(c *Client) error { _, err := c.Me(ctx, token); return err }, ""},
+		{"services", "GET /v2/agent-sessions/me/services", `{"data":[],"nextCursor":null}`,
+			func(c *Client) error { _, err := c.Services(ctx, token); return err }, ""},
+		{"check", "POST /v2/agent-sessions/me/check", `{"decision":"allowed","reason":""}`,
+			func(c *Client) error { _, err := c.CheckCall(ctx, token, "GET", "https://a.example/x"); return err },
+			`{"method":"GET","url":"https://a.example/x"}`},
+		{"end", "DELETE /v2/agent-sessions/me", "", func(c *Client) error { return c.End(ctx, token) }, ""},
+		{"ask for a service", "POST /v2/access-requests", `{"id":"req_1"}`,
+			func(c *Client) error {
+				_, err := c.RequestAccess(ctx, token, Ask{Service: "github", Reason: "to open a PR"})
+				return err
+			}, `{"service":"github","reason":"to open a PR"}`},
+		{"ask for time", "POST /v2/access-requests", `{"id":"req_1"}`,
+			func(c *Client) error { _, err := c.RequestAccess(ctx, token, Ask{MoreSeconds: 7200}); return err },
+			`{"moreSeconds":7200}`},
+		{"read a request", "GET /v2/access-requests/req_1", `{"id":"req_1","status":"pending"}`,
+			func(c *Client) error { _, err := c.AccessRequest(ctx, token, "req_1"); return err }, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, calls := recorder(t, map[string]string{tt.route: tt.answer})
+			if err := tt.do(c); err != nil {
+				t.Fatal(err)
+			}
+			got := (*calls)[0]
+			if got.method+" "+got.path != tt.route {
+				t.Errorf("sent %s %s, want %s", got.method, got.path, tt.route)
+			}
+			if got.auth != "Bearer "+token {
+				t.Errorf("Authorization = %q", got.auth)
+			}
+			if got.body != tt.body {
+				t.Errorf("body = %s, want %s", got.body, tt.body)
+			}
+		})
+	}
+}
+
+// An agent session request is started and polled with no bearer: the poll
+// token goes in the body. The answer that ends the wait carries the
+// session's token.
+func TestSessionRequestCalls(t *testing.T) {
+	ctx := t.Context()
+	c, calls := recorder(t, map[string]string{
+		"POST /v2/agent-session-requests":             `{"id":"asr_1","userCode":"ABCD-1234","verificationUrl":"https://app.example/c","pollToken":"oc_poll_x","expiresAt":"2026-12-01T00:15:00Z","interval":5}`,
+		"POST /v2/agent-session-requests/asr_1/token": `{"id":"ses_1","name":"Bot","vaultId":"v1","expiresAt":null,"token":"` + token + `","gateway":{"address":"gw:1","scheme":"https"}}`,
+	})
+	started, err := c.RequestSession(ctx, SessionRequestInput{Name: "Bot", Runtime: "linux", Kind: "claude"})
+	if err != nil || started.ID != "asr_1" || started.PollToken != "oc_poll_x" || started.Interval != 5 {
+		t.Fatalf("started = %+v, err %v", started, err)
+	}
+	session, err := c.PollSessionRequest(ctx, started.ID, started.PollToken)
+	if err != nil || session.Token != token || session.ID != "ses_1" || session.Gateway.Address != "gw:1" || session.ExpiresAt != nil {
+		t.Fatalf("session = %+v, err %v", session, err)
+	}
+	if (*calls)[0].body != `{"name":"Bot","runtime":"linux","kind":"claude"}` || (*calls)[1].body != `{"pollToken":"oc_poll_x"}` {
+		t.Errorf("bodies = %s, %s", (*calls)[0].body, (*calls)[1].body)
+	}
+	for _, got := range *calls {
+		if got.auth != "" {
+			t.Errorf("%s %s was sent with a bearer", got.method, got.path)
+		}
+	}
+}
+
+// A 503 from check is an answer, never an allow.
+func TestCheckUnknownIsNeverAllowed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"decision":"unknown","reason":"the gateway did not answer"}`))
+	}))
+	defer srv.Close()
+	got, err := New(srv.URL).CheckCall(t.Context(), token, "GET", "https://a.example/x")
+	if !errors.Is(err, ErrUnknown) || got.Decision != "unknown" || got.Reason == "" {
+		t.Fatalf("check = %+v, err %v", got, err)
+	}
+}
+
+func TestPlainHTTPWarning(t *testing.T) {
+	cases := map[string]bool{
+		"https://api.onecli.sh":        false,
+		"http://localhost:10254":       false,
+		"http://127.0.0.1:10254":       false,
+		"http://[::1]:10254":           false,
+		"http://api.example.com":       true,
+		"http://10.0.0.5:10254":        true,
+		"http://localhost.example.com": true,
+	}
+	for base, want := range cases {
+		if got := PlainHTTPWarning(base) != ""; got != want {
+			t.Errorf("%s: warned %v, want %v", base, got, want)
+		}
+	}
+}

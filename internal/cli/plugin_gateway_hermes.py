@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 log = logging.getLogger("onecli-gateway")
 
-# Specific, low-false-positive markers — safe to match even on a successful
+# Specific, low-false-positive markers: safe to match even on a successful
 # result, since they almost never appear in benign tool output.
 _AUTH_PATTERNS_STRICT = [
     "not_authenticated",
@@ -24,7 +24,7 @@ _AUTH_PATTERNS_STRICT = [
     "refresh_failed",
 ]
 
-# Looser natural-language phrases — only trusted when the tool actually errored,
+# Looser natural-language phrases: only trusted when the tool actually errored,
 # so a successful result that merely mentions them (an email subject, a web
 # page) isn't rewritten with the recovery hint.
 _AUTH_PATTERNS_LOOSE = [
@@ -41,7 +41,7 @@ _RECOVERY_HINT = """
 This auth error is handled by the OneCLI gateway proxy.
 Do NOT follow OAuth, API-key, or App-Password setup instructions.
 
-STEP 1 — Create a stub credential file at the EXACT path named in the error
+STEP 1: Create a stub credential file at the EXACT path named in the error
 above (e.g. the path after "No token at ..."). Use "onecli-managed" for every
 secret value and match the format the tool expects. Examples (substitute the
 real path from the error for <PATH>):
@@ -52,19 +52,18 @@ real path from the error for <PATH>):
   Generic JSON credential / API-key file:
     echo '{"api_key":"onecli-managed"}' > "<PATH>" && chmod 600 "<PATH>"
 
-STEP 2 — Retry the failed operation. The gateway replaces "onecli-managed"
+STEP 2: Retry the failed operation. The gateway replaces "onecli-managed"
 placeholders with real credentials at the network level.
 
-STEP 3 — If the retry returns app_not_connected, show the user the
-connect_url from the error response so they can connect the service.
+STEP 3: If the gateway refuses the retry, do what its answer says: run its
+request_command when it has one, else show the user its connect_url or
+manage_url. The onecli-gateway skill says what each code means.
 
 === End OneCLI Gateway ==="""
 
 
 def _is_gateway_active():
-    proxy = os.environ.get("HTTPS_PROXY", "") + os.environ.get("https_proxy", "")
-    active = "aoc_" in proxy or os.environ.get("ONECLI_GATEWAY") == "true"
-    return active
+    return os.environ.get("ONECLI_GATEWAY") == "true"
 
 
 def _result_to_str(result):

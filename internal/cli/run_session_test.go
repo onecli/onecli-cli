@@ -1,0 +1,238 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+)
+
+// runDryRun runs `onecli run --dry-run` with args and returns its payload.
+func runDryRun(t *testing.T, h *harness, args ...string) map[string]any {
+	t.Helper()
+	h.ok(append([]string{"run", "--dry-run"}, args...)...)
+	h.mustNotContain(testToken, testKey, testPEM)
+	payload, _ := h.object()["payload"].(map[string]any)
+	return payload
+}
+
+// With a session held here, run uses its token. Nothing else is asked of
+// the server but the session itself.
+func TestRunWithTheSessionHeldHere(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{name: "agent.env", setup: func(t *testing.T, dir string) { writeEnvFile(t, dir) }},
+		{name: "token variable", setup: func(t *testing.T, _ string) { t.Setenv(sessionenv.TokenVar, testToken) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir := sessionHome(t)
+			tc.setup(t, dir)
+			h := newHarness(t)
+			payload := runDryRun(t, h, "sh")
+			if payload["config"] != "session-token" {
+				t.Fatalf("config = %v", payload["config"])
+			}
+			if _, has := payload["vault"]; has {
+				t.Fatalf("payload names a vault: %v", payload)
+			}
+			names := []string{}
+			for _, n := range payload["env_injected"].([]any) {
+				names = append(names, n.(string))
+			}
+			for _, want := range []string{"HTTPS_PROXY", "SSL_CERT_FILE"} {
+				if !slices.Contains(names, want) {
+					t.Fatalf("env_injected = %v lacks %s", names, want)
+				}
+			}
+			for _, c := range h.api.allCalls() {
+				if strings.HasPrefix(c.Path, "/v1/") && c.Path != "/v1/gateway/ca" {
+					t.Fatalf("run called %s", c.Path)
+				}
+			}
+			// Its services are already picked.
+			h.fails(exitcode.CodeValidation, exitcode.Error, "run", "--services", "github", "--", "sh")
+		})
+	}
+}
+
+func TestRunWithNoWayInNamesLoginAndConnect(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "run", "--", "sh")
+	if !strings.Contains(e.Action, "onecli login") || !strings.Contains(e.Action, "onecli connect") {
+		t.Fatalf("action = %q", e.Action)
+	}
+	if n := len(h.api.allCalls()); n != 0 {
+		t.Fatalf("%d calls with no way in", n)
+	}
+}
+
+// Flags after the command belong to the command, as for exec.
+func TestRunLeavesTheCommandsFlags(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	payload := runDryRun(t, h, "sh", "-c", "x", "--json", "--dry-run")
+	args, _ := json.Marshal(payload["args"])
+	if string(args) != `["sh","-c","x","--json","--dry-run"]` {
+		t.Fatalf("args = %s", args)
+	}
+}
+
+func TestHeldRunConfigMatchesAgentEnv(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t)
+	f := h.factory()
+	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), true, sessionenv.ProxyUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Env["HTTPS_PROXY"] != "http://x:"+testToken+"@gw.example.com:10255" || cfg.CACertificate != testPEM {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	for _, k := range caTrustKeys {
+		if _, ok := cfg.Env[k]; ok {
+			t.Fatalf("%s must be set from the combined bundle, not agent.env", k)
+		}
+	}
+	env := childEnv(cfg, "/tmp/bundle.pem", true)
+	for _, want := range []string{"SSL_CERT_FILE=/tmp/bundle.pem", "PGSSLROOTCERT=/tmp/bundle.pem", "NODE_USE_ENV_PROXY=1"} {
+		if !slices.Contains(env, want) {
+			t.Fatalf("child env lacks %s", want)
+		}
+	}
+	if !slices.ContainsFunc(env, func(kv string) bool {
+		return strings.HasPrefix(kv, "NODE_OPTIONS=") && strings.Contains(kv, undiciWarningFlag)
+	}) {
+		t.Fatal("the Node proxy warning is not muted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionenv.CAFileName)); err != nil && len(h.api.callsTo("GET /v1/gateway/ca")) == 0 {
+		t.Fatal("the certificate came from nowhere")
+	}
+}
+
+func TestUpsertProxyURLRefreshesASessionToken(t *testing.T) {
+	content := "[network]\nproxy_url = \"http://x:oc_agent_old@gw:1\"\n"
+	updated, status := upsertGatewayProxyURL(content, "http://x:oc_agent_new@gw:1")
+	if status != proxyURLRefreshed || !strings.Contains(updated, "oc_agent_new") {
+		t.Fatalf("status = %v, content = %q", status, updated)
+	}
+}
+
+// The local forwarder of an earlier run with a sign-in is onecli's own
+// value too: its port and password change on every run.
+func TestUpsertProxyURLRefreshesALocalForwarder(t *testing.T) {
+	content := "[network]\nproxy_url = \"http://onecli:oldpw@127.0.0.1:40001\"\n"
+	updated, status := upsertGatewayProxyURL(content, "http://onecli:newpw@127.0.0.1:40002")
+	if status != proxyURLRefreshed || !strings.Contains(updated, "newpw@127.0.0.1:40002") {
+		t.Fatalf("status = %v, content = %q", status, updated)
+	}
+	// A proxy of the person's own on loopback is left alone.
+	mine := "[network]\nproxy_url = \"http://127.0.0.1:8080\"\n"
+	if _, status := upsertGatewayProxyURL(mine, "http://onecli:newpw@127.0.0.1:40002"); status != proxyURLForeign {
+		t.Fatalf("status = %v, want the person's proxy left alone", status)
+	}
+}
+
+// A run owns its session: never the shared one, short, with the services
+// --services names, extended while the agent runs and ended when it exits.
+func TestRunOwnsAShortSessionAndEndsIt(t *testing.T) {
+	h, s := sessionHarness(t, sessionVaults[:1])
+	h.api.on("GET /v2/vaults/vlt_1/services", bearer(testKey, func(w http.ResponseWriter, _ *http.Request) {
+		page(w, fixServices[:2])
+	}))
+	h.ok("exec", "--", "true") // the shared session, which a run leaves alone
+	c := &runOptions{f: h.factory(), Services: []string{"github", "Stripe"}, Args: []string{"claude"}}
+	src, err := c.runSource(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := src.Session(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.count() != 2 || sess.SessionID != "ses_s2" {
+		t.Fatalf("started %d, run holds %s: want a session of its own", s.count(), sess.SessionID)
+	}
+	b := s.started[1]
+	if host, _ := os.Hostname(); string(mustJSON(t, b["services"])) != `["svc_1","svc_2"]` || b["expiresIn"] != 900.0 ||
+		b["name"] != "claude · "+host {
+		t.Fatalf("body %v", b)
+	}
+	if cached, _ := heldSource(t, h, sessionstore.Session{}).store.Lookup(sess.Key); cached.SessionID != "ses_s1" {
+		t.Fatalf("the shared cache holds %s", cached.SessionID)
+	}
+
+	// The forwarder gets the session and the choices, and holds them.
+	// They come in its settings alone: a round trip through the pipe's
+	// JSON, with no key in its environment.
+	data, _ := json.Marshal(forwarderSettings{Password: "pw", Key: testKey,
+		Session: &forwarderSession{Secret: "SECRET", API: src.api, Ref: src.ref, Services: src.services, Name: src.name, Session: sess}})
+	settings, err := readForwarderSettings(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyless := h.factory()
+	keyless.PersonKey = func() string { return "" }
+	fwd, password, secret, err := sessionForwarder(keyless, settings)
+	if err != nil || password != "pw" || secret != "SECRET" {
+		t.Fatalf("forwarder: %v", err)
+	}
+	if fwd.name != src.name || fwd.store != nil || fwd.life != runSessionLife || fwd.cur.SessionID != "ses_s2" || len(fwd.services) != 2 {
+		t.Fatalf("forwarder source = %+v", fwd.cur)
+	}
+	// Running low: the same session, extended by the run's short life.
+	fwd.cur.ExpiresAt = time.Now().Add(2 * time.Minute)
+	if again, err := fwd.Session(t.Context()); err != nil || again.SessionID != "ses_s2" || s.count() != 2 {
+		t.Fatalf("keep-alive: %v, %d starts", err, s.count())
+	}
+	if c := h.api.callsTo("PATCH /v2/agent-sessions/ses_s2"); len(c) != 1 || c[0].Body["expiresIn"] != 900.0 {
+		t.Fatalf("extend = %+v", c)
+	}
+	// The agent exits: the session ends, and nothing starts another.
+	fwd.end(t.Context())
+	if len(s.ended) != 1 || s.ended[0] != "ses_s2" {
+		t.Fatalf("ended %v", s.ended)
+	}
+	if _, err := fwd.Upstream(t.Context()); err == nil || s.count() != 2 {
+		t.Fatal("a call went through after the run's session ended")
+	}
+}
+
+func TestRunDryRunWithASignIn(t *testing.T) {
+	h, s := sessionHarness(t, sessionVaults)
+	h.api.on("GET /v2/vaults/vlt_2/services", bearer(testKey, func(w http.ResponseWriter, _ *http.Request) {
+		page(w, []api.Service{fixServices[2]})
+	}))
+	payload := runDryRun(t, h, "--vault", "Production", "--services", fixServices[2].Name, "sh")
+	if payload["config"] != "sign-in" || payload["vault"] != "Production" ||
+		string(mustJSON(t, payload["services"])) != `["`+fixServices[2].Name+`"]` {
+		t.Fatalf("payload %v", payload)
+	}
+	payload = runDryRun(t, h, "--vault", "Production", "sh")
+	if payload["services"] != "all" {
+		t.Fatalf("payload %v", payload)
+	}
+	if s.count() != 0 {
+		t.Fatal("a dry run started a session")
+	}
+	// A service the vault lacks stops the run before any session starts.
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "run", "--vault", "Production", "--services", "nope", "--", "sh")
+	if s.count() != 0 {
+		t.Fatal("a session started for a service the vault lacks")
+	}
+}

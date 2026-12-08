@@ -14,17 +14,11 @@ func addDryRunFlag(cmd *cobra.Command, dryRun *bool) {
 	cmd.Flags().BoolVar(dryRun, "dry-run", false, "Show the request that would be sent, without sending it")
 }
 
-// addQuietFlag adds the 3.2 --quiet <key> flag, hidden: it prints the bare
-// values of one key. --fields <key> is the JSON way to the same answer.
-func addQuietFlag(cmd *cobra.Command, quiet *string) {
-	cmd.Flags().StringVar(quiet, "quiet", "", "Print only the bare values of this key")
-	_ = cmd.Flags().MarkHidden("quiet")
-}
-
-// refuseEmpty fails when one of the named flags was given an empty value.
+// refuseEmpty fails when one of the named flags was given an empty value
+// (for a list: no value at all).
 func refuseEmpty(cmd *cobra.Command, names ...string) error {
 	for _, name := range names {
-		if fl := cmd.Flags().Lookup(name); fl != nil && fl.Changed && fl.Value.String() == "" {
+		if fl := cmd.Flags().Lookup(name); fl != nil && fl.Changed && (fl.Value.String() == "" || fl.Value.String() == "[]") {
 			return validationErr("--" + name + " must not be empty")
 		}
 	}

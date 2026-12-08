@@ -23,7 +23,7 @@ import (
 //     WHICH hosts an agent may reach is the gateway's policy decision,
 //     and file confinement is the agent's own sandbox's job (kept where
 //     it can nest, disabled via the quirks table where it can't).
-//   - Unix sockets stay allowed — they are local IPC (DNS via
+//   - Unix sockets stay allowed: they are local IPC (DNS via
 //     mDNSResponder, ssh-agent), not egress. Except the Docker daemon:
 //     a container runs OUTSIDE this sandbox, so docker.sock would be a
 //     one-line egress bypass (`docker run --net=host curl ...`). The deny
@@ -31,7 +31,7 @@ import (
 //     Seatbelt matches the RESOLVED path, and Docker Desktop ships
 //     /var/run/docker.sock as a symlink into ~/.docker/run, so literal
 //     rules for the well-known path silently never fire. Verified by
-//     TestLiveEnforceWrapDockerSocketDenied — with path-literal rules the
+//     TestLiveEnforceWrapDockerSocketDenied, with path-literal rules the
 //     daemon answered /version from inside the sandbox.
 //   - All loopback is allowed, not just the forwarder port: local dev
 //     servers must keep working, and loopback traffic cannot leave the
@@ -44,29 +44,29 @@ import (
 // The filesystem rules exist FOR the network guarantee, which is why a
 // "network-only" profile was never actually network-only in effect. A
 // process that cannot dial out today can still write a file that an
-// UNSANDBOXED process executes tomorrow — a LaunchAgent, a line in
-// ~/.zshrc, a binary on $PATH — and that process has unrestricted egress.
+// UNSANDBOXED process executes tomorrow, a LaunchAgent, a line in
+// ~/.zshrc, a binary on $PATH, and that process has unrestricted egress.
 // Deferred execution is a bypass with a delay, so the surfaces granting
 // it are denied. Every one was reachable until these rules existed;
 // `onecli sandbox audit` keeps them honest.
 //
 // This is deliberately NOT a cwd-only jail (the shape Claude Code's own
-// sandbox uses). Agents legitimately write across $HOME — tool caches,
-// language toolchains, session state — and a profile that breaks ordinary
+// sandbox uses). Agents legitimately write across $HOME, tool caches,
+// language toolchains, session state, and a profile that breaks ordinary
 // work gets switched off, which protects nobody. Denying the handful of
 // launch-on-boot and run-on-next-shell surfaces closes the escape while
 // leaving normal work untouched.
 //
 // {{HOME}} is materialized by profileFor: Seatbelt performs no
 // $HOME expansion, so an unexpanded placeholder would load cleanly and
-// match nothing — the same silent-no-op shape as the docker.sock bug.
+// match nothing: the same silent-no-op shape as the docker.sock bug.
 //
 // {{PORT}} is the loopback forwarder's port, and scoping the allow to it
 // is load-bearing, not tidiness. Seatbelt's `(remote ip "localhost:*")`
 // does NOT mean 127.0.0.1: it means any address local to this machine,
 // which includes the host's LAN interfaces. With a wildcard port that let
-// a sandboxed agent reach ANY listener bound to the host — a Docker
-// container publishing a port, a dev server on 0.0.0.0 — and any such
+// a sandboxed agent reach ANY listener bound to the host, a Docker
+// container publishing a port, a dev server on 0.0.0.0, and any such
 // listener is unsandboxed, so it relays to the internet. Demonstrated
 // end-to-end: with proxy env stripped, a secret was exfiltrated to a
 // container via the host's LAN IP while direct egress was blocked.
@@ -107,7 +107,7 @@ const seatbeltProfileTemplate = `(version 1)
 (deny file-write* (subpath "/usr/local/bin"))
 (deny file-write* (subpath "/opt/homebrew/bin"))
 
-; Deferred egress: git hooks run UNSANDBOXED on the user's next commit —
+; Deferred egress: git hooks run UNSANDBOXED on the user's next commit:
 ; the highest-frequency trigger in this class, and unremarkable coming
 ; from an agent whose job is editing repos. Path-relative (any .git
 ; anywhere) because the agent's repo isn't known when this is rendered.
@@ -121,14 +121,14 @@ const seatbeltProfileTemplate = `(version 1)
 ;
 ; Scope limit, stated plainly: this denies the hooks DIRECTORY, not
 ; core.hooksPath in a repo's own .git/config. That config file cannot be
-; denied — git writes it to create a repository, so the deny breaks
+; denied: git writes it to create a repository, so the deny breaks
 ; 'git init' and 'git clone' outright. A sandboxed agent can therefore
 ; still point a repo's hooks at a directory it controls, and that hook
 ; WILL execute unsandboxed on the next commit (confirmed experimentally,
 ; not assumed). The GLOBAL gitconfig is denied below because it is
 ; writable without breaking git and would apply to every repo at once.
 ; The per-repo path stays open, and closing it needs a mechanism this
-; profile doesn't have — most likely inspecting core.hooksPath at commit
+; profile doesn't have: most likely inspecting core.hooksPath at commit
 ; time rather than a filesystem rule.
 (deny file-write* (regex #"/\.git/hooks/"))
 (allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))
@@ -143,10 +143,10 @@ const seatbeltProfileTemplate = `(version 1)
 ; directory also holds config.json and credentials, which onecli's own
 ; commands legitimately write. Denying the whole subpath broke
 ; 'onecli config set' and 'onecli auth login' from inside an enforced
-; session, with a raw "operation not permitted" — a real regression that
+; session, with a raw "operation not permitted": a real regression that
 ; the audit's own probes missed because they only tested writes to a
 ; made-up path under the directory, never the paths the product uses.
-; Reads stay allowed throughout; the agent needs its own config.
+; config.json stays readable: the agent's own onecli needs it.
 (deny file-write* (literal "{{HOME}}/.onecli/enforce-wrap.sb"))
 (deny file-write* (literal "{{HOME}}/.onecli/enforce-sandbox-settings.json"))
 
@@ -155,13 +155,28 @@ const seatbeltProfileTemplate = `(version 1)
 ; channel we missed.
 (deny file-read* (subpath "{{HOME}}/.ssh"))
 (deny file-read* (subpath "{{HOME}}/.aws"))
+
+; The person's OneCLI key and the sessions their sign-in started (with
+; their tokens). The agent holds neither: the forwarders outside this
+; sandbox read them before it starts, and the agent's own onecli speaks
+; through the run's forwarder. Both folders, since ONECLI_ENV=dev picks
+; the second.
+(deny file-read* (subpath "{{HOME}}/.onecli/credentials"))
+(deny file-read* (subpath "{{HOME}}/.onecli/credentials-dev"))
 `
 
 // profileFor renders the profile for a home directory. Exported through
 // Profile()/Materialize() so the audit and the enforced run share one
-// definition — two copies of a security policy is how the docker.sock
+// definition: two copies of a security policy is how the docker.sock
 // rule stayed broken while a text assertion passed.
+//
+// Seatbelt matches the real path of a file, so a home reached through a
+// symlink is written as the folder it points to: with the link's own
+// path every {{HOME}} rule would load cleanly and match nothing.
 func profileFor(home string, forwarderPort uint16) string {
+	if real, err := filepath.EvalSymlinks(home); err == nil {
+		home = real
+	}
 	out := strings.ReplaceAll(seatbeltProfileTemplate, "{{HOME}}", home)
 	return strings.ReplaceAll(out, "{{PORT}}", strconv.Itoa(int(forwarderPort)))
 }
@@ -173,7 +188,7 @@ const sandboxExecPath = "/usr/bin/sandbox-exec"
 
 func available() error {
 	if _, err := os.Stat(sandboxExecPath); err != nil {
-		return fmt.Errorf("%s not found — cannot apply the OS sandbox", sandboxExecPath)
+		return fmt.Errorf("%s not found: cannot apply the OS sandbox", sandboxExecPath)
 	}
 	return nil
 }

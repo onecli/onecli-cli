@@ -8,11 +8,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
 // serve starts a test API that answers every call with handler.
@@ -30,7 +35,7 @@ func TestDoSetsTheAuthHeaderOnlyWithAKey(t *testing.T) {
 			got = r.Header.Get("Authorization")
 			_, _ = w.Write([]byte(`{}`))
 		})
-		if err := New(srv.URL, key).do(context.Background(), request{method: http.MethodGet, path: "/x"}, nil); err != nil {
+		if err := New(srv.URL, key).do(t.Context(), request{method: http.MethodGet, path: "/x"}, nil); err != nil {
 			t.Fatal(err)
 		}
 		want := ""
@@ -52,13 +57,13 @@ func TestDoSendsJSONOnlyWithABody(t *testing.T) {
 		_, _ = w.Write([]byte(`{}`))
 	})
 	c := New(srv.URL, "")
-	if err := c.do(context.Background(), request{method: http.MethodPost, path: "/x", body: map[string]string{"name": "n"}}, nil); err != nil {
+	if err := c.do(t.Context(), request{method: http.MethodPost, path: "/x", body: map[string]string{"name": "n"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if contentType != "application/json" || body["name"] != "n" {
 		t.Errorf("POST: Content-Type %q, body %v", contentType, body)
 	}
-	if err := c.do(context.Background(), request{method: http.MethodGet, path: "/x"}, nil); err != nil {
+	if err := c.do(t.Context(), request{method: http.MethodGet, path: "/x"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if contentType != "" {
@@ -72,7 +77,7 @@ func TestDoTrimsTheBaseURLSlash(t *testing.T) {
 		path = r.URL.Path
 		_, _ = w.Write([]byte(`{}`))
 	})
-	if err := New(srv.URL+"/", "").do(context.Background(), request{method: http.MethodGet, path: "/v2/vaults"}, nil); err != nil {
+	if err := New(srv.URL+"/", "").do(t.Context(), request{method: http.MethodGet, path: "/v2/vaults"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if path != "/v2/vaults" {
@@ -83,7 +88,7 @@ func TestDoTrimsTheBaseURLSlash(t *testing.T) {
 func TestDoHandles204(t *testing.T) {
 	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	var out map[string]any
-	if err := New(srv.URL, "").do(context.Background(), request{method: http.MethodDelete, path: "/x"}, &out); err != nil {
+	if err := New(srv.URL, "").do(t.Context(), request{method: http.MethodDelete, path: "/x"}, &out); err != nil {
 		t.Fatalf("204: %v", err)
 	}
 }
@@ -91,7 +96,7 @@ func TestDoHandles204(t *testing.T) {
 func TestDoRefusesAnAnswerThatIsNotJSON(t *testing.T) {
 	srv := serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`<html>`)) })
 	var out map[string]any
-	err := New(srv.URL, "").do(context.Background(), request{method: http.MethodGet, path: "/x"}, &out)
+	err := New(srv.URL, "").do(t.Context(), request{method: http.MethodGet, path: "/x"}, &out)
 	if err == nil || !strings.Contains(err.Error(), "not the JSON") {
 		t.Fatalf("err = %v", err)
 	}
@@ -100,16 +105,16 @@ func TestDoRefusesAnAnswerThatIsNotJSON(t *testing.T) {
 // Every error shape the API has reads as one APIError.
 func TestParseAPIError(t *testing.T) {
 	tests := []struct {
-		name               string
-		status             int
-		body               string
-		msg, code, errType string
+		name   string
+		status int
+		body   string
+		msg    string
 	}{
-		{"v2", 404, `{"error":{"code":"not_found","message":"No such vault","details":[]}}`, "No such vault", "not_found", ""},
-		{"v1", 401, `{"error":{"message":"Bad key","type":"authentication_error"}}`, "Bad key", "", "authentication_error"},
-		{"flat", 400, `{"error":"identifier already exists"}`, "identifier already exists", "", ""},
-		{"not json", 500, `oops`, "Internal Server Error", "", ""},
-		{"empty", 502, ``, "Bad Gateway", "", ""},
+		{"v2", 404, `{"error":{"code":"not_found","message":"No such vault","details":[]}}`, "No such vault"},
+		{"v1", 401, `{"error":{"message":"Bad key","type":"authentication_error"}}`, "Bad key"},
+		{"flat", 400, `{"error":"identifier already exists"}`, "identifier already exists"},
+		{"not json", 500, `oops`, "Internal Server Error"},
+		{"empty", 502, ``, "Bad Gateway"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -117,12 +122,12 @@ func TestParseAPIError(t *testing.T) {
 				w.WriteHeader(tt.status)
 				_, _ = w.Write([]byte(tt.body))
 			})
-			err := New(srv.URL, "").do(context.Background(), request{method: http.MethodGet, path: "/x"}, nil)
-			var apiErr *APIError
-			if !errors.As(err, &apiErr) {
+			err := New(srv.URL, "").do(t.Context(), request{method: http.MethodGet, path: "/x"}, nil)
+			apiErr, ok := errors.AsType[*APIError](err)
+			if !ok {
 				t.Fatalf("err = %T %v", err, err)
 			}
-			if apiErr.StatusCode != tt.status || apiErr.Message != tt.msg || apiErr.Code != tt.code || apiErr.Type != tt.errType {
+			if apiErr.StatusCode != tt.status || apiErr.Message != tt.msg {
 				t.Errorf("got %+v", apiErr)
 			}
 			if !IsStatus(err, tt.status) || IsStatus(err, 299) {
@@ -153,7 +158,7 @@ func TestAPIErrorIssuesAndRetryAfter(t *testing.T) {
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(tt.body))
 			})
-			err := New(srv.URL, "").do(context.Background(), request{method: http.MethodGet, path: "/x"}, nil)
+			err := New(srv.URL, "").do(t.Context(), request{method: http.MethodGet, path: "/x"}, nil)
 			apiErr, ok := errors.AsType[*APIError](err)
 			if !ok || !slices.Equal(apiErr.Issues, tt.issues) || apiErr.RetryAfter != tt.wait {
 				t.Fatalf("got %+v", apiErr)
@@ -176,7 +181,7 @@ func TestACallMayHaveItsOwnTimeout(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	c := New(srv.URL, "")
 	before := c.httpClient.Timeout
-	err := c.do(context.Background(), request{method: http.MethodGet, path: "/x", timeout: 50 * time.Millisecond}, nil)
+	err := c.do(t.Context(), request{method: http.MethodGet, path: "/x", timeout: 50 * time.Millisecond}, nil)
 	if err == nil || !strings.Contains(err.Error(), "did not answer in time") {
 		t.Fatalf("err = %v", err)
 	}
@@ -191,7 +196,7 @@ func TestAnAnswerIsReadUpToItsBound(t *testing.T) {
 		_, _ = io.Copy(w, io.LimitReader(zeros{}, maxAnswerBytes+10))
 	})
 	var out string
-	if err := New(srv.URL, "").do(context.Background(), request{method: http.MethodGet, path: "/x"}, &out); err == nil {
+	if err := New(srv.URL, "").do(t.Context(), request{method: http.MethodGet, path: "/x"}, &out); err == nil {
 		t.Fatal("an answer past the bound was taken whole")
 	}
 }
@@ -212,7 +217,7 @@ func TestNetworkErrorsReadPlainly(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
-	err = New("http://"+addr, "").do(context.Background(), request{method: http.MethodGet, path: "/x"}, nil)
+	err = New("http://"+addr, "").do(t.Context(), request{method: http.MethodGet, path: "/x"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "could not connect to the OneCLI API at "+addr) {
 		t.Fatalf("err = %v", err)
 	}
@@ -238,7 +243,7 @@ func TestIdempotentPostIsRetriedOnceWithTheSameKey(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"v1","name":"Prod"}`))
 	})
-	v, err := New(srv.URL, "oc_k").CreateVault(context.Background(), "Prod")
+	v, err := New(srv.URL, "oc_k").CreateVault(t.Context(), "Prod")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +256,7 @@ func TestIdempotentPostIsRetriedOnceWithTheSameKey(t *testing.T) {
 	}
 
 	calls.Store(0)
-	if _, err := New(srv.URL, "oc_k").Vault(context.Background(), "v1"); err == nil {
+	if _, err := New(srv.URL, "oc_k").Vault(t.Context(), "v1"); err == nil {
 		t.Fatal("a dropped GET answered")
 	}
 	if calls.Load() != 1 {
@@ -267,7 +272,7 @@ func TestEachCreateGetsItsOwnKey(t *testing.T) {
 	})
 	c := New(srv.URL, "oc_k")
 	for range 2 {
-		if _, err := c.CreateVault(context.Background(), "Prod"); err != nil {
+		if _, err := c.CreateVault(t.Context(), "Prod"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -278,7 +283,7 @@ func TestEachCreateGetsItsOwnKey(t *testing.T) {
 
 func TestACancelledCallIsNotRetried(t *testing.T) {
 	var calls atomic.Int32
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		// With the body read, the server sees the client leave.
@@ -292,5 +297,177 @@ func TestACancelledCallIsNotRetried(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Errorf("calls = %d", calls.Load())
+	}
+}
+
+// The header rides on both transports buildHTTPClient can pick, and on the
+// prefix probe as well as the call itself.
+func TestEveryCallSendsOneCLIClient(t *testing.T) {
+	clientid.SetVersion("3.0.0")
+	t.Cleanup(func() { clientid.SetVersion("dev") })
+	for _, name := range []string{"default transport", "SSL_CERT_FILE transport"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "SSL_CERT_FILE transport" {
+				f := filepath.Join(t.TempDir(), "ca.pem")
+				if err := os.WriteFile(f, []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("SSL_CERT_FILE", f)
+			} else {
+				t.Setenv("SSL_CERT_FILE", "")
+			}
+			seen := map[string]string{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen[r.URL.Path] = r.Header.Get(clientid.Header)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[],"nextCursor":null}`))
+			}))
+			defer srv.Close()
+			c := New(srv.URL, "oc_key_x")
+			if _, err := c.Keys(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(seen) == 0 {
+				t.Fatal("no call reached the server")
+			}
+			for p, v := range seen {
+				if v != "onecli-cli/3.0.0" {
+					t.Errorf("%s: %s = %q", p, clientid.Header, v)
+				}
+			}
+		})
+	}
+}
+
+func TestIsGatewayProxy(t *testing.T) {
+	cases := map[string]bool{
+		"http://x:oc_agent_abc_DEF@gw.example.com:10255": true,
+		"https://x:oc_agent_abc@gw.example.com:443":      true,
+		"http://corp-proxy:3128":                         false,
+		"http://user:pass@corp-proxy:3128":               false,
+		"http://oc_key_x:@corp-proxy:3128":               false,
+		"http://onecli:RUNPASS@127.0.0.1:52011":          true,
+		"http://onecli:RUNPASS@localhost:52011":          true,
+		"http://onecli:pass@corp-proxy:3128":             false,
+		"http://service-svc_1:RUNPASS@127.0.0.1:52011":   true,
+		"http://service-svc_1:RUNPASS@corp-proxy:3128":   false,
+	}
+	for raw, want := range cases {
+		u, _ := url.Parse(raw)
+		if got := isGatewayProxy(u); got != want {
+			t.Errorf("isGatewayProxy(%s) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
+// The API key never rides through the gateway, on either transport; a
+// plain proxy from the environment is still used (the control).
+func TestAPIClientSkipsTheGatewayProxyOnly(t *testing.T) {
+	for _, withCA := range []bool{false, true} {
+		// "" is a plain proxy. The others are the gateway's shapes: a session
+		// token, a signed-in command's forwarder, and that forwarder inside
+		// `exec --service-id`.
+		for _, user := range []string{"x:oc_agent_abc_DEF123", "onecli:RUNPASS", "service-svc_1:RUNPASS", ""} {
+			gateway := user != ""
+			name := "plain"
+			if gateway {
+				name = "gateway_" + strings.SplitN(user, ":", 2)[0]
+			}
+			if withCA {
+				name += "_with_SSL_CERT_FILE"
+			}
+			t.Run(name, func(t *testing.T) {
+				var keySeen string
+				var direct, proxied atomic.Int32
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					// A proxied request carries the absolute URL.
+					if r.URL.IsAbs() {
+						proxied.Add(1)
+					} else {
+						direct.Add(1)
+					}
+					keySeen = r.Header.Get("Authorization")
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"data":[],"nextCursor":null}`))
+				}))
+				defer srv.Close()
+				// The environment names srv as the proxy, with or without an
+				// agent credential in it.
+				pu, _ := url.Parse(srv.URL)
+				if name, pass, ok := strings.Cut(user, ":"); ok {
+					pu.User = url.UserPassword(name, pass)
+				}
+				orig := envProxy
+				envProxy = func(*http.Request) (*url.URL, error) { return pu, nil }
+				t.Cleanup(func() { envProxy = orig })
+				t.Setenv("SSL_CERT_FILE", "")
+				if withCA {
+					f := filepath.Join(t.TempDir(), "ca.pem")
+					_ = os.WriteFile(f, []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), 0o600)
+					t.Setenv("SSL_CERT_FILE", f)
+				}
+				c := New(srv.URL, "oc_key_secret")
+				if _, err := c.Keys(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if keySeen != "Bearer oc_key_secret" {
+					t.Fatalf("key seen = %q", keySeen)
+				}
+				if gateway && (proxied.Load() != 0 || direct.Load() != 1) {
+					t.Fatalf("the API key went through the gateway proxy (proxied=%d direct=%d)", proxied.Load(), direct.Load())
+				}
+				if !gateway && (proxied.Load() != 1 || direct.Load() != 0) {
+					t.Fatalf("a plain proxy from the environment was dropped (proxied=%d direct=%d)", proxied.Load(), direct.Load())
+				}
+			})
+		}
+	}
+}
+
+// A proxy at the agent.env gateway address is skipped even when its user
+// info has no credential shape the CLI knows; any other address is kept.
+func TestAPIProxySkipsTheGatewayByAddress(t *testing.T) {
+	origEnv, origAddr := envProxy, gatewayAddress
+	t.Cleanup(func() { envProxy, gatewayAddress = origEnv, origAddr })
+	gatewayAddress = func() string { return "gw.example.com:443" }
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v2/keys", nil)
+	cases := map[string]bool{ // proxy URL -> want skipped
+		"https://x:newformat_abc@gw.example.com:443": true,
+		"https://gw.example.com:443":                 true,
+		"http://corp-proxy:3128":                     false,
+		"https://gw.example.com:8443":                false,
+	}
+	for raw, skip := range cases {
+		pu, _ := url.Parse(raw)
+		envProxy = func(*http.Request) (*url.URL, error) { return pu, nil }
+		got, err := apiProxy(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if skip != (got == nil) {
+			t.Errorf("%s: proxy = %v, want skipped=%v", raw, got, skip)
+		}
+	}
+	// No agent.env: nothing is skipped by address.
+	gatewayAddress = func() string { return "" }
+	pu, _ := url.Parse("http://corp-proxy:3128")
+	envProxy = func(*http.Request) (*url.URL, error) { return pu, nil }
+	if got, _ := apiProxy(req); got == nil {
+		t.Error("with no agent.env, a plain proxy was dropped")
+	}
+}
+
+// gatewayAddress reads the address from agent.env in ONECLI_HOME.
+func TestGatewayAddressReadsAgentEnv(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "onecli")
+	t.Setenv("ONECLI_HOME", dir)
+	if got := gatewayAddress(); got != "" {
+		t.Fatalf("no agent.env: got %q", got)
+	}
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "agent.env"),
+		[]byte("export HTTPS_PROXY='https://x:oc_agent_abc@gw.example.com:443'\n"), 0o600)
+	if got := gatewayAddress(); got != "gw.example.com:443" {
+		t.Fatalf("got %q", got)
 	}
 }

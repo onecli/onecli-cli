@@ -170,7 +170,7 @@ func (f *Factory) startUpdateCheck(cmd *cobra.Command) {
 		return
 	}
 	f.updates, f.updateMode = u, mode
-	if u.ClaimCheck() && startDetached(updateCheckArg) != nil {
+	if u.ClaimCheck() && f.StartDetached(updateCheckArg) != nil {
 		u.ReleaseCheck()
 	}
 }
@@ -217,9 +217,8 @@ func runUpdateCheck(version string) {
 }
 
 // startDetached starts this binary again with args, detached from this
-// process and its terminal, its output discarded. A variable, so tests
-// see what would start instead.
-var startDetached = func(args ...string) error {
+// process and its terminal, its output discarded.
+func startDetached(args ...string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err

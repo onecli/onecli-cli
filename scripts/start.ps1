@@ -72,9 +72,11 @@ function Start-OneCLISetup {
     try { return (& $bin @arguments 2>$null) } catch { return $null } finally { $ErrorActionPreference = $before }
   }
 
-  # The first onecli of 3.4 or newer on the PATH or where the installer puts
-  # it, or nothing. One from before 3.4 does not have the commands the
-  # quickstart uses (nor --version), so it is passed over.
+  # The first onecli on the PATH or where the installer puts it that has
+  # the commands the quickstart uses, or nothing. The test is
+  # `onecli help sessions`: it fails on an onecli with no sessions command.
+  # (`onecli sessions --help` does not: an onecli that does not know the
+  # command prints its own help and succeeds.)
   function Find-OneCLI {
     $candidates = @()
     $onPath = Get-Command onecli -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -82,10 +84,9 @@ function Start-OneCLISetup {
     $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe')
     foreach ($bin in $candidates) {
       if (-not $bin -or -not (Test-Path $bin)) { continue }
-      $line = Invoke-OneCLI $bin @('--version') | Select-Object -First 1
-      if ("$line" -match '(\d+)\.(\d+)') {
-        if ([int]$Matches[1] -gt 3 -or ([int]$Matches[1] -eq 3 -and [int]$Matches[2] -ge 4)) { return $bin }
-      }
+      $global:LASTEXITCODE = 1
+      Invoke-OneCLI $bin @('help', 'sessions') | Out-Null
+      if ($LASTEXITCODE -eq 0) { return $bin }
     }
     return $null
   }
@@ -138,6 +139,16 @@ function Start-OneCLISetup {
     & ([scriptblock]::Create($installer)) *> $null
     $onecli = Find-OneCLI
     if (-not $onecli) {
+      # It runs, and it has no sessions command: the installer took the
+      # newest release, and the one this setup needs is not out yet.
+      $installed = Join-Path $env:LOCALAPPDATA 'Programs\onecli\onecli.exe'
+      if (Test-Path $installed) {
+        $global:LASTEXITCODE = 1
+        $found = Invoke-OneCLI $installed @('--version') | Select-Object -First 1
+        if ($LASTEXITCODE -eq 0 -and $found) {
+          throw "the newest release is $found, and this setup needs a newer one that is still being published. Run this again in a few minutes."
+        }
+      }
       throw "could not install onecli. Try: irm $cliInstallUrl | iex"
     }
     Say "     $(Invoke-OneCLI $onecli @('--version') | Select-Object -First 1) installed to $onecli"
@@ -145,7 +156,6 @@ function Start-OneCLISetup {
 
   # 2. You. The commands here use the chosen server, whatever the CLI was
   # pointed at before.
-  $apiHostBefore = $env:ONECLI_API_HOST
   $env:ONECLI_API_HOST = $api
   try {
     Write-Host ''
@@ -162,8 +172,10 @@ function Start-OneCLISetup {
     }
   } finally {
     # Then the agent's onecli commands go to the same server, through the
-    # config, not through this variable.
-    if ($null -eq $apiHostBefore) { Remove-Item Env:ONECLI_API_HOST -ErrorAction SilentlyContinue } else { $env:ONECLI_API_HOST = $apiHostBefore }
+    # config, not through this variable: one that named another server
+    # would send a started agent there. It is taken out for the rest of the
+    # setup, as start.sh does, and your terminal gets its own back at the end.
+    Remove-Item Env:ONECLI_API_HOST -ErrorAction SilentlyContinue
   }
 
   # The config is written only when it names another server, so a first
@@ -174,7 +186,7 @@ function Start-OneCLISetup {
     if ($LASTEXITCODE -ne 0) { throw "could not point onecli at $api" }
   }
 
-  # 3. Your agent, which runs this onecli: one older on the PATH, or none,
+  # 3. Your agent, which runs this onecli: another one on the PATH, or none,
   # would not do. A new terminal finds it through the user PATH the
   # installer set; an agent started here finds it now.
   $onPath = Get-Command onecli -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -192,8 +204,13 @@ function Start-OneCLISetup {
   }
 
   Write-Host ''
-  Say '3/3  Your agent does the rest: it acts as you in OneCLI and connects'
-  Say '     your other agents to vaults.'
+  Say '3/3  Your agent does the rest: it acts as you in OneCLI and starts'
+  Say '     agent sessions for your other agents.'
+  Write-Host ''
+  # Said before the offer, so it is read on every path: an agent started
+  # below runs on Windows itself.
+  Say 'onecli cannot yet connect an agent that runs on Windows itself. For'
+  Say 'that, use WSL.'
   Write-Host ''
 
   $canAsk = Test-CanAsk
@@ -259,9 +276,6 @@ function Start-OneCLISetup {
   }
   Write-Host ''
   foreach ($line in $lines) { Say "  $line" }
-  Write-Host ''
-  Say 'onecli cannot yet connect an agent that runs on Windows itself. For'
-  Say 'that, use WSL.'
   if ($newTerminal) {
     Write-Host ''
     Say 'Open a new terminal before you start your agent, so it finds onecli.'
@@ -276,6 +290,9 @@ function Start-OneCLISetup {
   $ProgressPreference = 'SilentlyContinue'
   # Windows PowerShell 5.1 can default to TLS 1.0, which onecli.sh refuses.
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  # The setup changes ONECLI_API_HOST while it runs. Piped into iex it runs
+  # in your terminal, which keeps the value it had.
+  $apiHostBefore = $env:ONECLI_API_HOST
   try {
     Start-OneCLISetup -ApiHost $ApiHost -NoOpen $NoOpen -NoAgent $NoAgent -Help $Help
   } catch {
@@ -283,5 +300,7 @@ function Start-OneCLISetup {
     # Run as a file, the caller needs the exit code. Piped into iex there is
     # no file, and `exit` would close the person's terminal.
     if ($PSCommandPath) { exit 1 }
+  } finally {
+    if ($null -eq $apiHostBefore) { Remove-Item Env:ONECLI_API_HOST -ErrorAction SilentlyContinue } else { $env:ONECLI_API_HOST = $apiHostBefore }
   }
 } $ApiHost $NoOpen.IsPresent $NoAgent.IsPresent $Help.IsPresent
