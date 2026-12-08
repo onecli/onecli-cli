@@ -16,21 +16,28 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/agentapi"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 )
 
-// hermesProviderKeys maps a model provider's host to the variable Hermes
-// reads its key from. Hermes refuses to start a turn with no provider key
-// ("not connected to any AI provider"), so a placeholder is set for each
-// provider the vault holds a key for; the gateway puts the real key on the
-// call. Only the vault's providers get one: with a placeholder for a
-// provider the vault has no key for, Hermes may pick that provider and the
-// gateway would refuse every model call.
+// hermesProviderKeys maps a model provider's host to the variables Hermes
+// reads its key from (the first is the one a placeholder goes in). Hermes
+// refuses to start a turn with no provider key ("not connected to any AI
+// provider"), so a placeholder is set for each provider the vault holds a
+// key for; the gateway puts the real key on the call. Only the vault's
+// providers get one: with a placeholder for a provider the vault has no key
+// for, Hermes may pick that provider and the gateway would refuse every
+// model call.
 var hermesProviderKeys = []struct {
-	host, env, placeholder string
+	host        string
+	envs        []string
+	placeholder string
 }{
-	{"api.anthropic.com", "ANTHROPIC_API_KEY", anthropicKeyPlaceholder},
-	{"api.openai.com", "OPENAI_API_KEY", "sk-onecli-gateway-placeholder"},
-	{"openrouter.ai", "OPENROUTER_API_KEY", "sk-or-v1-onecli-gateway-placeholder"},
+	{"api.anthropic.com", []string{"ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN"}, anthropicKeyPlaceholder},
+	{"api.openai.com", []string{"OPENAI_API_KEY"}, "sk-onecli-gateway-placeholder"},
+	{"openrouter.ai", []string{"OPENROUTER_API_KEY"}, "sk-or-v1-onecli-gateway-placeholder"},
+	{"generativelanguage.googleapis.com", []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}, "onecli-gateway-placeholder"},
+	{"api.x.ai", []string{"XAI_API_KEY"}, "xai-onecli-gateway-placeholder"},
+	{"api.deepseek.com", []string{"DEEPSEEK_API_KEY"}, "sk-onecli-gateway-placeholder"},
 }
 
 // hermesItemsTimeout bounds the one call that lists the vault's items, so a
@@ -38,30 +45,97 @@ var hermesProviderKeys = []struct {
 const hermesItemsTimeout = 4 * time.Second
 
 // hermesPlaceholderEnv adds a placeholder key to env for every model
-// provider one of items serves. A key already in env is left as it is.
-func hermesPlaceholderEnv(env []string, items []agentapi.Item) []string {
-	for _, p := range hermesProviderKeys {
+// provider one of items serves. A key already in env for such a provider is
+// left as it is.
+//
+// When the vault holds at least one provider, keys in env for the providers
+// it does not hold are taken out and their names returned. Hermes picks its
+// provider from whichever key it finds first, so a key left over in the
+// user's shell would send the model calls to a provider the gateway has no
+// key for, and the first message would fail.
+func hermesPlaceholderEnv(env []string, items []agentapi.Item) (out []string, dropped []string) {
+	held := make([]bool, len(hermesProviderKeys))
+	any := false
+	for i, p := range hermesProviderKeys {
 		for _, it := range items {
 			if slices.Contains(it.Hosts, p.host) {
-				env = ensureEnv(env, p.env, p.placeholder)
+				held[i], any = true, true
 				break
 			}
 		}
 	}
-	return env
+	if !any {
+		return env, nil
+	}
+	for i, p := range hermesProviderKeys {
+		if held[i] {
+			hasKey := false
+			for _, name := range p.envs {
+				if v, ok := lookupEnv(env, name); ok && v != "" {
+					hasKey = true
+				}
+			}
+			if !hasKey {
+				env = append(env, p.envs[0]+"="+p.placeholder)
+			}
+			continue
+		}
+		for _, name := range p.envs {
+			if v, ok := lookupEnv(env, name); ok && v != "" {
+				env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+				dropped = append(dropped, name)
+			}
+		}
+	}
+	return env, dropped
+}
+
+// hermesHasProviderKey reports whether env holds a key, real or placeholder,
+// for any model provider in hermesProviderKeys.
+func hermesHasProviderKey(env []string) bool {
+	for _, p := range hermesProviderKeys {
+		for _, name := range p.envs {
+			if v, ok := lookupEnv(env, name); ok && v != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hermesProviderPlaceholders lists the agent's items and sets the
 // placeholders. Any failure leaves env as it is: Hermes then says what it
 // is missing in its own words.
-func hermesProviderPlaceholders(ctx context.Context, client *agentapi.Client, credential string, env []string) []string {
+func hermesProviderPlaceholders(ctx context.Context, out *output.Printer, client *agentapi.Client, credential string, env []string) []string {
 	ctx, cancel := context.WithTimeout(ctx, hermesItemsTimeout)
 	defer cancel()
 	items, err := client.Items(ctx, credential)
 	if err != nil {
 		return env
 	}
-	return hermesPlaceholderEnv(env, items)
+	env, dropped := hermesPlaceholderEnv(env, items)
+	if !hermesHasProviderKey(env) {
+		out.Stderr("onecli: the vault holds no model provider key. If Hermes says it has no AI provider, " +
+			"add the key to the vault, not to Hermes.")
+	}
+	if len(dropped) > 0 {
+		out.Stderr("onecli: not passing " + strings.Join(dropped, ", ") +
+			" to Hermes: the vault has no key for that provider, and Hermes would pick it over the vault's.")
+	}
+	return env
+}
+
+// hermesLacksManagedLayer reports whether the Hermes installed under dir is
+// too old to read a managed config. Such a version overwrites the Docker
+// settings OneCLI passes by env and has no other place to take them from.
+// An install whose source is not under dir is not judged.
+func hermesLacksManagedLayer(dir string) bool {
+	src := filepath.Join(dir, "hermes-agent", "hermes_cli")
+	if st, err := os.Stat(src); err != nil || !st.IsDir() {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(src, "managed_scope.py"))
+	return os.IsNotExist(err)
 }
 
 // hermesOwnCommands are the Hermes subcommands that manage Hermes itself

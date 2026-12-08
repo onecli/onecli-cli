@@ -305,7 +305,7 @@ func (c *runOptions) run(ctx context.Context) error {
 			// for. Only this agent's own credential can list its items.
 			if fromAgentEnv {
 				if cred, _, err := agentCredential(); err == nil {
-					env = hermesProviderPlaceholders(ctx, f.AgentAPI(), cred, env)
+					env = hermesProviderPlaceholders(ctx, out, f.AgentAPI(), cred, env)
 				}
 			}
 		}
@@ -938,6 +938,10 @@ func applyHermesGateway(out *output.Printer, env []string, baseDir, caPath, cont
 
 	// Sandbox side: route Hermes' Docker tool-sandbox through the gateway via
 	// env-var overrides (merged with the user's config in hermesSandboxEnv).
+	if strings.EqualFold(strings.TrimSpace(cfg.Terminal.Backend), "docker") && hermesLacksManagedLayer(filepath.Join(home, baseDir)) {
+		out.Stderr("onecli: warning: Hermes Docker tool calls will NOT go through the OneCLI gateway: " +
+			"this Hermes version ignores the settings OneCLI passes. Run 'hermes update', or set terminal.backend to local.")
+	}
 	sandboxEnv := hermesSandboxEnv(cfg, caPath, shimDir, containerProxyURL)
 	env = append(env, sandboxEnv...)
 	return applyHermesManagedDir(out, env, home, sandboxEnv)
@@ -1099,6 +1103,7 @@ func hermesSandboxEnv(cfg hermesConfig, caPath, shimDir, containerProxyURL strin
 // merge sandbox settings without clobbering the user's.
 type hermesConfig struct {
 	Terminal struct {
+		Backend         string         `yaml:"backend"`
 		DockerEnv       map[string]any `yaml:"docker_env"`
 		DockerVolumes   []string       `yaml:"docker_volumes"`
 		DockerExtraArgs []string       `yaml:"docker_extra_args"`
