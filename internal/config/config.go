@@ -13,8 +13,11 @@ import (
 )
 
 const (
-	envVar     = "ONECLI_ENV"
-	APIKeyVar  = "ONECLI_API_KEY"
+	envVar = "ONECLI_ENV"
+	// APIKeyVar holds a person's API key: it manages.
+	APIKeyVar = "ONECLI_API_KEY"
+	// AuthKeyVar holds an identity's auth key: it starts agent sessions.
+	AuthKeyVar = "ONECLI_AUTH_KEY"
 	apiHostVar = "ONECLI_API_HOST"
 
 	envProduction = "production"
@@ -73,9 +76,19 @@ func APIHostNamed() bool {
 	return err == nil && cfg["api-host"] != ""
 }
 
+// KeyVars are the variables that hold a key. A command onecli starts gets
+// none of them: every place that builds another process's environment
+// drops this list, so a new kind of key is added here and nowhere else.
+var KeyVars = [...]string{APIKeyVar, AuthKeyVar}
+
 // APIKeyFromEnv returns the API key from the environment variable, if set.
 func APIKeyFromEnv() string {
 	return os.Getenv(APIKeyVar)
+}
+
+// AuthKeyFromEnv returns the auth key from the environment variable, if set.
+func AuthKeyFromEnv() string {
+	return os.Getenv(AuthKeyVar)
 }
 
 // DefaultVault is the vault 'onecli vaults use' saved in the config file,

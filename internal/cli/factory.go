@@ -37,8 +37,9 @@ type Factory struct {
 	APIHost func() string
 	// SessionAPI is the client for an agent's own calls.
 	SessionAPI func() *sessionapi.Client
-	// PersonKey is the person's stored API key, or "".
-	PersonKey func() string
+	// SignIn is what this run may call the API with: the keys of the
+	// environment, else the stored ones. Empty when there is none.
+	SignIn func() auth.SignIn
 	// Exec replaces this process with the command of `onecli run`.
 	Exec func(binary string, args, env []string) error
 	// StartDetached starts this binary again with args, in the background.
@@ -71,7 +72,7 @@ func NewFactory(version string) *Factory {
 		StartDetached: startDetached,
 		APIHost:       personAPIHost,
 		SessionAPI:    func() *sessionapi.Client { return sessionapi.New(sessionAPIHost()) },
-		PersonKey:     storedAPIKey,
+		SignIn:        currentSignIn,
 		Updater:       func() (*update.Updater, error) { return newUpdater(version) },
 	}
 }
@@ -90,8 +91,17 @@ func (f *Factory) setPrinter(mode output.Mode, fields []string) {
 	f.printer = output.NewPrinter(f.Streams, mode, fields)
 }
 
-// ownerClient is the client for a person's calls, with their stored key.
-// Without one it fails with AUTH_REQUIRED and the command to sign in.
+// Which credential a command uses is decided here and nowhere else:
+//
+//   - starting an agent session (starterKey): the auth key when one is
+//     held, else the API key, as a person by hand.
+//   - reading (readerClient): the API key when one is held, else the auth
+//     key, which reads what its identity reaches.
+//   - managing (ownerClient): the API key only. With an auth key alone
+//     the command is refused before any call.
+
+// ownerClient is the client for a person's calls, with their API key.
+// Without one it fails with the command to sign in.
 func (f *Factory) ownerClient() (*api.Client, error) {
 	key, err := f.ownerKey()
 	if err != nil {
@@ -100,29 +110,128 @@ func (f *Factory) ownerClient() (*api.Client, error) {
 	return api.New(f.APIHost(), key), nil
 }
 
-// ownerKey is the person's stored API key, checked for shape.
+// ownerKey is the person's API key, checked for shape. An identity's auth
+// key manages nothing: with that alone the answer is FORBIDDEN.
 func (f *Factory) ownerKey() (string, error) {
-	key := f.PersonKey()
-	if key == "" {
-		if signedIn, named, elsewhere := signInElsewhere(); elsewhere {
-			return "", &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-				msg: "your sign-in is for " + output.Clean(signedIn) + ", and this command goes to " + output.Clean(named) +
-					": the key was not sent there",
-				action: "to sign in there, run 'onecli login'. To use your sign-in, unset ONECLI_API_HOST or change api-host (onecli config set api-host <api>)"}
-		}
-		if signInNamesNoAPI() {
-			return "", &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-				msg:    "this sign-in was made by an older onecli and does not say which API it is for: the key was not sent",
-				action: "onecli login"}
-		}
-		return "", &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-			msg: "you are not signed in", action: "onecli login"}
+	in := f.SignIn()
+	switch {
+	case in.APIKey != "":
+		return checkedAPIKey(in.APIKey)
+	case in.AuthKey != "":
+		return "", &cliError{code: exitcode.CodeForbidden, exit: exitcode.Forbidden,
+			msg:    "this computer can only start agent sessions: its auth key manages nothing",
+			action: actionManageAsPerson}
 	}
-	if err := validate.APIKey(key); err != nil {
+	return "", notSignedIn()
+}
+
+// starterKey is the key that starts an agent session: the auth key when
+// one is held, so the session shows this computer as its starter, else
+// the API key.
+func (f *Factory) starterKey() (string, error) {
+	in := f.SignIn()
+	switch {
+	case in.AuthKey != "":
+		return checkedAuthKey(in.AuthKey)
+	case in.APIKey != "":
+		return checkedAPIKey(in.APIKey)
+	}
+	return "", notSignedIn()
+}
+
+// starterClient is the client that starts an agent session, with
+// starterKey.
+func (f *Factory) starterClient() (*api.Client, error) {
+	key, err := f.starterKey()
+	if err != nil {
+		return nil, err
+	}
+	return api.New(f.APIHost(), key), nil
+}
+
+// readerClient is the client for a read both a person and an identity
+// may make, and for a change to a session either started: with the API
+// key when one is held, else the auth key.
+func (f *Factory) readerClient() (*api.Client, error) {
+	in := f.SignIn()
+	var key string
+	var err error
+	switch {
+	case in.APIKey != "":
+		key, err = checkedAPIKey(in.APIKey)
+	case in.AuthKey != "":
+		key, err = checkedAuthKey(in.AuthKey)
+	default:
+		err = notSignedIn()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.New(f.APIHost(), key), nil
+}
+
+// keyVarOf names the variable of config.KeyVars that key came from, or ""
+// for a stored one.
+func (f *Factory) keyVarOf(key string) string {
+	for _, name := range config.KeyVars {
+		if key != "" && f.Getenv(name) == key {
+			return name
+		}
+	}
+	return ""
+}
+
+// deadKeyAction is the next step when a key no longer works, by where it
+// came from (keyVarOf): signing in again replaces a stored one, and never
+// one a variable holds.
+func deadKeyAction(keyVar string) string {
+	switch keyVar {
+	case config.AuthKeyVar:
+		return "make a new auth key ('onecli identities keys create <identity>', or the vault's Identities page) and set " + keyVar + " to it"
+	case config.APIKeyVar:
+		return "make a new API key in the dashboard (Settings > API keys) and set " + keyVar + " to it"
+	}
+	return "run 'onecli login'"
+}
+
+// checkedAPIKey is key when it has the shape of an API key. Any other
+// value is never sent.
+func checkedAPIKey(key string) (string, error) {
+	if validate.APIKey(key) != nil {
 		return "", &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
-			msg: "the stored API key is not a OneCLI key", action: "onecli login"}
+			msg:    "the API key this run holds is not a OneCLI API key",
+			action: "sign in again: 'onecli login'. An auth key goes in " + config.AuthKeyVar + ", never " + config.APIKeyVar}
 	}
 	return key, nil
+}
+
+// checkedAuthKey is key when it has the shape of an auth key. Any other
+// value is never sent.
+func checkedAuthKey(key string) (string, error) {
+	if validate.AuthKey(key) != nil {
+		return "", &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg:    "the auth key this run holds is not a OneCLI auth key",
+			action: "sign in again: 'onecli login'. An API key goes in " + config.APIKeyVar + ", never " + config.AuthKeyVar}
+	}
+	return key, nil
+}
+
+// notSignedIn is the failure of a command that needs a sign-in and has
+// none it may use, with what to do about it.
+func notSignedIn() *cliError {
+	if signedIn, named, elsewhere := signInElsewhere(); elsewhere {
+		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+			msg: "your sign-in is for " + output.Clean(signedIn) + ", and this command goes to " + output.Clean(named) +
+				": the key was not sent there",
+			action: "to sign in there, run 'onecli login'. To use your sign-in, unset ONECLI_API_HOST or change api-host (onecli config set api-host <api>)"}
+	}
+	if signInNamesNoAPI() {
+		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+			msg:    "this sign-in was made by an older onecli and does not say which API it is for: the key was not sent",
+			action: "onecli login"}
+	}
+	return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+		msg: "you are not signed in", action: "onecli login"}
 }
 
 // canPrompt reports whether a question may be asked: a person watches the
@@ -141,53 +250,53 @@ func (f *Factory) personWatches() bool {
 	return f.Getenv("CI") == "" && detectKind(f.Getenv) == ""
 }
 
-// storedAPIKey is the API key from ONECLI_API_KEY or the credential
-// file, or "". A stored key is good only at the API its sign-in was made
-// at: when another API is named for this run (see signInElsewhere) it is
-// not given, so it is never sent there.
-func storedAPIKey() string {
+// currentSignIn is the sign-in of this run: the keys of the environment
+// (ONECLI_API_KEY, ONECLI_AUTH_KEY), else the stored ones. Stored keys
+// are good only at the API their sign-in was made at: when another API is
+// named for this run (see signInElsewhere) they are not given, so they
+// are never sent there.
+func currentSignIn() auth.SignIn {
+	if env := auth.FromEnv(); !env.Empty() {
+		return env
+	}
+	in, host := storedSignIn()
+	if _, _, elsewhere := signInElsewhere(); elsewhere || host == "" {
+		return auth.SignIn{}
+	}
+	return in
+}
+
+// storedSignIn is the sign-in in the credentials folder and the API it
+// was made at. Both are empty when nothing is stored, or when a key in
+// the environment is used instead: that is then the whole sign-in of the
+// run, and the stored one is not used.
+func storedSignIn() (in auth.SignIn, apiHost string) {
+	if !auth.FromEnv().Empty() {
+		return auth.SignIn{}, ""
+	}
 	store, err := auth.Default()
 	if err != nil {
-		return ""
+		return auth.SignIn{}, ""
 	}
-	if _, _, elsewhere := signInElsewhere(); elsewhere || signInNamesNoAPI() {
-		return ""
+	if in, err = store.Stored(); err != nil {
+		return auth.SignIn{}, ""
 	}
-	key, _ := store.Load()
-	return key
+	return in, store.StoredAPIHost()
 }
 
 // signInNamesNoAPI reports that a key is stored with no API beside it: an
 // older onecli stored it. It is not used, since nothing says which API it
-// is for and it must never be sent to another. ONECLI_API_KEY, when set,
-// is used instead and is not a stored sign-in.
+// is for and it must never be sent to another.
 func signInNamesNoAPI() bool {
-	if config.APIKeyFromEnv() != "" {
-		return false
-	}
-	store, err := auth.Default()
-	if err != nil {
-		return false
-	}
-	key, _ := store.Stored()
-	return key != "" && store.StoredAPIHost() == ""
+	in, host := storedSignIn()
+	return !in.Empty() && host == ""
 }
 
-// signInAPIHost is the API the stored sign-in was made at, or "": no key
-// is stored, an older onecli stored it with no API beside it, or
-// ONECLI_API_KEY is set, which is used instead of the stored sign-in.
+// signInAPIHost is the API the stored sign-in was made at, or "": nothing
+// is stored, or an older onecli stored it with no API beside it.
 func signInAPIHost() string {
-	if config.APIKeyFromEnv() != "" {
-		return ""
-	}
-	store, err := auth.Default()
-	if err != nil {
-		return ""
-	}
-	if key, _ := store.Stored(); key == "" {
-		return ""
-	}
-	return store.StoredAPIHost()
+	_, host := storedSignIn()
+	return host
 }
 
 // personAPIHost is the API a person's calls go to: the one named for this

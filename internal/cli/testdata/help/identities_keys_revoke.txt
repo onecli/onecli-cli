@@ -1,0 +1,30 @@
+Revoke an auth key for good: it starts nothing from now on. The agent
+sessions it started go on: they belong to the identity. For a key that
+leaked, add --end-sessions to end the sessions it started too.
+
+A <key> is its id (see 'onecli identities keys list'), never the key.
+
+It asks first. Where no one can be asked, it needs --yes.
+
+Usage:
+  onecli identities keys revoke <identity> <key> [flags]
+
+Examples:
+  onecli identities keys revoke <identity> <key>
+  onecli identities keys revoke <identity> <key> --end-sessions --yes
+
+Flags:
+      --dry-run        Show the request that would be sent, without sending it
+      --end-sessions   Also end the agent sessions started with this key
+  -y, --yes            Do not ask for confirmation (needed when no one can
+                       be asked)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

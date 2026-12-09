@@ -70,7 +70,7 @@ func (p *personAPI) calls() int {
 func realHosts(h *harness) *Factory {
 	f := h.factory()
 	real := NewFactory("test")
-	f.APIHost, f.PersonKey, f.SessionAPI = real.APIHost, real.PersonKey, real.SessionAPI
+	f.APIHost, f.SignIn, f.SessionAPI = real.APIHost, real.SignIn, real.SessionAPI
 	return f
 }
 
@@ -170,7 +170,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(testKey, "http://127.0.0.1:1"); err != nil {
+	if err := store.Save(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
 	if real.APIHost() != "http://127.0.0.1:1" {
@@ -186,7 +186,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	}
 	// And it is not used: nothing says which API it is for, so it is
 	// sent nowhere, and the person is told to sign in again.
-	if real.PersonKey() != "" {
+	if !real.SignIn().Empty() {
 		t.Fatal("a key with no API recorded is still used")
 	}
 	h := newHarness(t)
@@ -198,7 +198,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	}
 	// ONECLI_API_KEY is not a stored sign-in: it is used as it is.
 	t.Setenv(config.APIKeyVar, testKey)
-	if real.PersonKey() != testKey {
+	if real.SignIn().APIKey != testKey {
 		t.Fatal("a key in the variable is not used")
 	}
 }

@@ -68,7 +68,7 @@ uses that one.
 				}
 				return f.Printer().Print(vaultUseResult{Status: "ok", File: path}, vaultUseView)
 			}
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}

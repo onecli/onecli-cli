@@ -82,8 +82,8 @@ func TestTheAgentsOwnCommandsNeedOnlyTheToken(t *testing.T) {
 			if tc.name == "request" {
 				requestFlow(h, nil, "pending")
 			}
-			if key := h.factory().PersonKey(); key != "" {
-				t.Fatalf("the test has a key: %q", key)
+			if in := h.factory().SignIn(); !in.Empty() {
+				t.Fatalf("the test has a sign-in: %v", in)
 			}
 			h.ok(tc.args...)
 			calls := h.api.allCalls()

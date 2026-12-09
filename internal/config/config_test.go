@@ -57,6 +57,13 @@ func TestAPIKeyFromEnv(t *testing.T) {
 	}
 }
 
+func TestAuthKeyFromEnv(t *testing.T) {
+	t.Setenv("ONECLI_AUTH_KEY", "oc_auth_envkey")
+	if got := AuthKeyFromEnv(); got != "oc_auth_envkey" {
+		t.Errorf("AuthKeyFromEnv() = %q, want oc_auth_envkey", got)
+	}
+}
+
 func TestAPIKeyFromEnvEmpty(t *testing.T) {
 	t.Setenv("ONECLI_API_KEY", "")
 	if got := APIKeyFromEnv(); got != "" {

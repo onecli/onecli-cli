@@ -77,7 +77,7 @@ func newServicesListCmd(f *Factory) *cobra.Command {
   onecli vaults services list --vault <vault> --fields id,name,hosts`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}

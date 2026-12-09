@@ -30,6 +30,8 @@ cmd/onecli/          # main: os.Exit(cli.Main(version, os.Args[1:])), nothing el
 internal/cli/        # the command tree, one file per command family
   root.go            #   root command, groups, Run, usage errors
   factory.go         #   Factory: streams, env, clients; the only way out to the world
+                     #   and the one rule for which key a command uses: ownerClient (API key),
+                     #   starterClient (auth key, else API key), readerClient (API key, else auth key)
   flags.go checks.go #   shared flags (--yes, --dry-run) and input checks
   errors.go          #   cliError → exit code + {error, code, action}
   help.go            #   help layout and topics (output, exit-codes, environment)
@@ -37,8 +39,10 @@ internal/cli/        # the command tree, one file per command family
                      #   agent commands, one file each (run has several)
   held_session.go    #   the session this place holds: its token, agent.env, the certificate
   kind.go platform.go #  which agent and system this is
-  vaults.go vaults_use.go vault_services.go sessions.go requests.go keys.go login.go
-                     #   owner commands, one file per group
+  login.go logout.go whoami.go sessions.go
+                     #   identity commands: signing in, and agent sessions
+  vaults.go vaults_use.go vault_services.go identities.go requests.go keys.go
+                     #   commands that manage, one file per group
   session_common.go  #   a session's end (--for, --no-expiry) and how a <service> is named
   vault_ref.go vault_pick.go confirm.go rows.go
                      #   naming a vault, choosing one, asking first, the JSON a command prints
@@ -50,7 +54,7 @@ internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prom
 internal/api/        # client for the person's calls (/v2, API key), one file per resource
 internal/sessionapi/ # client for a session's own calls (its token)
 internal/sessionenv/ # agent.env, the CA bundle, the shell profile line
-internal/auth/       # the stored API key (~/.onecli/credentials/api-key, 0600)
+internal/auth/       # the stored sign-in (~/.onecli/credentials: auth-key, api-key, identity, api-host, 0600)
 internal/sessionstore/ # the sign-in's agent sessions (~/.onecli/credentials/sessions.json, 0600)
 internal/localproxy/ # the loopback forwarder that adds a session's token for a command
 internal/config/     # ~/.onecli/config.json and the ONECLI_* variables
@@ -124,7 +128,8 @@ Command tests run the real tree in memory: `newHarness(t)` gives a fake
 API (`h.api`, `httptest`), buffers for the streams, and `h.ok(...)` /
 `h.fails(code, exit, ...)`. `h.terminal()` makes the streams act as a
 terminal; `h.in` is stdin, `h.secret` what a hidden prompt reads.
-`ownerHarness(t)` signs in and serves the owner routes from fixtures;
+`ownerHarness(t)` signs a person in (`h.key`; `h.authKey` holds an
+identity's auth key) and serves the routes of both from fixtures;
 `sessionHarness(t, vaults)` is a sign-in with no session here, against an
 API that starts, extends and ends agent sessions and records each.
 Use the `canary` value for anything secret, and assert it appears in the

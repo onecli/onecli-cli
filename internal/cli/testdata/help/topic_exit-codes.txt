@@ -15,11 +15,17 @@ they ran.
 Error codes, the "code" of a JSON error:
 
   AUTH_REQUIRED           sign in ('onecli login') or connect ('onecli connect')
+                          a key that no longer works: sign in again, or put
+                          a new one in the variable that held it
   SESSION_PAUSED          the agent session is paused, not over: tell your
                           person and connect nothing. It works again by itself
-  NOT_FOUND               no such vault, service, session, request or key
+  NOT_FOUND               no such vault, service, session, identity, request
+                          or key, or none this key reaches
   CONFLICT                it exists already, or the name is taken
-  FORBIDDEN               the key cannot do this
+  FORBIDDEN               the key cannot do this. An identity's auth key only
+                          starts agent sessions: managing needs a person's
+                          API key ('onecli login'). A paused identity can do
+                          nothing until it is turned on
   VALIDATION_ERROR        a value onecli or the server refused
   USAGE_ERROR             an unknown command or flag, or a missing argument
   CONFIRMATION_REQUIRED   it cannot be undone: run it again with --yes

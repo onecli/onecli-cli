@@ -178,9 +178,10 @@ then needs --yes. Every command that changes something takes --dry-run,
 which shows what it would send and changes nothing.
 
 Secret values are never printed. A key's value is read from standard
-input or typed without echo, never taken as an argument. The only
-secret onecli prints is the token of a new agent session, once, when
-'onecli sessions create' starts it.
+input or typed without echo, never taken as an argument. Two secrets are
+printed, each once, when it is made: the token of a new agent session
+('onecli sessions create'), and a new auth key ('onecli identities
+create' and 'onecli identities keys create').
 `,
 	"exit-codes": `Exit codes and error codes
 
@@ -199,11 +200,17 @@ they ran.
 Error codes, the "code" of a JSON error:
 
   AUTH_REQUIRED           sign in ('onecli login') or connect ('onecli connect')
+                          a key that no longer works: sign in again, or put
+                          a new one in the variable that held it
   SESSION_PAUSED          the agent session is paused, not over: tell your
                           person and connect nothing. It works again by itself
-  NOT_FOUND               no such vault, service, session, request or key
+  NOT_FOUND               no such vault, service, session, identity, request
+                          or key, or none this key reaches
   CONFLICT                it exists already, or the name is taken
-  FORBIDDEN               the key cannot do this
+  FORBIDDEN               the key cannot do this. An identity's auth key only
+                          starts agent sessions: managing needs a person's
+                          API key ('onecli login'). A paused identity can do
+                          nothing until it is turned on
   VALIDATION_ERROR        a value onecli or the server refused
   USAGE_ERROR             an unknown command or flag, or a missing argument
   CONFIRMATION_REQUIRED   it cannot be undone: run it again with --yes
@@ -225,24 +232,20 @@ Error codes, the "code" of a JSON error:
                              agent.env that holds it, else where a key goes.
                              With no API named, that is https://api.onecli.sh.
                              A self-hosted session sets ONECLI_API_HOST
-  ONECLI_API_KEY             an API key to use instead of the stored one. It
-                             goes to ONECLI_API_HOST, else to api-host in the
-                             config file. With neither, a key from
-                             ONECLI_API_KEY goes to https://api.onecli.sh. On
-                             macOS and Linux onecli takes it out of its own
-                             environment as it starts, so a command it runs
-                             cannot read it from onecli. A shell above that
-                             still holds the variable can be read: set it
-                             for the onecli command alone
-  ONECLI_KEY_FD              set by onecli for itself when it takes the key out
+  ONECLI_AUTH_KEY            an identity's auth key (oc_auth_...): it starts
+                             agent sessions, and manages nothing. For a CI
+                             job or a server: with it set, 'onecli run' is
+                             the whole job
+  ONECLI_API_KEY             a person's API key (oc_key_...): it manages
+  ONECLI_KEY_FD              set by onecli for itself when it takes a key out
                              of its environment. Never set it yourself
   ONECLI_AGENT_TOKEN         an agent session's token, instead of agent.env
-  ONECLI_VAULT               the vault your sign-in uses (id, name or slug)
+  ONECLI_VAULT               the vault the sign-in uses (id, name or slug)
   ONECLI_RUN_SESSION         set by 'onecli run' for the agent it starts: a local
                              address its own onecli commands use. Not a token
   ONECLI_HOME                the folder for agent.env (default ~/.config/onecli)
   ONECLI_PROFILE             the shell profile that reads agent.env
-  ONECLI_ENV                 dev: keep the key and settings apart (~/.onecli/*-dev)
+  ONECLI_ENV                 dev: keep keys and settings apart (~/.onecli/*-dev)
   ONECLI_UPDATE              auto (default), notify or off: updates on their own
   NO_COLOR                   any value: no color
   CI                         any value: never ask, never update on its own
@@ -250,16 +253,37 @@ Error codes, the "code" of a JSON error:
 Settings saved with 'onecli config set' (api-host, update, vault) are
 read when the variable is not set.
 
+A key in the environment (ONECLI_AUTH_KEY, ONECLI_API_KEY, or both) is the
+whole sign-in of that run: nothing 'onecli login' stored is used with it,
+so a job never borrows a key from a home folder. It goes to
+ONECLI_API_HOST, else to api-host in the config file, else to
+https://api.onecli.sh. On macOS and Linux onecli takes it out of its own
+environment as it starts, so a command it runs cannot read it from
+onecli. A shell above that still holds the variable can be read: set it
+for the onecli command alone.
+
+Which key a command uses, of the ones this run holds:
+
+  starting an agent session   the auth key, else the API key
+  ('run', 'exec', 'sessions create', 'connect --vault')
+  reading, and changing a     the API key, else the auth key, which sees
+  session                     the vaults its identity reaches and the
+                              sessions it started
+  managing                    the API key. With an auth key alone the
+                              command is refused before any call
+
 Which agent session 'status', 'services', 'check' and 'exec' use, first
 match wins ('request' never uses the last one):
 
   1. ONECLI_AGENT_TOKEN    the session whose token it is
   2. ONECLI_RUN_SESSION    the session of the 'onecli run' the command is inside
   3. agent.env             the session connected here ('onecli connect')
-  4. your sign-in          a session it starts on the vault it picks
+  4. this computer's       a session it starts on the vault it picks, as
+     sign-in               its identity, or as you with an API key alone
 
---vault or ONECLI_VAULT asks for your sign-in outright. 'onecli run' and
-'onecli exec' never pass your key on to the command they start.
+--vault or ONECLI_VAULT asks for the sign-in outright. 'onecli run' and
+'onecli exec' never pass a key on to the command they start: not the
+auth key, not the API key.
 `,
 }
 

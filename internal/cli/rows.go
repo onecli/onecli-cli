@@ -104,11 +104,42 @@ func toVaultOut(v api.Vault) vaultOut {
 		CanManage: v.CanManage}
 }
 
-// sessionStarterOut says who started an agent session.
+// sessionStarterOut says what started an agent session: a person (in the
+// dashboard, with an API key, by answering a request), or an identity.
+// Person is then the computer's person, and null for a vault's identity.
 type sessionStarterOut struct {
-	Via     string  `json:"via"`
-	Person  *string `json:"person"`
-	KeyName *string `json:"key_name"`
+	Via      string              `json:"via"`
+	Person   *string             `json:"person"`
+	KeyName  *string             `json:"key_name"`
+	Identity *starterIdentityOut `json:"identity"`
+	// By is the starter in a few words, for a table: the identity's name,
+	// else the person.
+	By string `json:"by"`
+}
+
+// starterIdentityOut is the identity that started an agent session.
+type starterIdentityOut struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Paused  bool   `json:"paused"`
+	Deleted bool   `json:"deleted"`
+}
+
+func toSessionStarterOut(by api.SessionStarter) *sessionStarterOut {
+	out := &sessionStarterOut{Via: by.Via, Person: by.Person, KeyName: by.KeyName}
+	switch {
+	case by.Identity != nil:
+		i := by.Identity
+		out.Identity = &starterIdentityOut{ID: i.ID, Name: i.Name, Kind: i.Kind, Paused: i.Paused, Deleted: i.Deleted}
+		out.By = i.Name
+		if i.Deleted {
+			out.By += " (removed)"
+		}
+	case by.Person != nil:
+		out.By = *by.Person
+	}
+	return out
 }
 
 // sessionServiceOut is one service an agent session can use.
@@ -169,7 +200,7 @@ func toSessionOut(a api.AgentSession) sessionOut {
 		ServiceCount: a.ServiceCount, CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, EndedAt: a.EndedAt,
 		LastUsedAt: a.LastUsedAt}
 	if a.StartedBy != nil {
-		row.StartedBy = &sessionStarterOut{Via: a.StartedBy.Via, Person: a.StartedBy.Person, KeyName: a.StartedBy.KeyName}
+		row.StartedBy = toSessionStarterOut(*a.StartedBy)
 	}
 	if a.Vault != nil {
 		row.VaultName = &a.Vault.Name
@@ -301,4 +332,71 @@ func mapRows[T, U any](in []T, fn func(T) U) []U {
 		out[i] = fn(v)
 	}
 	return out
+}
+
+// identityAuthorOut says what made an identity, by name only.
+type identityAuthorOut struct {
+	Person  *string `json:"person"`
+	KeyName *string `json:"key_name"`
+}
+
+// identityOut is an identity as the identities commands print it: what
+// starts agent sessions. It holds no secret. A vault's identity has a
+// vault_id, a computer its person's email as owner.
+type identityOut struct {
+	ID               string             `json:"id"`
+	Kind             string             `json:"kind"`
+	Name             string             `json:"name"`
+	Description      *string            `json:"description"`
+	VaultID          *string            `json:"vault_id"`
+	Owner            *string            `json:"owner"`
+	Paused           bool               `json:"paused"`
+	CanChange        bool               `json:"can_change"`
+	AuthKeyCount     int                `json:"auth_key_count"`
+	LiveSessionCount int                `json:"live_session_count"`
+	CreatedBy        *identityAuthorOut `json:"created_by"`
+	CreatedAt        string             `json:"created_at"`
+	LastUsedAt       *string            `json:"last_used_at"`
+}
+
+func toIdentityOut(i api.Identity) identityOut {
+	out := identityOut{ID: i.ID, Kind: i.Kind, Name: i.Name, Description: i.Description, VaultID: i.VaultID,
+		Paused: i.Paused, CanChange: i.CanChange, AuthKeyCount: i.AuthKeyCount, LiveSessionCount: i.LiveSessionCount,
+		CreatedAt: i.CreatedAt, LastUsedAt: i.LastUsedAt}
+	if i.Owner != nil {
+		out.Owner = &i.Owner.Email
+	}
+	if i.CreatedBy != nil {
+		out.CreatedBy = &identityAuthorOut{Person: i.CreatedBy.Person, KeyName: i.CreatedBy.KeyName}
+	}
+	return out
+}
+
+// authKeyOut is one auth key of an identity: never the key itself.
+type authKeyOut struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	CreatedAt  string  `json:"created_at"`
+	ExpiresAt  string  `json:"expires_at"`
+	LastUsedAt *string `json:"last_used_at"`
+}
+
+func toAuthKeyOut(k api.AuthKey) authKeyOut {
+	return authKeyOut{ID: k.ID, Name: k.Name, CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt}
+}
+
+// createdAuthKeyOut is a new auth key with the key itself, printed once,
+// the identity it is of, and the API that made it: the only one it is
+// good at.
+type createdAuthKeyOut struct {
+	authKeyOut
+	IdentityID string `json:"identity_id"`
+	Key        string `json:"key"`
+	API        string `json:"api"`
+}
+
+// createdIdentityOut is a new identity with its first auth key.
+type createdIdentityOut struct {
+	identityOut
+	AuthKey createdAuthKeyOut `json:"auth_key"`
 }

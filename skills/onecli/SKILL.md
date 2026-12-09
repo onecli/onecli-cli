@@ -220,7 +220,7 @@ onecli disconnect                 # end the session when you are done
 
 ## Managing, for a person who signed in
 
-These use the person's own key (`onecli login`). Run them only when your
+These use the person's own API key (`onecli login`). Run them only when your
 person asks you, in so many words, to manage OneCLI for them. Never to give
 yourself or another agent what nobody asked you to give.
 
@@ -236,11 +236,25 @@ onecli sessions list --vault <vault>
 onecli sessions create --vault <vault> --services <services> --for <long>   # prints its token once
 onecli sessions end <session> --yes
 onecli requests list                                    # what waits for your person
+onecli identities list --vault <vault>                  # what starts agent sessions on a vault
 onecli keys list                                        # metadata only
 onecli run --vault <vault> -- <agent>     # your person runs this: an agent with a session for that run
 ```
 
 - `onecli sessions --help` lists the rest.
+- An identity is what starts agent sessions: a CI job, a server, a
+  computer (`onecli login` makes that one). It holds auth keys
+  (`oc_auth_...`), which start agent sessions and manage nothing. A place
+  that holds an auth key alone, in `ONECLI_AUTH_KEY` or stored, can run
+  `onecli run`, `exec`, `sessions create` and `whoami`. Every managing
+  command there answers `FORBIDDEN`: tell your person, never look for
+  another key.
+- `onecli identities create` and `onecli identities keys create` print an
+  auth key once. Treat it as a session's token: to the place that starts
+  the agents through its secrets or standard input
+  (`onecli login --auth-key -`), never in an argument, a chat, a file or a
+  commit. `identities pause`, `delete` and `keys revoke` stop real work:
+  only when your person asked for that exact change.
 - A `<vault>` is its id, or its exact name or slug. A name two vaults share
   is a `CONFLICT` that lists their ids: use an id.
 - A `<service>` is its id, or its exact name, or an app or a host that only
@@ -265,7 +279,7 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
   (`ONECLI_API_HOST=<api> onecli connect --token -`, with the API it
   prints beside the token: the token is good only there), never in an
   argument, a chat, a file or a commit. Give that place only that token,
-  never your person's key.
+  never a key of your person's.
 - Run a write with `--dry-run` first. Deleting a vault or a service, ending
   an agent session and revoking an API key need `--yes` when run by an
   agent; use it only when the person asked for that exact change.
@@ -274,10 +288,11 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
   as an argument. Never ask the person to paste a key into the chat.
 - On your person's own computer, where they signed in with `onecli login`
   and no session is connected, `onecli status`, `services`, `check`, `exec`
-  and `onecli run` use a session the CLI starts with that sign-in
-  (`--vault` names the vault). They signed in for exactly that.
-  `onecli logout` ends it. Use the commands. Never read the stored key or
-  the session file, and never call the API with them yourself.
+  and `onecli run` use a session the CLI starts with that sign-in, as that
+  computer's identity (`--vault` names the vault). They signed in for
+  exactly that. `onecli logout` ends it. Use the commands. Never read the
+  stored keys or the session file, and never call the API with them
+  yourself.
 - Started by your person's `onecli run`, you hold no token and no key:
   `onecli status`, `services`, `check`, `request` and `exec` speak for
   that run's session by themselves. "this command's onecli run has ended"

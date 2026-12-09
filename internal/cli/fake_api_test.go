@@ -51,8 +51,36 @@ var (
 		{ID: "ses_2", Name: "old run", VaultID: "vlt_2", Vault: &api.SessionVault{ID: "vlt_2", Name: "Production"},
 			Status: "ended", CreatedAt: "2026-11-09T10:00:00Z", EndedAt: new("2026-11-10T10:00:00Z"),
 			StartedBy: &api.SessionStarter{Via: "dashboard", Person: new("ada@example.com")}},
+		// One this computer's identity started: the only one its auth key
+		// is shown.
+		{ID: "ses_4", Name: "claude · ada-mbp", VaultID: "vlt_1", Vault: &api.SessionVault{ID: "vlt_1", Name: "Team"}, Runtime: new("macos"),
+			Kind: new("claude"), Status: "live", CreatedAt: "2026-12-01T08:00:00Z", ExpiresAt: new("2026-12-08T10:00:00Z"),
+			StartedBy: &api.SessionStarter{Via: "identity", Person: new("ada@example.com"),
+				Identity: &api.StarterIdentity{ID: "idn_2", Name: "ada-mbp", Kind: api.IdentityKindComputer}},
+			Services:     []api.SessionService{{ID: "svc_1", Kind: "app", Name: "GitHub", App: new("github")}},
+			ServiceCount: 1},
 	}
-	fixRequests = []api.AccessRequest{
+	// The identities: one of the vault Team, the person's own computer
+	// (the identity of testAuthKey), and a computer of someone else who can
+	// use that vault, which the person sees and cannot change.
+	fixIdentities = []api.Identity{
+		{ID: "idn_1", Kind: api.IdentityKindVault, Name: "ci-runner", Description: new("Runs the nightly agents"), VaultID: new("vlt_1"),
+			CanChange: true, CreatedAt: "2026-11-20T10:00:00Z", LastUsedAt: new("2026-12-01T03:00:00Z"), AuthKeyCount: 1, LiveSessionCount: 0,
+			CreatedBy: &api.IdentityAuthor{Person: new("ada@example.com")}},
+		{ID: "idn_2", Kind: api.IdentityKindComputer, Name: "ada-mbp", Owner: &api.IdentityOwner{ID: "usr_1", Name: new("Ada"), Email: "ada@example.com"},
+			CanChange: true, CreatedAt: "2026-11-21T10:00:00Z", LastUsedAt: new("2026-12-01T08:00:00Z"), AuthKeyCount: 1, LiveSessionCount: 1,
+			CreatedBy: &api.IdentityAuthor{Person: new("ada@example.com")}},
+		{ID: "idn_3", Kind: api.IdentityKindComputer, Name: "grace-laptop", Owner: &api.IdentityOwner{ID: "usr_2", Name: new("Grace"), Email: "grace@example.com"},
+			CreatedAt: "2026-11-22T10:00:00Z", AuthKeyCount: 1, CreatedBy: &api.IdentityAuthor{Person: new("grace@example.com")}},
+	}
+	fixAuthKeys = map[string][]api.AuthKey{
+		"idn_1": {{ID: "akey_1", Name: "nightly", CreatedAt: "2026-11-20T10:00:00Z", ExpiresAt: "2027-02-18T10:00:00Z", LastUsedAt: new("2026-12-01T03:00:00Z")}},
+		"idn_2": {{ID: "akey_2", Name: "onecli login", CreatedAt: "2026-11-21T10:00:00Z", ExpiresAt: "2027-02-19T10:00:00Z"}},
+	}
+	fixOrganization = api.SelfOrganization{ID: "org_1", Name: "Acme", Slug: "acme"}
+	// identityKeys says which identity each auth key the fake knows is of.
+	identityKeys = map[string]string{testAuthKey: "idn_2", testVaultAuthKey: "idn_1"}
+	fixRequests  = []api.AccessRequest{
 		{ID: "req_1", VaultID: "vlt_1", SessionID: "ses_1", SessionName: "laptop", Kind: "service",
 			Service: &api.SessionService{ID: "svc_2", Kind: "api_key", Name: "Stripe"}, Reason: new("to read invoices"), Status: "pending",
 			URL: "https://app.example.com/v/vlt_1?request=req_1", CreatedAt: "2026-12-01T10:00:00Z", ExpiresAt: "2026-12-01T10:15:00Z"},
@@ -80,6 +108,89 @@ var (
 // assert it shows where it must and nowhere else.
 const sessionCanary = "oc_agent_fresh_CANARY456"
 
+// testVaultAuthKey is an auth key of the vault's identity ci-runner, made
+// in the dashboard: testAuthKey is the one onecli login made for this
+// computer.
+const testVaultAuthKey = "oc_auth_cirunner_AUTH456"
+
+// authKeyCanary is the auth key the fake makes: a canary too.
+const authKeyCanary = "oc_auth_fresh_CANARY789"
+
+// The contract's reasons, as the API spells them.
+const (
+	wireIdentityNotAllowed = "identity_not_allowed"
+	wireIdentityPaused     = "identity_paused"
+)
+
+// callerIdentity is the identity of the auth key a call carries, if the
+// fake knows that key.
+func callerIdentity(r *http.Request) (api.Identity, bool) {
+	id, ok := identityKeys[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	if !ok {
+		return api.Identity{}, false
+	}
+	return findBy(fixIdentities, func(i api.Identity) bool { return i.ID == id })
+}
+
+// asPerson serves a route only a person may call: testKey. An auth key is
+// refused with the contract's 403, and anything else with a 401.
+func asPerson(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := callerIdentity(r); ok {
+			writeV2Error(w, 403, "forbidden", "An identity cannot do this.", map[string]string{"issue": wireIdentityNotAllowed})
+			return
+		}
+		bearer(testKey, next)(w, r)
+	}
+}
+
+// asPersonOrIdentity serves a route of the contract's list for an
+// identity: the vault reads and the agent session routes.
+func asPersonOrIdentity(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := callerIdentity(r); ok {
+			next(w, r)
+			return
+		}
+		bearer(testKey, next)(w, r)
+	}
+}
+
+// asIdentity serves a route only an auth key may call.
+func asIdentity(next func(http.ResponseWriter, *http.Request, api.Identity)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		me, ok := callerIdentity(r)
+		if !ok {
+			writeV2Error(w, 401, "unauthenticated", "Not signed in.")
+			return
+		}
+		next(w, r, me)
+	}
+}
+
+// startedByCaller reports whether the caller may see the session a: a
+// person sees every one, an identity only the ones it started.
+func startedByCaller(r *http.Request, a api.AgentSession) bool {
+	me, ok := callerIdentity(r)
+	if !ok {
+		return true
+	}
+	return a.StartedBy != nil && a.StartedBy.Identity != nil && a.StartedBy.Identity.ID == me.ID
+}
+
+// signInAnswer is the one ok answer of the sign-in poll, as the contract
+// has it. apiKey "" is a use-only sign-in: api_key is null.
+func signInAnswer(apiKey, authKey string) string {
+	answer := map[string]any{"status": "ok", "api_key": nil, "api_key_expires_at": nil,
+		"auth_key": authKey, "auth_key_expires_at": "2027-03-09T10:00:00Z",
+		"identity": map[string]any{"id": "idn_2", "name": "ada-mbp"}, "workspace_id": "org_1"}
+	if apiKey != "" {
+		answer["api_key"], answer["api_key_expires_at"] = apiKey, "2027-06-07T10:00:00Z"
+	}
+	data, _ := json.Marshal(answer)
+	return string(data)
+}
+
 // page answers a /v2 list: one page, no cursor.
 // notListableByAPI is the API's own words for a source no session can
 // list, as seen on the live stack.
@@ -105,10 +216,14 @@ func findBy[T any](list []T, match func(T) bool) (T, bool) {
 func notFound(w http.ResponseWriter) { writeV2Error(w, 404, "not_found", "Not found.") }
 
 // serveOwner makes the fake answer the owner routes for testKey, from the
-// fixtures. Writes answer as the API does, without changing the fixtures.
+// fixtures, and the routes an identity may call for the auth keys of
+// identityKeys. Writes answer as the API does, without changing the
+// fixtures.
 func (f *fakeAPI) serveOwner() {
 	mux := http.NewServeMux()
-	handle := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, bearer(testKey, h)) }
+	handle := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, asPerson(h)) }
+	// shared is a route of the contract's list for an identity.
+	shared := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, asPersonOrIdentity(h)) }
 	body := func(r *http.Request) map[string]any {
 		var m map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&m)
@@ -116,11 +231,11 @@ func (f *fakeAPI) serveOwner() {
 	}
 
 	handle("GET /v2/me", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, fixMe) })
-	handle("GET /v2/vaults", func(w http.ResponseWriter, _ *http.Request) { page(w, fixVaults) })
+	shared("GET /v2/vaults", func(w http.ResponseWriter, _ *http.Request) { page(w, fixVaults) })
 	handle("POST /v2/vaults", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 201, api.Vault{ID: "vlt_new", Name: body(r)["name"].(string), Slug: new("new"), MemberCount: 1, CreatedAt: "2026-12-01T10:00:00Z"})
 	})
-	handle("GET /v2/vaults/{id}", func(w http.ResponseWriter, r *http.Request) {
+	shared("GET /v2/vaults/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if v, ok := findBy(fixVaults, func(v api.Vault) bool { return v.ID == r.PathValue("id") }); ok {
 			writeJSON(w, 200, v)
 			return
@@ -140,7 +255,7 @@ func (f *fakeAPI) serveOwner() {
 		w.WriteHeader(204)
 	})
 
-	handle("GET /v2/vaults/{id}/services", func(w http.ResponseWriter, r *http.Request) {
+	shared("GET /v2/vaults/{id}/services", func(w http.ResponseWriter, r *http.Request) {
 		var out []api.Service
 		for _, sv := range fixServices {
 			if sv.VaultID == r.PathValue("id") {
@@ -150,7 +265,7 @@ func (f *fakeAPI) serveOwner() {
 		}
 		page(w, out)
 	})
-	handle("GET /v2/vaults/{id}/sources", func(w http.ResponseWriter, r *http.Request) {
+	shared("GET /v2/vaults/{id}/sources", func(w http.ResponseWriter, r *http.Request) {
 		page(w, append([]api.Source{}, fixSources[r.PathValue("id")]...))
 	})
 	handle("POST /v2/vaults/{id}/services", func(w http.ResponseWriter, r *http.Request) {
@@ -190,9 +305,9 @@ func (f *fakeAPI) serveOwner() {
 	handle("DELETE /v2/services/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 
 	session := func(r *http.Request) (api.AgentSession, bool) {
-		return findBy(fixSessions, func(a api.AgentSession) bool { return a.ID == r.PathValue("id") })
+		return findBy(fixSessions, func(a api.AgentSession) bool { return a.ID == r.PathValue("id") && startedByCaller(r, a) })
 	}
-	handle("GET /v2/agent-sessions", func(w http.ResponseWriter, r *http.Request) {
+	shared("GET /v2/agent-sessions", func(w http.ResponseWriter, r *http.Request) {
 		var out []api.AgentSession
 		q := r.URL.Query()
 		for _, a := range fixSessions {
@@ -202,6 +317,12 @@ func (f *fakeAPI) serveOwner() {
 			if st := q.Get("status"); st != "" && st != a.Status {
 				continue
 			}
+			if id := q.Get("identity"); id != "" && (a.StartedBy.Identity == nil || a.StartedBy.Identity.ID != id) {
+				continue
+			}
+			if !startedByCaller(r, a) {
+				continue
+			}
 			a.Services = nil // a list gives the count only
 			out = append(out, a)
 		}
@@ -209,11 +330,22 @@ func (f *fakeAPI) serveOwner() {
 	})
 	// A started session has the services asked for ("all": the vault's),
 	// lasts as long as asked (unsaid: one hour), and shows its token once.
-	handle("POST /v2/agent-sessions", func(w http.ResponseWriter, r *http.Request) {
+	shared("POST /v2/agent-sessions", func(w http.ResponseWriter, r *http.Request) {
 		b := body(r)
 		vault, _ := b["vaultId"].(string)
 		a := api.AgentSession{ID: "ses_new", Name: "session-ab12", VaultID: vault, Status: "live", CreatedAt: "2026-12-01T10:00:00Z",
 			StartedBy: &api.SessionStarter{Via: "key", Person: new("ada@example.com"), KeyName: new("CLI")}}
+		if me, ok := callerIdentity(r); ok {
+			// An identity's start: no copy of the answer is kept for it.
+			if r.Header.Get("Idempotency-Key") != "" {
+				writeV2Error(w, 400, "bad_request", "Idempotency-Key is not accepted on this call.")
+				return
+			}
+			a.StartedBy = &api.SessionStarter{Via: "identity", Identity: &api.StarterIdentity{ID: me.ID, Name: me.Name, Kind: me.Kind}}
+			if me.Owner != nil {
+				a.StartedBy.Person = &me.Owner.Email
+			}
+		}
 		if name, ok := b["name"].(string); ok {
 			a.Name = name
 		}
@@ -261,14 +393,14 @@ func (f *fakeAPI) serveOwner() {
 		}
 		writeJSON(w, 201, api.StartedSession{AgentSession: a, Token: sessionCanary, Gateway: fixGateway})
 	})
-	handle("GET /v2/agent-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	shared("GET /v2/agent-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if a, ok := session(r); ok {
 			writeJSON(w, 200, a)
 			return
 		}
 		notFound(w)
 	})
-	handle("PATCH /v2/agent-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+	shared("PATCH /v2/agent-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := session(r)
 		switch {
 		case !ok:
@@ -290,7 +422,7 @@ func (f *fakeAPI) serveOwner() {
 		}
 		writeJSON(w, 200, a)
 	})
-	handle("DELETE /v2/agent-sessions/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	shared("DELETE /v2/agent-sessions/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	changeServices := func(w http.ResponseWriter, r *http.Request) {
 		a, ok := session(r)
 		sv, found := findBy(fixServices, func(sv api.Service) bool { return sv.ID == r.PathValue("sid") })
@@ -306,8 +438,8 @@ func (f *fakeAPI) serveOwner() {
 			w.WriteHeader(204)
 		}
 	}
-	handle("PUT /v2/agent-sessions/{id}/services/{sid}", changeServices)
-	handle("DELETE /v2/agent-sessions/{id}/services/{sid}", changeServices)
+	shared("PUT /v2/agent-sessions/{id}/services/{sid}", changeServices)
+	shared("DELETE /v2/agent-sessions/{id}/services/{sid}", changeServices)
 
 	handle("GET /v2/access-requests", func(w http.ResponseWriter, r *http.Request) {
 		var out []api.AccessRequest
@@ -346,6 +478,151 @@ func (f *fakeAPI) serveOwner() {
 		}
 		writeJSON(w, 200, q)
 	})
+
+	identity := func(r *http.Request) (api.Identity, bool) {
+		// The identity POST /v2/vaults/{id}/identities answers with.
+		if r.PathValue("id") == "idn_new" {
+			return api.Identity{ID: "idn_new", Kind: api.IdentityKindVault, CanChange: true}, true
+		}
+		return findBy(fixIdentities, func(i api.Identity) bool { return i.ID == r.PathValue("id") })
+	}
+	handle("GET /v2/vaults/{id}/identities", func(w http.ResponseWriter, r *http.Request) {
+		kind := r.URL.Query().Get("kind")
+		if kind == "" {
+			kind = api.IdentityKindVault
+		}
+		var out []api.Identity
+		for _, i := range fixIdentities {
+			// A vault's own identities, or the computers of the people
+			// who can use it: here, everyone's.
+			if i.Kind == kind && (i.VaultID == nil || *i.VaultID == r.PathValue("id")) {
+				out = append(out, i)
+			}
+		}
+		page(w, out)
+	})
+	// The body is strict: a field the route does not have is refused, so
+	// nobody believes a computer was made.
+	handle("POST /v2/vaults/{id}/identities", func(w http.ResponseWriter, r *http.Request) {
+		b := body(r)
+		for field := range b {
+			if field != "name" && field != "description" {
+				writeV2Error(w, 422, "validation_failed", "Unknown field.", map[string]string{"field": field, "issue": "unknown_field"})
+				return
+			}
+		}
+		name, _ := b["name"].(string)
+		if _, taken := findBy(fixIdentities, func(i api.Identity) bool { return i.Name == name && i.VaultID != nil }); taken {
+			writeV2Error(w, 409, "conflict", "An identity of this vault already has this name.", map[string]string{"field": "name", "issue": issueNameTaken})
+			return
+		}
+		i := api.Identity{ID: "idn_new", Kind: api.IdentityKindVault, Name: name, VaultID: new(r.PathValue("id")), CanChange: true,
+			CreatedAt: "2026-12-01T10:00:00Z", CreatedBy: &api.IdentityAuthor{Person: new("ada@example.com"), KeyName: new("CLI")}}
+		if d, ok := b["description"].(string); ok {
+			i.Description = &d
+		}
+		writeJSON(w, 201, i)
+	})
+	handle("GET /v2/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if i, ok := identity(r); ok {
+			writeJSON(w, 200, i)
+			return
+		}
+		notFound(w)
+	})
+	handle("PATCH /v2/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
+		i, ok := identity(r)
+		switch {
+		case !ok:
+			notFound(w)
+			return
+		case !i.CanChange:
+			writeV2Error(w, 403, "forbidden", "You cannot change this identity.")
+			return
+		}
+		b := body(r)
+		if name, ok := b["name"].(string); ok {
+			i.Name = name
+		}
+		if d, ok := b["description"].(string); ok {
+			i.Description = &d
+		}
+		if paused, ok := b["paused"].(bool); ok {
+			i.Paused = paused
+		}
+		writeJSON(w, 200, i)
+	})
+	handle("DELETE /v2/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := identity(r); !ok {
+			notFound(w)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	handle("GET /v2/identities/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := identity(r); !ok {
+			notFound(w)
+			return
+		}
+		page(w, fixAuthKeys[r.PathValue("id")])
+	})
+	// The key comes back once, so no copy of the answer is kept: an
+	// Idempotency-Key is refused. A computer's auth key is made by onecli
+	// login alone.
+	handle("POST /v2/identities/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
+		i, ok := identity(r)
+		b := body(r)
+		days, hasDays := b["expiresInDays"].(float64)
+		switch {
+		case !ok:
+			notFound(w)
+		case r.Header.Get("Idempotency-Key") != "":
+			writeV2Error(w, 400, "bad_request", "Idempotency-Key is not accepted on this call.")
+		case i.Kind == api.IdentityKindComputer:
+			writeV2Error(w, 409, "conflict", "A computer's auth key is made by onecli login.")
+		case hasDays && (days < 1 || days > 365):
+			writeV2Error(w, 422, "validation_failed", "expiresInDays must be 1 to 365.", map[string]string{"field": "expiresInDays", "issue": "out_of_range"})
+		default:
+			if !hasDays {
+				days = 90
+			}
+			at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			writeJSON(w, 201, api.CreatedAuthKey{Key: authKeyCanary, AuthKey: api.AuthKey{ID: "akey_new", Name: b["name"].(string),
+				CreatedAt: at.Format(time.RFC3339), ExpiresAt: at.AddDate(0, 0, int(days)).Format(time.RFC3339)}})
+		}
+	})
+	handle("DELETE /v2/identities/{id}/auth-keys/{keyId}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := findBy(fixAuthKeys[r.PathValue("id")], func(k api.AuthKey) bool { return k.ID == r.PathValue("keyId") }); !ok {
+			notFound(w)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	handle("GET /v2/computers", func(w http.ResponseWriter, _ *http.Request) {
+		var out []api.Identity
+		for _, i := range fixIdentities {
+			if i.Owner != nil && i.Owner.ID == fixMe.User.ID {
+				out = append(out, i)
+			}
+		}
+		page(w, out)
+	})
+	// What an auth key learns about itself, and how it turns itself off:
+	// only a computer's, which onecli login made.
+	mux.HandleFunc("GET /v2/identity", asIdentity(func(w http.ResponseWriter, _ *http.Request, me api.Identity) {
+		key := fixAuthKeys[me.ID][0]
+		writeJSON(w, 200, api.Self{Identity: me, Organization: fixOrganization,
+			AuthKey: api.SelfAuthKey{ID: key.ID, Name: key.Name, ExpiresAt: key.ExpiresAt}})
+	}))
+	mux.HandleFunc("DELETE /v2/identity/auth-key", asIdentity(func(w http.ResponseWriter, _ *http.Request, me api.Identity) {
+		if me.Kind != api.IdentityKindComputer {
+			writeV2Error(w, 409, "conflict", "This auth key was not made by onecli login.")
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	// The key of the fixtures was made by onecli login: it may turn itself off.
+	handle("DELETE /v2/me/key", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 
 	handle("GET /v2/keys", func(w http.ResponseWriter, _ *http.Request) { page(w, fixKeys) })
 	handle("GET /v2/keys/{id}", func(w http.ResponseWriter, r *http.Request) {

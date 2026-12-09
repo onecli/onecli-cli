@@ -1,29 +1,37 @@
-Sign in to manage your vaults, services, agent sessions and keys. It shows
-a code, then opens the dashboard in your browser a few seconds later: check
-that the page shows the same code. Once you confirm there, the server makes
-an API key for this terminal and hands it over once. The key is stored in
-~/.onecli/credentials/api-key (mode 0600). ONECLI_API_KEY, when set, is
-used instead.
+Sign this computer in. It shows a code, then opens the dashboard in your
+browser a few seconds later: check that the page shows the same code. Once
+you confirm there, the server makes this computer an identity of yours and
+hands over two keys, once:
 
-The API you sign in at is stored beside the key (api-host, in the same
-folder), and the key is sent only there. A later command with no API named
-goes to that API. With another API named, in ONECLI_API_HOST or the config
-file, the stored key is not sent: sign in there.
+  an auth key   starts agent sessions, as this computer ('onecli run')
+  an API key    manages your vaults, services, agent sessions and keys
 
-With --api-key -, it stores a key you already have instead, read from
-standard input. A key is never an argument: ps and your shell history
-would show it.
+They are stored in ~/.onecli/credentials (auth-key and api-key, mode 0600),
+with the identity's id (identity). ONECLI_AUTH_KEY or ONECLI_API_KEY, when
+set, is the whole sign-in of a run: nothing stored is used with it.
+
+With --use-only, no API key is made: this computer starts agent sessions
+and manages nothing.
+
+The API you sign in at is stored beside the keys (api-host), and they are
+sent only there. A later command with no API named goes to that API. With
+another API named, in ONECLI_API_HOST or the config file, the stored keys
+are not sent: sign in there.
+
+With --auth-key -, it stores an auth key you already have instead (one made
+for a vault's identity, for a server or a CI runner), read from standard
+input. With --api-key -, an API key, and no identity: that computer starts
+agent sessions as you, by hand. A key is never an argument: ps and your
+shell history would show it.
 
 The browser sign-in says which agent signs in (--kind, else guessed from
-the environment), so the dashboard can name the key: "Dana's Claude".
+the environment), so the dashboard can name the API key: "Dana's Claude".
+It names this computer by its hostname.
 
-With --use-only, the key you approve can only use vaults: run commands
-through them ('onecli exec --vault <vault> -- ...'), and manage nothing.
-
-Signing in again ends the agent sessions your sign-in's commands shared
-on this machine, and revokes the key stored before if onecli login made
-it, so this computer holds one login key. A key made in the dashboard is
-left as it is.
+Signing in again keeps this computer's identity and replaces its auth key.
+It ends the agent sessions your sign-in's commands shared on this machine,
+and revokes the keys stored before if onecli login made them. A key made
+in the dashboard is left as it is.
 
 Usage:
   onecli login [flags]
@@ -33,19 +41,22 @@ Examples:
   onecli login --use-only
   onecli login --no-open
   onecli login --no-open --kind codex
-  printf '%s' "$ONECLI_KEY" | onecli login --api-key -
+  printf '%s' "$AUTH_KEY" | onecli login --auth-key -
+  printf '%s' "$API_KEY" | onecli login --api-key -
 
 Flags:
-      --api-key string     Store a key you already have: give -, and the
-                           key on standard input
+      --api-key string     Store an API key you already have: give -, and
+                           the key on standard input
+      --auth-key string    Store an auth key you already have: give -, and
+                           the key on standard input
       --dry-run            Show what would happen, without signing in
       --kind kind          Which kind of agent signs in: claude, codex,
                            cursor, hermes, opencode, openclaw (unset: guessed)
       --no-open            Print the sign-in link without opening a browser
       --timeout duration   How long to wait for the browser sign-in
                            (default 5m0s)
-      --use-only           Ask for a key that can only use vaults, not
-                           manage them
+      --use-only           Keep no API key: this computer only starts
+                           agent sessions
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

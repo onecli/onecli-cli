@@ -109,18 +109,26 @@ func (s Session) Check() error {
 	return nil
 }
 
-// TokenID is the id inside a key, oc_key_<id>_<secret>, or "" when the
-// key does not have that shape. It names the key without its secret.
+// keyPrefixes start the keys that start sessions: a person's API key and
+// an identity's auth key, each <prefix><id>_<secret>.
+var keyPrefixes = [...]string{"oc_key_", "oc_auth_"}
+
+// TokenID is the id inside a key, or "" when the key does not have that
+// shape. It names the key without its secret, so an identity's shared
+// session is filed and found like a person's.
 func TokenID(key string) string {
-	rest, ok := strings.CutPrefix(key, "oc_key_")
-	if !ok {
-		return ""
+	for _, prefix := range keyPrefixes {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		id, _, ok := strings.Cut(rest, "_")
+		if !ok {
+			return ""
+		}
+		return id
 	}
-	id, _, ok := strings.Cut(rest, "_")
-	if !ok {
-		return ""
-	}
-	return id
+	return ""
 }
 
 // Store is the sessions file in one folder.

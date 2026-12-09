@@ -1,0 +1,44 @@
+Make an identity for a vault and its first auth key, named "First key". The
+auth key is printed once, here, and never again: give it to the place that
+starts the agents (a CI secret, a server's secret store), never a chat, a
+file in a repository or a command line. That place then runs:
+
+  ONECLI_AUTH_KEY=<key> onecli run -- <agent>
+
+The key always ends: after --expires-in days (90 unless said). Before it does,
+make the next with 'onecli identities keys create', switch, and revoke the
+old one: an identity can hold several keys at once.
+
+You need to manage the vault. A computer is never made here: 'onecli login'
+makes it, on that computer.
+
+A <vault> is its id, or its exact name or slug.
+
+Usage:
+  onecli identities create --vault <vault> --name <name> [flags]
+
+Examples:
+  onecli identities create --vault Production --name ci-runner
+  onecli identities create --vault Production --name nightly \
+    --description "Runs the nightly agents" --expires-in 30
+  onecli identities create --vault Production --name ci-runner --dry-run
+
+Flags:
+      --description words   What the identity is for, in a few words
+      --dry-run             Show the request that would be sent, without
+                            sending it
+      --expires-in days     How many days the auth key lasts, 1 to 365
+                            (default 90)
+      --name name           A name for the identity, like ci-runner
+      --vault vault         The vault the identity starts agent sessions
+                            on (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

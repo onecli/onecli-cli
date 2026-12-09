@@ -12,11 +12,26 @@ type Gateway struct {
 	Scheme  string `json:"scheme"`
 }
 
-// SessionStarter says who started an agent session, when known.
+// SessionStarter says what started an agent session, when known. Via is
+// "dashboard", "key" (a person's API key), "request" or "identity".
+// Identity is set only for the last. Person is then the computer's
+// person, and nil for a vault's identity.
 type SessionStarter struct {
-	Via     string  `json:"via"`
-	Person  *string `json:"person"`
-	KeyName *string `json:"keyName"`
+	Via      string           `json:"via"`
+	Person   *string          `json:"person"`
+	KeyName  *string          `json:"keyName"`
+	Identity *StarterIdentity `json:"identity"`
+}
+
+// StarterIdentity is the identity that started an agent session. Paused
+// says its sessions reach nothing until it is turned on. Deleted says it
+// is gone: its sessions ended with it, and its name is kept for the list.
+type StarterIdentity struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Paused  bool   `json:"paused"`
+	Deleted bool   `json:"deleted"`
 }
 
 // SessionVault is the vault an agent session is on.

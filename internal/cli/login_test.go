@@ -2,9 +2,9 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -61,7 +62,7 @@ func TestLoginCountsDownOnlyForAPersonWatching(t *testing.T) {
 				_, _ = w.Write([]byte(cliSession))
 			})
 			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"status":"ok","api_key":"` + testKey + `"}`))
+				_, _ = w.Write([]byte(signInAnswer(testKey, testAuthKey)))
 			})
 			h.ok(append([]string{"login"}, tc.args...)...)
 			if got := h.stderr.String(); got != tc.want {
@@ -85,7 +86,8 @@ func (oneSession) StartCLIAuth(context.Context, api.CLIAuthStart) (*api.CLIAuthS
 }
 
 func (oneSession) PollCLIAuth(context.Context, string) (*api.CLIAuthPoll, error) {
-	return &api.CLIAuthPoll{Status: "ok", APIKey: testKey}, nil
+	return &api.CLIAuthPoll{Status: "ok", APIKey: new(testKey), AuthKey: testAuthKey,
+		Identity: &api.CLIAuthIdentity{ID: "idn_2", Name: "ada-mbp"}}, nil
 }
 
 // The three seconds before the browser opens are counted down on one line,
@@ -109,9 +111,9 @@ func TestLoginCountsDownBeforeTheBrowser(t *testing.T) {
 				sleep:  func(d time.Duration) { slept = append(slept, d) },
 				open:   func(string) error { events = append(events, "open"); return tc.openErr },
 			}
-			key, err := b.run(t.Context())
-			if err != nil || key != testKey {
-				t.Fatalf("key = %q, err = %v", key, err)
+			got, err := b.run(t.Context())
+			if err != nil || got.AuthKey != testAuthKey || *got.APIKey != testKey {
+				t.Fatalf("answer = %v, err = %v", got, err)
 			}
 			want := []string{
 				"note",
@@ -138,10 +140,292 @@ func TestLoginCountsDownBeforeTheBrowser(t *testing.T) {
 	}
 }
 
-func storedKeyFile(t *testing.T) string {
+// storedFile is the path of a file of the stored sign-in: api-key,
+// auth-key, identity or api-host.
+func storedFile(t *testing.T, name string) string {
 	t.Helper()
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".onecli", "credentials", "api-key")
+	return filepath.Join(home, ".onecli", "credentials", name)
+}
+
+func storedKeyFile(t *testing.T) string { return storedFile(t, "api-key") }
+
+// stored is the content of a file of the stored sign-in, "" with none.
+func stored(t *testing.T, name string) string {
+	t.Helper()
+	data, _ := os.ReadFile(storedFile(t, name))
+	return string(data)
+}
+
+// storeSignIn stores a sign-in made at the fake API, as an earlier
+// onecli login left it.
+func storeSignIn(t *testing.T, h *harness, in auth.SignIn) {
+	t.Helper()
+	store, err := auth.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(in, h.api.srv.URL); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// browserSignIn makes the fake API hand answer to a browser sign-in, and
+// returns where the body of the sign-in's start is kept.
+func browserSignIn(h *harness, answer string) *api.CLIAuthStart {
+	var start api.CLIAuthStart
+	h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&start)
+		_, _ = w.Write([]byte(cliSession))
+	})
+	h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(answer)) })
+	return &start
+}
+
+// A plain sign-in stores both keys the approval made, the identity's id
+// and the API, each for its owner alone. The keys go nowhere but a Bearer
+// header of that API, and are in no output.
+func TestLoginStoresBothKeysAndTheIdentity(t *testing.T) {
+	h := ownerHarness(t)
+	start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
+	h.ok("login", "--no-open")
+	h.mustNotContain(testKey, testAuthKey)
+	want := map[string]string{"api-key": testKey, "auth-key": testAuthKey, "identity": "idn_2", "api-host": h.api.srv.URL}
+	for name, content := range want {
+		st, err := os.Stat(storedFile(t, name))
+		if err != nil || st.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v %v", name, err, st)
+		}
+		if stored(t, name) != content {
+			t.Fatalf("%s does not hold what the sign-in gave", name)
+		}
+	}
+	got := h.object()
+	if got["email"] != "ada@example.com" || got["manages"] != true || got["expires_at"] != "2027-06-07T10:00:00Z" ||
+		got["auth_key_expires_at"] != "2027-03-09T10:00:00Z" || string(mustJSON(t, got["identity"])) != `{"id":"idn_2","name":"ada-mbp"}` {
+		t.Fatalf("login = %s", h.stdout)
+	}
+	// The computer is named by its hostname, and nothing was stored to keep.
+	if start.ComputerName != machineName() || start.IdentityID != "" || start.UseOnly {
+		t.Fatalf("the sign-in asked for %+v", *start)
+	}
+	for _, c := range h.api.allCalls() {
+		if strings.Contains(c.Raw, testKey) || strings.Contains(c.Raw, testAuthKey) || strings.Contains(c.Query, "oc_") {
+			t.Fatalf("a key was sent outside a header: %s %s", c.Method, c.Path)
+		}
+	}
+	if c := h.api.callsTo("GET /v2/me"); len(c) != 1 || c[0].Auth != "Bearer "+testKey {
+		t.Fatalf("the API key was not checked: %+v", c)
+	}
+}
+
+// --use-only keeps the auth key alone: no API key is stored, and the key
+// is checked as what it is, an identity's.
+func TestLoginUseOnlyStoresTheAuthKeyAlone(t *testing.T) {
+	h := ownerHarness(t)
+	start := browserSignIn(h, signInAnswer("", testAuthKey))
+	h.ok("login", "--no-open", "--use-only")
+	h.mustNotContain(testAuthKey)
+	if !start.UseOnly {
+		t.Fatal("the sign-in did not ask for no API key")
+	}
+	if stored(t, "auth-key") != testAuthKey || stored(t, "identity") != "idn_2" {
+		t.Fatal("the auth key and its identity were not stored")
+	}
+	if _, err := os.Stat(storedKeyFile(t)); !os.IsNotExist(err) {
+		t.Fatal("an API key file exists after a use-only sign-in")
+	}
+	got := h.object()
+	if got["manages"] != false || got["email"] != "ada@example.com" || got["expires_at"] != nil {
+		t.Fatalf("login = %s", h.stdout)
+	}
+	if c := h.api.callsTo("GET /v2/identity"); len(c) != 1 || c[0].Auth != "Bearer "+testAuthKey {
+		t.Fatalf("the auth key was not checked: %+v", c)
+	}
+	if c := h.api.callsTo("GET /v2/me"); len(c) != 0 {
+		t.Fatal("a use-only sign-in called a route for a person")
+	}
+}
+
+// What was asked for is what is stored, or nothing. An answer with other
+// keys is refused: each key it gave is revoked with itself, never stored,
+// and what was stored before stays.
+func TestLoginTakesOnlyTheKeysItAskedFor(t *testing.T) {
+	const newKey, newAuthKey = "oc_key_person_NEW789", "oc_auth_computer_NEW789"
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		answer string
+		revoke int // what the two revoke routes answer
+		// revoked are the keys that must be revoked, each with itself.
+		revokedAPIKey, revokedAuthKey bool
+		want                          string
+	}{
+		{name: "use-only, and the server also gave an API key", args: []string{"--use-only"}, answer: signInAnswer(newKey, newAuthKey),
+			revoke: 204, revokedAPIKey: true, revokedAuthKey: true, want: "nothing was saved and what it gave was revoked"},
+		{name: "use-only, and it cannot be revoked", args: []string{"--use-only"}, answer: signInAnswer(newKey, newAuthKey),
+			revoke: 500, revokedAPIKey: true, revokedAuthKey: true, want: "so nothing was saved"},
+		{name: "plain, and the server gave no API key", answer: signInAnswer("", newAuthKey),
+			revoke: 204, revokedAuthKey: true, want: "the server gave no API key"},
+		{name: "a server from before identities", answer: `{"status":"ok","api_key":"` + newKey + `","expires_at":null,"permissions":["manage"]}`,
+			revoke: 204, revokedAPIKey: true, want: "it is older than this onecli"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			storeSignIn(t, h, auth.SignIn{APIKey: testKey})
+			browserSignIn(h, tc.answer)
+			for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
+				h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.revoke) })
+			}
+			e := h.fails(exitcode.CodeError, exitcode.Error, append([]string{"login", "--no-open"}, tc.args...)...)
+			if !strings.Contains(e.Error, tc.want) {
+				t.Fatalf("error = %+v", e)
+			}
+			if (tc.revoke != 204) != strings.Contains(e.Action, "dashboard") {
+				t.Fatalf("action = %q", e.Action)
+			}
+			for route, key := range map[string]string{"DELETE /v2/me/key": newKey, "DELETE /v2/identity/auth-key": newAuthKey} {
+				calls := h.api.callsTo(route)
+				want := (route == "DELETE /v2/me/key" && tc.revokedAPIKey) || (route == "DELETE /v2/identity/auth-key" && tc.revokedAuthKey)
+				if (len(calls) == 1) != want || (want && calls[0].Auth != "Bearer "+key) {
+					t.Fatalf("%s calls = %+v, want one with the key it gave: %v", route, calls, want)
+				}
+			}
+			if stored(t, "api-key") != testKey || stored(t, "auth-key") != "" {
+				t.Fatal("the stored sign-in changed")
+			}
+			h.mustNotContain(newKey, newAuthKey)
+		})
+	}
+}
+
+// Signing in again sends the identity this computer was, so it stays one
+// identity. The server then revokes that identity's earlier auth keys
+// itself: the CLI revokes the replaced auth key, with that key, only when
+// the sign-in made another identity. The replaced API key is revoked with
+// itself either way.
+func TestLoginAgainKeepsTheIdentity(t *testing.T) {
+	const oldKey, oldAuthKey = "oc_key_person_OLD456", "oc_auth_computer_OLD456"
+	for _, tc := range []struct {
+		name string
+		// storedIdentity is the identity recorded before, and elsewhere
+		// says that sign-in was made at another API.
+		storedIdentity string
+		elsewhere      bool
+		wantHint       string
+		// selfRevoked says the CLI revokes the replaced auth key itself.
+		selfRevoked bool
+	}{
+		{name: "the identity is kept", storedIdentity: "idn_2", wantHint: "idn_2"},
+		{name: "the server made another identity", storedIdentity: "idn_gone", wantHint: "idn_gone", selfRevoked: true},
+		{name: "an auth key stored with no identity", selfRevoked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			storeSignIn(t, h, auth.SignIn{APIKey: oldKey, AuthKey: oldAuthKey, IdentityID: tc.storedIdentity})
+			start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
+			for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
+				h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+			}
+			h.ok("login", "--no-open")
+			if start.IdentityID != tc.wantHint {
+				t.Fatalf("identity_id = %q, want %q", start.IdentityID, tc.wantHint)
+			}
+			if c := h.api.callsTo("DELETE /v2/me/key"); len(c) != 1 || c[0].Auth != "Bearer "+oldKey {
+				t.Fatalf("the replaced API key was not revoked with itself: %+v", c)
+			}
+			c := h.api.callsTo("DELETE /v2/identity/auth-key")
+			if (len(c) == 1) != tc.selfRevoked || (tc.selfRevoked && c[0].Auth != "Bearer "+oldAuthKey) {
+				t.Fatalf("revokes of the replaced auth key = %+v, want by the CLI: %v", c, tc.selfRevoked)
+			}
+			if h.object()["previous_key_revoked"] != true {
+				t.Fatalf("login = %s", h.stdout)
+			}
+			if stored(t, "api-key") != testKey || stored(t, "auth-key") != testAuthKey || stored(t, "identity") != "idn_2" {
+				t.Fatal("the new sign-in was not stored")
+			}
+			h.mustNotContain(testKey, testAuthKey, oldKey, oldAuthKey)
+		})
+	}
+}
+
+// The identity recorded at one API is never sent to another: it is a hint
+// for the server that made it.
+func TestLoginSendsTheIdentityOnlyToItsOwnAPI(t *testing.T) {
+	h := ownerHarness(t)
+	store, err := auth.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(auth.SignIn{AuthKey: "oc_auth_computer_OLD456", IdentityID: "idn_elsewhere"}, "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
+	h.ok("login", "--no-open")
+	if start.IdentityID != "" {
+		t.Fatalf("identity_id = %q was sent to another API", start.IdentityID)
+	}
+}
+
+// --auth-key - stores an auth key made in the dashboard: one line of
+// standard input, checked as an identity's, with the identity it is of.
+func TestLoginWithAnAuthKeyFromStdin(t *testing.T) {
+	h := ownerHarness(t)
+	h.in = testVaultAuthKey + "\nnot read\n"
+	h.ok("login", "--auth-key", "-")
+	h.mustNotContain(testVaultAuthKey)
+	got := h.object()
+	if got["status"] != "ok" || got["manages"] != false || got["email"] != nil ||
+		string(mustJSON(t, got["identity"])) != `{"id":"idn_1","name":"ci-runner"}` || got["auth_key_expires_at"] != "2027-02-18T10:00:00Z" {
+		t.Fatalf("login = %s", h.stdout)
+	}
+	if stored(t, "auth-key") != testVaultAuthKey || stored(t, "identity") != "idn_1" || stored(t, "api-key") != "" {
+		t.Fatal("the auth key was not stored alone, with its identity")
+	}
+	if c := h.api.callsTo("GET /v2/identity"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
+		t.Fatalf("the auth key was not checked: %+v", c)
+	}
+	if len(h.api.allCalls()) != 1 {
+		t.Fatalf("calls = %+v", h.api.allCalls())
+	}
+}
+
+// Each flag takes its own kind of key and no other, from standard input
+// and never the command line. A key the server rejects is not stored.
+func TestLoginRefusesTheWrongKey(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		stdin string
+		code  string
+		calls int
+	}{
+		{name: "an API key as an auth key", args: []string{"--auth-key", "-"}, stdin: testKey, code: exitcode.CodeValidation},
+		{name: "a session token as an auth key", args: []string{"--auth-key", "-"}, stdin: testToken, code: exitcode.CodeValidation},
+		{name: "an auth key as an API key", args: []string{"--api-key", "-"}, stdin: testAuthKey, code: exitcode.CodeValidation},
+		{name: "a session token as an API key", args: []string{"--api-key", "-"}, stdin: testToken, code: exitcode.CodeValidation},
+		{name: "nothing on standard input", args: []string{"--auth-key", "-"}, code: exitcode.CodeValidation},
+		{name: "an auth key on the command line", args: []string{"--auth-key", testAuthKey}, code: exitcode.CodeValidation},
+		{name: "both flags", args: []string{"--auth-key", "-", "--api-key", "-"}, stdin: testAuthKey, code: exitcode.CodeValidation},
+		{name: "with --use-only", args: []string{"--auth-key", "-", "--use-only"}, stdin: testAuthKey, code: exitcode.CodeValidation},
+		{name: "with --no-open", args: []string{"--auth-key", "-", "--no-open"}, stdin: testAuthKey, code: exitcode.CodeValidation},
+		{name: "an auth key the server rejects", args: []string{"--auth-key", "-"}, stdin: "oc_auth_unknown_KEY000", code: exitcode.CodeError, calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.in = tc.stdin + "\n"
+			h.fails(tc.code, exitcode.Error, append([]string{"login"}, tc.args...)...)
+			h.mustNotContain(testKey, testAuthKey, testToken, "oc_auth_unknown_KEY000")
+			if len(h.api.allCalls()) != tc.calls {
+				t.Fatalf("calls = %+v, want %d", h.api.allCalls(), tc.calls)
+			}
+			for _, name := range []string{"api-key", "auth-key", "identity"} {
+				if stored(t, name) != "" {
+					t.Fatalf("%s was stored", name)
+				}
+			}
+		})
+	}
 }
 
 func TestLoginWithAKeyFromStdin(t *testing.T) {
@@ -164,11 +448,11 @@ func TestLoginWithAKeyFromStdin(t *testing.T) {
 		t.Fatalf("the key was not checked: %+v", c)
 	}
 
-	h.ok("logout")
-	if _, err := os.Stat(storedKeyFile(t)); !os.IsNotExist(err) {
-		t.Fatal("logout left the key")
+	// A stored API key and no identity: the computer starts agent sessions
+	// as the person, by hand.
+	if got := h.object(); got["identity"] != nil || got["manages"] != true || stored(t, "auth-key") != "" {
+		t.Fatalf("login = %s", h.stdout)
 	}
-	h.ok("logout") // none stored is fine
 }
 
 func TestLoginRefusals(t *testing.T) {
@@ -219,19 +503,20 @@ func TestLoginInTheBrowser(t *testing.T) {
 		wantNote string
 	}{
 		{name: "pending then ok", session: cliSession, opened: true, wantNote: "Your browser opens in a moment. Check that the page shows this code:\n\n    abcd-ef01\n\nBrowser did not open? Use this link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
-			polls: []string{`{"status":"pending"}`, `{"status":"pending"}`, `{"status":"ok","api_key":"` + testKey + `"}`}},
+			polls: []string{`{"status":"pending"}`, `{"status":"pending"}`, signInAnswer(testKey, testAuthKey)}},
 		{name: "no open only prints", session: cliSession, args: []string{"--no-open"}, wantNote: "Open the sign-in link below. Check that the page shows this code:\n\n    abcd-ef01\n\nSign-in link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
-			polls: []string{`{"status":"ok","api_key":"` + testKey + `"}`}},
+			polls: []string{signInAnswer(testKey, testAuthKey)}},
 		{name: "no browser starts", session: cliSession, openErr: errors.New("no xdg-open"), wantNote: "http://localhost:1/auth/cli?code=abcdef0123456789\nNo browser could be opened here. Open the sign-in link above.\n",
-			polls: []string{`{"status":"ok","api_key":"` + testKey + `"}`}},
+			polls: []string{signInAnswer(testKey, testAuthKey)}},
 		// The wait for the person can last minutes. A connection lost in the
 		// middle is not an answer: the wait goes on, and says so once.
 		{name: "a lost connection is ridden out", session: cliSession, opened: true, wantNote: "Lost the connection to OneCLI. Still waiting: trying again\n",
-			polls: []string{dropConnection, dropConnection, `{"status":"ok","api_key":"` + testKey + `"}`}},
+			polls: []string{dropConnection, dropConnection, signInAnswer(testKey, testAuthKey)}},
 		{name: "expired", session: cliSession, polls: []string{`{"status":"expired"}`}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
 		{name: "times out", session: cliSession, polls: []string{`{"status":"pending"}`}, args: []string{"--timeout", "1s"}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
 		{name: "unknown status", session: cliSession, polls: []string{`{"status":"weird"}`}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
-		{name: "a bad key", session: cliSession, polls: []string{`{"status":"ok","api_key":"nope"}`}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
+		{name: "a bad API key", session: cliSession, polls: []string{signInAnswer("nope", testAuthKey)}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
+		{name: "a bad auth key", session: cliSession, polls: []string{signInAnswer(testKey, "oc_key_not_an_auth_key")}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
 		{name: "a link that is not http", session: `{"code":"c","auth_url":"file:///etc/passwd"}`, polls: []string{`{"status":"pending"}`}, code: exitcode.CodeError, exit: exitcode.Error},
 		{name: "no code", session: `{"code":"","auth_url":"http://x/auth/cli"}`, polls: []string{`{"status":"pending"}`}, code: exitcode.CodeError, exit: exitcode.Error},
 	}
@@ -270,9 +555,8 @@ func TestLoginInTheBrowser(t *testing.T) {
 				if h.object()["email"] != "ada@example.com" {
 					t.Fatalf("login = %s", h.stdout)
 				}
-				data, _ := os.ReadFile(storedKeyFile(t))
-				if string(data) != testKey {
-					t.Fatal("the key was not stored")
+				if stored(t, "api-key") != testKey || stored(t, "auth-key") != testAuthKey {
+					t.Fatal("the keys were not stored")
 				}
 			}
 			if (len(h.opened) == 1) != tc.opened {
@@ -284,14 +568,14 @@ func TestLoginInTheBrowser(t *testing.T) {
 			if n := strings.Count(h.stderr.String(), "trying again"); n > 1 {
 				t.Fatalf("said it is trying again %d times", n)
 			}
-			h.mustNotContain(testKey)
+			h.mustNotContain(testKey, testAuthKey)
 		})
 	}
 }
 
 // The sign-in says which agent runs it, so the dashboard can name the key
 // "Dana's Claude": --kind first, else the one guessed from the environment,
-// else nothing at all.
+// else nothing at all. It always names the computer.
 func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 	cases := []struct {
 		name string
@@ -299,10 +583,9 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 		args []string
 		want string
 	}{
-		{name: "guessed from Claude Code", env: "CLAUDECODE", want: `{"kind":"claude"}`},
-		{name: "--kind wins", env: "CLAUDECODE", args: []string{"--kind", "codex"}, want: `{"kind":"codex"}`},
-		{name: "unknown sends no body", want: ""},
-		{name: "--use-only asks for a use-only key", args: []string{"--use-only"}, want: `{"use_only":true}`},
+		{name: "guessed from Claude Code", env: "CLAUDECODE", want: "claude"},
+		{name: "--kind wins", env: "CLAUDECODE", args: []string{"--kind", "codex"}, want: "codex"},
+		{name: "unknown sends no kind"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -310,91 +593,28 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 			if tc.env != "" {
 				t.Setenv(tc.env, "1")
 			}
-			var got string
-			h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				got = strings.TrimSpace(string(body))
-				_, _ = w.Write([]byte(`{"code":"abcdef0123456789","auth_url":"http://localhost:1/auth/cli?code=abcdef0123456789"}`))
-			})
-			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"status":"ok","api_key":"` + testKey + `","permissions":["use"]}`))
-			})
+			start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
 			h.ok(append([]string{"login", "--no-open"}, tc.args...)...)
-			if got != tc.want {
-				t.Fatalf("session body = %q, want %q", got, tc.want)
+			if start.Kind != tc.want || start.ComputerName != machineName() {
+				t.Fatalf("the sign-in said %+v, want kind %q", *start, tc.want)
+			}
+			// Nothing is sent that the sign-in does not have: no empty field.
+			raw := h.api.callsTo("POST /v1/auth/cli/session")[0].Raw
+			if strings.Contains(raw, `""`) || strings.Contains(raw, "use_only") || strings.Contains(raw, "identity_id") {
+				t.Fatalf("session body = %s", raw)
 			}
 		})
 	}
 }
 
-// --use-only gives a key that can only use vaults, or nothing: a wider key
-// is revoked with itself and never stored, and the key held before stays.
-func TestLoginUseOnlyTakesNoWiderKey(t *testing.T) {
-	const newKey = "oc_key_person_NEW789"
-	for _, tc := range []struct {
-		name   string
-		perms  string
-		revoke int // what DELETE /v2/me/key answers
-		ok     bool
-		want   string
-	}{
-		{name: "the server made one", perms: `,"permissions":["use"]`, ok: true},
-		{name: "a key that can manage", perms: `,"permissions":["use","manage"]`, revoke: 204, want: "nothing was saved and the key was revoked"},
-		{name: "no permissions said", revoke: 204, want: "nothing was saved and the key was revoked"},
-		{name: "and it cannot be revoked", perms: `,"permissions":["manage"]`, revoke: 500, want: "so nothing was saved"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := ownerHarness(t)
-			h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(cliSession))
-			})
-			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(`{"status":"ok","api_key":"` + newKey + `"` + tc.perms + `}`))
-			})
-			h.api.on("GET /v2/me", func(w http.ResponseWriter, _ *http.Request) {
-				writeJSON(w, 200, map[string]any{"user": map[string]any{"id": "usr_1", "email": "dana@example.com"}})
-			})
-			h.api.on("DELETE /v2/me/key", func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.revoke)
-			})
-			before, _ := os.ReadFile(storedKeyFile(t))
-			if tc.ok {
-				h.ok("login", "--no-open", "--use-only")
-				if h.object()["use_only"] != true {
-					t.Fatalf("use_only missing: %s", h.stdout)
-				}
-				if data, _ := os.ReadFile(storedKeyFile(t)); string(data) != newKey {
-					t.Fatal("the use-only key was not stored")
-				}
-				return
-			}
-			e := h.fails(exitcode.CodeError, exitcode.Error, "login", "--no-open", "--use-only")
-			if !strings.Contains(e.Error, "can do more than use vaults") || !strings.Contains(e.Error, tc.want) {
-				t.Fatalf("error = %+v", e)
-			}
-			if (tc.revoke != 204) != strings.Contains(e.Action, "dashboard") {
-				t.Fatalf("action = %q", e.Action)
-			}
-			calls := h.api.callsTo("DELETE /v2/me/key")
-			if len(calls) != 1 || calls[0].Auth != "Bearer "+newKey {
-				t.Fatalf("revoke calls = %+v, want one with the new key", calls)
-			}
-			if after, _ := os.ReadFile(storedKeyFile(t)); string(after) != string(before) {
-				t.Fatal("the stored key changed")
-			}
-			h.mustNotContain(newKey)
-		})
-	}
-}
-
-// A new sign-in revokes the key this terminal held before, with that key,
+// A new sign-in revokes the key this computer held before, with that key,
 // once the new one is stored: the server ends it only when onecli login
 // made it, so a computer holds one login key. Any refusal leaves it as it
 // is; only a failure the person can act on is a warning, and the sign-in
 // still works.
 func TestLoginRevokesTheKeyItReplaces(t *testing.T) {
 	const oldKey = "oc_key_person_OLD456"
-	const warning = "could not revoke the key this terminal had before"
+	const warning = "could not revoke the API key this computer held"
 	for _, tc := range []struct {
 		name   string
 		stored string
@@ -482,13 +702,21 @@ func TestLoginRefusesKindWithAnAPIKey(t *testing.T) {
 	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--api-key", "-", "--kind", "codex")
 }
 
-// A dry run shows the kind it would send, guessed or given.
-func TestLoginDryRunShowsTheKind(t *testing.T) {
+// A dry run shows the sign-in it would start, with the kind guessed or
+// given, and sends nothing. For a key to store it does not read the key.
+func TestLoginDryRunShowsWhatItWouldSend(t *testing.T) {
 	h := ownerHarness(t)
+	storeSignIn(t, h, auth.SignIn{AuthKey: testAuthKey, IdentityID: "idn_2"})
 	t.Setenv("CLAUDECODE", "1")
-	h.ok("login", "--dry-run")
+	h.ok("login", "--dry-run", "--use-only")
 	payload, _ := h.object()["payload"].(map[string]any)
-	if payload["kind"] != "claude" {
-		t.Fatalf("dry-run payload = %v, want kind claude", payload)
+	request, _ := payload["request"].(map[string]any)
+	body, _ := request["body"].(map[string]any)
+	if payload["browser"] != true || request["path"] != "/v1/auth/cli/session" || body["kind"] != "claude" ||
+		body["use_only"] != true || body["identity_id"] != "idn_2" {
+		t.Fatalf("dry-run payload = %v", payload)
+	}
+	if len(h.api.allCalls()) != 0 {
+		t.Fatalf("a dry run called the API: %+v", h.api.allCalls())
 	}
 }

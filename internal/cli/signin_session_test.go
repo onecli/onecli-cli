@@ -41,6 +41,8 @@ type signInSessions struct {
 	// session ids.
 	started         []map[string]any
 	ended, extended []string
+	// starters holds the key each start carried, in order.
+	starters []string
 	// live holds the names of the sessions a start answered 201 for.
 	live []string
 	// status is what a read of a session answers.
@@ -86,7 +88,9 @@ func (s *signInSessions) vaults() []string {
 
 // sessionHarness is a person signed in with testKey and no agent session
 // here, in an empty working folder, against an API that serves the vaults
-// and starts agent sessions with the token testRunToken.
+// and starts agent sessions with the token testRunToken. The API takes
+// testAuthKey on the same routes, as it does for an identity: a test sets
+// h.authKey to hold one.
 func sessionHarness(t *testing.T, vaults []api.Vault) (*harness, *signInSessions) {
 	t.Helper()
 	sessionHome(t)
@@ -98,7 +102,9 @@ func sessionHarness(t *testing.T, vaults []api.Vault) (*harness, *signInSessions
 		return time.Now().Add(time.Duration(seconds) * time.Second).UTC().Format(time.RFC3339)
 	}
 	mux := http.NewServeMux()
-	handle := func(pattern string, fn http.HandlerFunc) { mux.HandleFunc(pattern, bearer(testKey, fn)) }
+	handle := func(pattern string, fn http.HandlerFunc) {
+		mux.HandleFunc(pattern, bearerOf([]string{testKey, testAuthKey}, fn))
+	}
 	handle("GET /v2/vaults", func(w http.ResponseWriter, r *http.Request) {
 		data := vaults
 		if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && n < len(data) {
@@ -120,6 +126,7 @@ func sessionHarness(t *testing.T, vaults []api.Vault) (*harness, *signInSessions
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		s.mu.Lock()
 		s.started = append(s.started, b)
+		s.starters = append(s.starters, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		n := len(s.started)
 		name, _ := b["name"].(string)
 		refused := s.uniqueNames && (slices.Contains(s.taken, name) || slices.Contains(s.live, name))
@@ -765,7 +772,7 @@ func TestRefusedBecauseTheSessionIsPausedKeepsItAndStartsNothing(t *testing.T) {
 	if up, err := src.Upstream(t.Context()); err != nil || up.Auth != refused.Auth {
 		t.Fatalf("the run no longer offers its own session: %v", err)
 	}
-	want := "onecli: the agent session on vault Team is paused: you can no longer use this vault. It works again when you can. Ask for access, or use a vault you can use\n"
+	want := "onecli: the agent session on vault Team is paused: what started it cannot use this vault now (its identity is paused, or its person can no longer use the vault). It works again when it can, and nothing new is started\n"
 	if warn.String() != want {
 		t.Fatalf("stderr %q", warn.String())
 	}
@@ -891,7 +898,7 @@ func TestRefusedWithAStoppedKeyStopsWithOneLine(t *testing.T) {
 	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
 		t.Fatalf("kept calling the API: %+v", calls)
 	}
-	if got := warn.String(); got != "onecli: your sign-in stopped working for vault Team: run onecli login\n" {
+	if got := warn.String(); got != "onecli: your sign-in stopped working for vault Team: run 'onecli login'\n" {
 		t.Fatalf("stderr %q", got)
 	}
 }

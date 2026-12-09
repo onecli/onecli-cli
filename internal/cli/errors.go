@@ -8,6 +8,8 @@ import (
 	"os"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/spf13/cobra"
@@ -20,9 +22,13 @@ type cliError struct {
 	exit   int
 	msg    string
 	action string
+	// cause is the API's answer the error was made from, when it was.
+	cause error
 }
 
 func (e *cliError) Error() string { return e.msg }
+
+func (e *cliError) Unwrap() error { return e.cause }
 
 // exitStatus ends the CLI with a child's exit code and writes nothing.
 type exitStatus struct{ code int }
@@ -98,8 +104,8 @@ func isPaused(err error) bool {
 	return ok && e.StatusCode == http.StatusUnauthorized && e.Code == sessionPausedCode
 }
 
-// ownerFail maps an error from a person's calls onto a CLI error: a 401
-// means signing in again.
+// ownerFail maps an error from a call made with a key (a person's or an
+// identity's) onto a CLI error: a 401 means the key no longer works.
 func ownerFail(err error) error {
 	if e, ok := errors.AsType[*sessionapi.Error](err); ok {
 		return answerFail(e.StatusCode, e.Message, e.RetryAfter, actionSignIn)
@@ -110,10 +116,55 @@ func ownerFail(err error) error {
 	return err
 }
 
-// apiFail maps an answer to a person's call onto a CLI error: a 401 means
-// signing in again.
+// The reasons the API names when it refuses an identity's auth key (403).
+const (
+	// issueIdentityPaused: the identity is paused. Not for good: the same
+	// key works again when it is turned on.
+	issueIdentityPaused = "identity_paused"
+	// issueIdentityNotAllowed: the call is one only a person may make.
+	issueIdentityNotAllowed = "identity_not_allowed"
+)
+
+// apiFail maps an answer to a call made with a key onto a CLI error. A
+// 401 means the key no longer works: the next step depends on where the
+// key came from. A refusal of an identity says what an identity can do
+// about it.
 func apiFail(e *api.APIError) error {
-	return answerFail(e.StatusCode, e.Message, e.RetryAfter, actionSignIn)
+	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, refusedKeyAction())
+	ce.cause = e
+	switch {
+	case e.StatusCode != http.StatusForbidden:
+	case e.HasIssue(issueIdentityPaused):
+		ce.action = "it works again when the identity is turned on: 'onecli identities resume <identity>', or the dashboard"
+	case e.HasIssue(issueIdentityNotAllowed):
+		ce.action = actionManageAsPerson
+	}
+	return ce
+}
+
+// actionManageAsPerson is the next step when an identity's auth key was
+// used for what only a person may do.
+const actionManageAsPerson = "an identity only starts agent sessions. To manage, sign in as a person: 'onecli login'"
+
+// identityPaused reports whether err is the API refusing the auth key of
+// a paused identity.
+func identityPaused(err error) bool {
+	e, ok := errors.AsType[*api.APIError](err)
+	return ok && e.StatusCode == http.StatusForbidden && e.HasIssue(issueIdentityPaused)
+}
+
+// refusedKeyAction is the next step after the API refused this run's key
+// as unknown (401). A key the environment holds is the whole sign-in of
+// the run, and signing in does not replace it.
+func refusedKeyAction() string {
+	env := auth.FromEnv()
+	switch {
+	case env.AuthKey != "":
+		return deadKeyAction(config.AuthKeyVar)
+	case env.APIKey != "":
+		return deadKeyAction(config.APIKeyVar)
+	}
+	return actionSignIn
 }
 
 // answerFail maps a call the server refused onto its code, its exit code

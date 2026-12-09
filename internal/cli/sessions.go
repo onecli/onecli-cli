@@ -18,6 +18,7 @@ var sessionsTable = output.Table(
 	output.Column{Title: "Vault", Key: "vault_name"},
 	output.Column{Title: "Services", Key: "service_count"},
 	output.Column{Title: "Status", Key: "status"},
+	output.Column{Title: "Started by", Key: "started_by.by"},
 	output.Column{Title: "Ends", Key: "expires_at", Time: true},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
 ).Empty("No agent sessions. Start one: onecli sessions create --vault <vault> --services all")
@@ -32,7 +33,8 @@ var sessionDetail = output.Detail(
 	output.Column{Title: "Runtime", Key: "runtime"},
 	output.Column{Title: "Provider", Key: "provider"},
 	output.Column{Title: "Started via", Key: "started_by.via"},
-	output.Column{Title: "Started by", Key: "started_by.person"},
+	output.Column{Title: "Started by", Key: "started_by.by"},
+	output.Column{Title: "Its person", Key: "started_by.person"},
 	output.Column{Title: "Created", Key: "created_at", Time: true},
 	output.Column{Title: "Ends", Key: "expires_at", Time: true},
 	output.Column{Title: "Ended", Key: "ended_at", Time: true},
@@ -41,11 +43,7 @@ var sessionDetail = output.Detail(
 	r, _ := v.(sessionOut)
 	paused := ""
 	if r.Status == sessionPaused {
-		var by *api.SessionStarter
-		if r.StartedBy != nil {
-			by = &api.SessionStarter{Person: r.StartedBy.Person}
-		}
-		paused = st.Yellow("Paused: "+pausedWords(by)) + "\n"
+		paused = st.Yellow("Paused: "+pausedWords(r.StartedBy)) + "\n"
 	}
 	return paused + sessionServicesFooter(r, st)
 })
@@ -81,12 +79,19 @@ func sessionServicesFooter(r sessionOut, st output.Style) string {
 }
 
 // sessionPaused is the status of a session that is not over and whose
-// token does not work now: the person who started it can no longer use the
-// vault. The others are live, expired and ended.
+// token does not work now: what started it cannot use the vault now. The
+// others are live, expired and ended.
 const sessionPaused = "paused"
 
-// pausedWords says a paused session to a person, in the server's words.
-func pausedWords(by *api.SessionStarter) string {
+// pausedWords says to a person why a session is paused. The session's own
+// answer gives every starter one reason, so an agent cannot learn what
+// started it: the reason is read here from the starter. An identity that
+// is paused pauses its sessions. Else the person behind the session (its
+// starter, or its computer's person) can no longer use the vault.
+func pausedWords(by *sessionStarterOut) string {
+	if by != nil && by.Identity != nil && by.Identity.Paused {
+		return "the identity " + output.Clean(by.Identity.Name) + " is paused. It works again when the identity is turned on."
+	}
 	who := "the person who started it"
 	if by != nil && by.Person != nil && *by.Person != "" {
 		who = output.Clean(*by.Person)
@@ -106,7 +111,11 @@ the token.
 A session lives until its end date, or until someone ends it. An ended
 session never comes back: start a new one. While it lives you can rename
 it, move its end date, and add or remove services. Its agent can only ask
-for those (see 'onecli requests').`
+for those (see 'onecli requests').
+
+A session is started by an identity (this computer after 'onecli login',
+or the identity an auth key is of) or by a person's API key. An auth key
+sees, changes and ends the sessions its identity started, and no others.`
 	cmd.Example = `  onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions list --vault Production
   onecli sessions services add <session> github
@@ -129,11 +138,12 @@ func newSessionsListCmd(f *Factory) *cobra.Command {
 		Use:   "list",
 		Short: "List agent sessions on your vaults",
 		Long: "List the agent sessions on the vaults you can use: the ones that are not\n" +
-			"over, unless --status says otherwise. A status of paused is not over:\n" +
-			"the person who started the session can no longer use its vault, and its\n" +
-			"token works again when they can. --status ended lists the ones that are\n" +
-			"over: ended by someone, or past their end date (their status reads\n" +
-			"expired).\n" +
+			"over, unless --status says otherwise. A computer that holds an auth key\n" +
+			"alone lists the sessions its identity started. A status of paused is not\n" +
+			"over: what started the session cannot use its vault now (its identity is\n" +
+			"paused, or its person can no longer use the vault), and its token works\n" +
+			"again when it can. --status ended lists the ones that are over: ended by\n" +
+			"someone, or past their end date (their status reads expired).\n" +
 			"They stay listed for 30 days. --service keeps the sessions that were\n" +
 			"given one service, named by its id (see 'onecli vaults services list').\n" + vaultArgHelp,
 		Example: `  onecli sessions list
@@ -156,7 +166,7 @@ func newSessionsListCmd(f *Factory) *cobra.Command {
 				}
 				q.Set("service", service)
 			}
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}
@@ -192,7 +202,7 @@ func newSessionsGetCmd(f *Factory) *cobra.Command {
 			if err := checkID(args[0]); err != nil {
 				return err
 			}
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}
@@ -308,7 +318,7 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	client, err := f.ownerClient()
+	client, err := f.starterClient()
 	if err != nil {
 		return err
 	}
@@ -350,7 +360,7 @@ func changedSession(what func(sessionOut) string) output.View {
 
 // changeSession sends one change to a live session and prints it after.
 func changeSession(cmd *cobra.Command, f *Factory, id string, change api.SessionChange, dryRun bool, view output.View) error {
-	client, err := f.ownerClient()
+	client, err := f.readerClient()
 	if err != nil {
 		return err
 	}
@@ -487,7 +497,7 @@ func newSessionsServiceCmd(f *Factory, add bool) *cobra.Command {
 			if err := checkID(id); err != nil {
 				return err
 			}
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}
@@ -554,7 +564,7 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			if err := checkID(id); err != nil {
 				return err
 			}
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}

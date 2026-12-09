@@ -12,7 +12,7 @@ var keysTable = output.Table(
 	output.Column{Title: "Created", Key: "created_at", Time: true},
 	output.Column{Title: "Expires", Key: "expires_at", Time: true},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
-).Empty("No API keys. Sign in to get one for this terminal: onecli login")
+).Empty("No API keys. Sign in to get one for this computer: onecli login")
 
 var keyDetail = output.Detail(
 	output.Column{Title: "Name", Key: "name"},
@@ -25,9 +25,13 @@ var keyDetail = output.Detail(
 )
 
 // keysLong says why there is no `keys create`.
-const keysLong = `See and revoke your API keys. Never a key's value: it is shown once, when
-the key is made, and never again. 'onecli login' makes a key for this
-terminal; other keys are made in the dashboard, in Settings > API keys.`
+const keysLong = `See and revoke your API keys: the keys that manage OneCLI as you. Never
+a key's value: it is shown once, when the key is made, and never again.
+'onecli login' makes one for this computer. Other keys are made in the
+dashboard, in Settings > API keys.
+
+An auth key (oc_auth_...) is another thing: it belongs to an identity and
+only starts agent sessions. See 'onecli identities keys'.`
 
 func newKeysCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("keys", "See and revoke your API keys")
@@ -88,8 +92,8 @@ func newKeysRevokeCmd(f *Factory) *cobra.Command {
 		Use:   "revoke <key>",
 		Short: "Revoke an API key",
 		Long: `Revoke an API key for good: every call made with it fails from now on.
-Use it to cut off a leaked key. Revoking the key this terminal uses signs
-you out.
+Use it to cut off a leaked key. Revoking the key this computer uses stops
+it managing: 'onecli login' gets a new one.
 
 It asks first. Where no one can be asked, it needs --yes.`,
 		Example: `  onecli keys revoke <key>
@@ -125,4 +129,8 @@ It asks first. Where no one can be asked, it needs --yes.`,
 }
 
 // makeKeyAction is the next step wherever the CLI cannot make a key itself.
-const makeKeyAction = "run 'onecli login' (a key for this terminal), or make one in the dashboard, in Settings > API keys"
+const makeKeyAction = "run 'onecli login' (keys for this computer), or make an API key in the dashboard, in Settings > API keys"
+
+// makeAuthKeyAction is that step for an identity's auth key.
+const makeAuthKeyAction = "make a new auth key for the identity: onecli identities keys create <identity> --name <name>, " +
+	"or in the dashboard, on the vault's Identities page"

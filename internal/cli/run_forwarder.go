@@ -36,7 +36,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
@@ -51,7 +50,7 @@ const (
 
 // forwarderSettings is what `onecli run` hands a helper. It holds what
 // the agent must not get: a session's token, the forwarder's password,
-// the person's key. So it goes down the helper's standard input, read
+// a key of the sign-in. So it goes down the helper's standard input, read
 // once and closed, and never in its environment or its arguments: any
 // process of the same user can read those of another (sysctl
 // KERN_PROCARGS2 on macOS, /proc/<pid>/environ on Linux), from inside the
@@ -65,8 +64,8 @@ type forwarderSettings struct {
 	RunHandle string `json:"run_handle,omitempty"`
 	// Password is what the session forwarder asks of its callers.
 	Password string `json:"password,omitempty"`
-	// Key is the person's key the session forwarder keeps its session
-	// alive with.
+	// Key is the key that started the session forwarder's session, which
+	// it keeps the session alive with: an auth key, or an API key.
 	Key string `json:"key,omitempty"`
 	// Session is the session the session forwarder keeps alive.
 	Session *forwarderSession `json:"session,omitempty"`
@@ -98,15 +97,16 @@ func readForwarderSettings(in io.Reader) (forwarderSettings, error) {
 	return s, nil
 }
 
-// helperEnv is the environment of a helper: this process's, without the
-// person's key, and without any variable whose value holds a session
+// helperEnv is the environment of a helper: this process's, without any
+// variable that holds a key, and without any whose value holds a session
 // token (a proxy URL from agent.env carries one) or one of secrets. What
 // the helper needs of those it gets in its settings.
 func helperEnv(environ, secrets []string) []string {
+	environ = stripKeys(environ)
 	out := make([]string, 0, len(environ))
 	for _, kv := range environ {
-		name, value, _ := strings.Cut(kv, "=")
-		if name == config.APIKeyVar || strings.Contains(value, sessionenv.TokenPrefix) ||
+		_, value, _ := strings.Cut(kv, "=")
+		if strings.Contains(value, sessionenv.TokenPrefix) ||
 			slices.ContainsFunc(secrets, func(s string) bool { return strings.Contains(value, s) }) {
 			continue
 		}
