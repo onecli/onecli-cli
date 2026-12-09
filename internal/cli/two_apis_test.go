@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/testnet"
 )
 
 // seenAt lists the calls that came in by door, as "METHOD path".
@@ -130,91 +133,181 @@ func TestTheFilesSessionIsAskedOfTheFilesAPI(t *testing.T) {
 	}
 }
 
-// A session's token is good only at the API that issued it, and the CLI
-// cannot know that API unless it is named. A token with no API named
-// anywhere (not ONECLI_API_HOST, not a config with api-host, not an
-// agent.env that holds this token and names its API) is refused before
-// any call: otherwise it would go to the hosted API, and a self-hosted
-// session's token would be sent to a server that never issued it.
-func TestATokenThatNamesNoAPIIsSentNowhere(t *testing.T) {
+// hostedAPI is the hosted API, where calls go when no API is named.
+const hostedAPI = "https://api.onecli.sh"
+
+// setConfigAPI names host as api-host in the config file of this test's home.
+func setConfigAPI(t *testing.T, host string) {
+	t.Helper()
+	if err := config.SetConfigValue("api-host", host); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A session token with no API named beside it goes where a key goes:
+// ONECLI_API_HOST, else api-host in the config file, else a stored
+// sign-in's API, else the hosted API. Here the config file names the
+// stand-in session API, so the calls must reach it with the token.
+func TestATokenWithNoAPINamedGoesWhereAKeyGoes(t *testing.T) {
 	cases := []struct {
 		name  string
 		args  []string
-		stdin string
-		// shell says the token is in ONECLI_AGENT_TOKEN.
-		shell bool
+		route string
 	}{
-		{name: "status", args: []string{"status"}, shell: true},
-		{name: "services", args: []string{"services"}, shell: true},
-		{name: "check", args: []string{"check", "GET", "https://api.github.com/user"}, shell: true},
-		{name: "request", args: []string{"request", "svc_2", "--no-wait"}, shell: true},
-		{name: "exec", args: []string{"exec", "--", "true"}, shell: true},
-		{name: "run", args: []string{"run", "--", "sh"}, shell: true},
-		{name: "attach", args: []string{"attach", "claude"}, shell: true},
-		{name: "disconnect", args: []string{"disconnect"}, shell: true},
-		{name: "connect --from-env", args: []string{"connect", "--from-env"}, shell: true},
-		{name: "connect --token -", args: []string{"connect", "--token", "-"}, stdin: testToken + "\n"},
+		{name: "connect --from-env", args: []string{"connect", "--from-env"}, route: "GET /v2/agent-sessions/me"},
+		{name: "status", args: []string{"status"}, route: "GET /v2/agent-sessions/me"},
+		{name: "disconnect", args: []string{"disconnect"}, route: "DELETE /v2/agent-sessions/me"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionHome(t)
-			if tc.shell {
-				t.Setenv(sessionenv.TokenVar, testToken)
-			}
+			t.Setenv(sessionenv.TokenVar, testToken)
 			h := newHarness(t)
-			h.noAPINamed, h.in = true, tc.stdin
-			e := h.fails(exitcode.CodeValidation, exitcode.Error, tc.args...)
-			if e.Error != "This token names no API." || !strings.Contains(e.Action, "set ONECLI_API_HOST to the API that issued it") {
-				t.Fatalf("error = %+v", e)
+			setConfigAPI(t, h.api.sessionSrv.URL)
+			f := realHosts(h)
+			if code := Run(t.Context(), f, tc.args); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr)
 			}
-			if calls := h.api.allCalls(); len(calls) != 0 {
-				t.Fatalf("calls were made with a token that names no API: %+v", calls)
+			found := false
+			for _, c := range h.api.seenAt(doorSession) {
+				if c.Method+" "+c.Path == tc.route && c.Auth == "Bearer "+testToken {
+					found = true
+				}
 			}
-			if len(h.execed) != 0 {
-				t.Fatal("a command was started")
+			if !found {
+				t.Fatalf("the config's API saw no %s with the token: %+v", tc.route, h.api.allCalls())
 			}
-			h.mustNotContain(testToken)
 		})
 	}
+}
 
-	// agent.env names the API of the token it holds: that is named.
-	t.Run("agent.env names its API", func(t *testing.T) {
+// With no API named anywhere, a session token goes to the hosted API.
+// The tests never reach it: the loopback guard refuses the dial, so the
+// proof is the client's address and that refusal, not a real call.
+func TestATokenWithNoAPINamedAtAllGoesToTheHostedAPI(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	f := realHosts(h)
+	if got := f.SessionAPI().BaseURL(); got != hostedAPI {
+		t.Fatalf("the session client is for %q, want the hosted API", got)
+	}
+	code := Run(t.Context(), f, []string{"status"})
+	if code == 0 || !strings.Contains(h.stderr.String(), testnet.Refusal) {
+		t.Fatalf("exit %d, want the guard's refusal: %s", code, h.stderr)
+	}
+	if calls := h.api.allCalls(); len(calls) != 0 {
+		t.Fatalf("a stand-in was called: %+v", calls)
+	}
+}
+
+// agent.env that names a self-hosted API and holds the token in use
+// sends that token to its own API: not to the config's, not to the
+// hosted one.
+func TestAFilesTokenStillGoesToTheFilesAPI(t *testing.T) {
+	_, dir := sessionHome(t)
+	h := newHarness(t)
+	setConfigAPI(t, h.api.srv.URL)
+	if _, err := sessionenv.Write(dir, sessionenv.Settings{
+		SessionID: "ses_1", VaultID: "vlt_1", Token: testToken, APIHost: h.api.sessionSrv.URL,
+		Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, sessionenv.CAFileName),
+		BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f := realHosts(h)
+	if got := f.SessionAPI().BaseURL(); got != h.api.sessionSrv.URL {
+		t.Fatalf("the session client is for %q, want agent.env's API", got)
+	}
+	if code := Run(t.Context(), f, []string{"status"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if !carried(h.api.seenAt(doorSession), testToken) {
+		t.Fatalf("agent.env's API did not see its token: %+v", h.api.allCalls())
+	}
+	if carried(h.api.seenAt(doorPerson), testToken) {
+		t.Fatal("the config's API saw agent.env's token")
+	}
+}
+
+// A token set by hand that is not agent.env's goes to the config's API,
+// or the hosted one, and never to the API of a leftover agent.env.
+func TestAHandSetTokenNeverGoesToALeftoverFilesAPI(t *testing.T) {
+	setup := func(t *testing.T) (*harness, *[]string) {
 		_, dir := sessionHome(t)
-		h := newHarness(t)
-		h.noAPINamed = true
+		var fileAPI []string
+		own := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fileAPI = append(fileAPI, r.Method+" "+r.URL.Path)
+			w.WriteHeader(500)
+		}))
+		t.Cleanup(own.Close)
 		if _, err := sessionenv.Write(dir, sessionenv.Settings{
-			SessionID: "ses_1", VaultID: "vlt_1", Token: testToken, APIHost: h.api.sessionSrv.URL,
+			SessionID: "ses_1", VaultID: "vlt_1", Token: testRunToken, APIHost: own.URL,
 			Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, sessionenv.CAFileName),
 			BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
 		}); err != nil {
 			t.Fatal(err)
 		}
-		h.ok("status")
-		// Another token in the shell is not the file's: the file's API
-		// does not speak for it.
-		t.Setenv(sessionenv.TokenVar, testRunToken)
-		before := len(h.api.allCalls())
-		h.fails(exitcode.CodeValidation, exitcode.Error, "status")
-		if len(h.api.allCalls()) != before {
-			t.Fatal("a call was made with the shell's token")
+		t.Setenv(sessionenv.TokenVar, testToken)
+		return newHarness(t), &fileAPI
+	}
+	t.Run("config names an API", func(t *testing.T) {
+		h, fileAPI := setup(t)
+		setConfigAPI(t, h.api.sessionSrv.URL)
+		if code := Run(t.Context(), realHosts(h), []string{"status"}); code != 0 {
+			t.Fatalf("exit %d: %s", code, h.stderr)
+		}
+		if !carried(h.api.seenAt(doorSession), testToken) {
+			t.Fatalf("the config's API did not see the token: %+v", h.api.allCalls())
+		}
+		if len(*fileAPI) != 0 {
+			t.Fatalf("the leftover agent.env's API was called: %v", *fileAPI)
 		}
 	})
+	t.Run("nothing named", func(t *testing.T) {
+		h, fileAPI := setup(t)
+		if got := realHosts(h).SessionAPI().BaseURL(); got != hostedAPI {
+			t.Fatalf("the session client is for %q, want the hosted API", got)
+		}
+		if len(*fileAPI) != 0 {
+			t.Fatalf("the leftover agent.env's API was called: %v", *fileAPI)
+		}
+	})
+}
 
-	// Removing only what is here sends nothing, so it needs no API.
-	t.Run("disconnect --local-only", func(t *testing.T) {
-		_, dir := sessionHome(t)
-		writeEnvFile(t, dir)
-		h := newHarness(t)
-		h.noAPINamed = true
-		h.fails(exitcode.CodeValidation, exitcode.Error, "disconnect")
-		if _, err := os.Stat(filepath.Join(dir, sessionenv.FileName)); err != nil {
-			t.Fatal("agent.env was removed by a refused disconnect")
-		}
-		h.ok("disconnect", "--local-only")
-		if len(h.api.allCalls()) != 0 {
-			t.Fatalf("calls: %+v", h.api.allCalls())
-		}
-	})
+// A key and a session token with no API named beside it pick the same
+// API, by the same rule, in each way an API can be named.
+func TestAKeyAndATokenPickTheSameAPI(t *testing.T) {
+	cases := []struct {
+		name string
+		set  func(t *testing.T)
+		want string
+	}{
+		{name: "nothing named", set: func(*testing.T) {}, want: hostedAPI},
+		{name: "variable", set: func(t *testing.T) { t.Setenv("ONECLI_API_HOST", "http://127.0.0.1:3") }, want: "http://127.0.0.1:3"},
+		{name: "config file", set: func(t *testing.T) { setConfigAPI(t, "http://127.0.0.1:4") }, want: "http://127.0.0.1:4"},
+		{name: "stored sign-in", set: func(t *testing.T) {
+			store, err := auth.Default()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Save(testKey, "http://127.0.0.1:5"); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "http://127.0.0.1:5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionHome(t)
+			t.Setenv(sessionenv.TokenVar, testToken)
+			tc.set(t)
+			real := NewFactory("test")
+			key, session := real.APIHost(), real.SessionAPI().BaseURL()
+			if key != tc.want || session != tc.want {
+				t.Fatalf("key goes to %q, token to %q, want both %q", key, session, tc.want)
+			}
+		})
+	}
 }
 
 // The certificate beside agent.env is the one of the gateway of the

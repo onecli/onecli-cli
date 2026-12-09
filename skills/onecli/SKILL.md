@@ -53,8 +53,9 @@ onecli disconnect                 # end the session when you are done
   `ONECLI_API_HOST=<api> onecli connect --token -`, or
   `ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env`.
   It is good only at the API that issued it: `<api>` is that API, as in
-  your person's instructions. With no API named, `onecli` answers "This token
-  names no API." and sends the token nowhere. Never put a token in a
+  your person's instructions. With no API named, the token goes to the
+  hosted API (`https://api.onecli.sh`), as a key does. A self-hosted
+  session sets `ONECLI_API_HOST`. Never put a token in a
   file, a commit or a message.
 - `check` answers `allowed`, `blocked`, `needs_approval`, `no_service` or
   `destination_refused`. Do not send a call that is blocked. With

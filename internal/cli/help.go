@@ -221,11 +221,10 @@ Error codes, the "code" of a JSON error:
                              config file, else the API your sign-in was made
                              at, else https://api.onecli.sh. A stored key is
                              sent only to the API of its sign-in.
-                             An agent session's token is good only at the API
-                             that issued it: with a token and no API named
-                             (here, in the config file, by your sign-in, or in
-                             the agent.env that holds the token) onecli sends
-                             it nowhere
+                             An agent session's token goes to the API of the
+                             agent.env that holds it, else where a key goes.
+                             With no API named, that is https://api.onecli.sh.
+                             A self-hosted session sets ONECLI_API_HOST
   ONECLI_API_KEY             an API key to use instead of the stored one. It
                              goes to ONECLI_API_HOST, else to api-host in the
                              config file. With neither, a key from

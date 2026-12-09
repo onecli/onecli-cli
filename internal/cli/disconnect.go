@@ -152,11 +152,6 @@ func endSession(ctx context.Context, client *sessionapi.Client, token string) (e
 // never fails the command: the session of this place is ended already.
 func (o *disconnectOptions) endShellSession(ctx context.Context, token string) *shellSessionResult {
 	out := &shellSessionResult{}
-	if err := o.f.checkTokenNamesAPI("", token); err != nil {
-		// Nothing is sent: the token names no API to end it at.
-		out.Reason = err.Error()
-		return out
-	}
 	client := o.f.SessionAPI()
 	if self, err := client.Me(ctx, token); err == nil && validate.ResourceID(self.ID) == nil {
 		out.SessionID = self.ID
@@ -198,15 +193,6 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 	}
 	if readErr != nil && token == "" {
 		return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
-	}
-	// Ending a session sends its token: its API must be named. Removing
-	// only what is here sends nothing.
-	if !o.KeepRemote {
-		if err := f.checkTokenNamesAPI(dir, token); err != nil {
-			err := errTokenNamesNoAPI()
-			err.action += ". To remove only what is here, run 'onecli disconnect --local-only'"
-			return err
-		}
 	}
 	sessionID := vals[sessionenv.SessionIDVar]
 	if sessionID != "" && validate.ResourceID(sessionID) != nil {

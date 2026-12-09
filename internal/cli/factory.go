@@ -35,10 +35,6 @@ type Factory struct {
 	OpenBrowser func(url string) error
 	// APIHost is the API a person's calls go to.
 	APIHost func() string
-	// APINamed reports whether an API is named for this CLI (the
-	// variable or the config file), as opposed to the hosted default
-	// that APIHost falls back to.
-	APINamed func() bool
 	// SessionAPI is the client for an agent's own calls.
 	SessionAPI func() *sessionapi.Client
 	// PersonKey is the person's stored API key, or "".
@@ -74,7 +70,6 @@ func NewFactory(version string) *Factory {
 		Exec:          syscall.Exec,
 		StartDetached: startDetached,
 		APIHost:       personAPIHost,
-		APINamed:      func() bool { return config.APIHostNamed() || signInAPIHost() != "" },
 		SessionAPI:    func() *sessionapi.Client { return sessionapi.New(sessionAPIHost()) },
 		PersonKey:     storedAPIKey,
 		Updater:       func() (*update.Updater, error) { return newUpdater(version) },
