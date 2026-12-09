@@ -6,22 +6,22 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 )
 
-// sessionAPIHost is where an agent's calls go: ONECLI_API_HOST, then the api
-// agent.env names (the one that started its session), then the config
-// file and the hosted default. The token is read from agent.env even in a
-// shell that never read the file (cron, a service, docker exec), so its
-// api is read from there too: a self-hosted session's token is never sent
-// to the hosted api. The file's api goes with the file's token only: a
-// token set by hand in ONECLI_AGENT_TOKEN that is not the file's is
-// another session's, and goes to the config's api, never to the server
-// of a leftover agent.env. To connect this place somewhere else, run
-// disconnect first or set ONECLI_API_HOST.
+// sessionAPIHost is where an agent's calls go: ONECLI_API_HOST, then the
+// api agent.env names (the one that started its session), then the config
+// file, a stored sign-in's api and the hosted default, as a key's calls do
+// (personAPIHost). The token is read from agent.env even in a shell that
+// never read the file (cron, a service, docker exec), so its api is read
+// from there too: a self-hosted session's token is never sent to the
+// hosted api. The file's api goes with the file's token only: a token set
+// by hand in ONECLI_AGENT_TOKEN that is not the file's is another
+// session's, and goes where a key goes, never to the server of a leftover
+// agent.env. To connect this place somewhere else, run disconnect first or
+// set ONECLI_API_HOST.
 func sessionAPIHost() string {
 	if os.Getenv(sessionenv.APIHostVar) == "" {
 		if dir, err := sessionenv.Dir(); err == nil {
@@ -40,33 +40,8 @@ func fileTokenInUse(dir string) bool {
 	return inUse == sessionenv.HeldToken(dir)
 }
 
-// checkTokenNamesAPI refuses a session token that comes with no API
-// named: a token is good only at the API that issued it, and the CLI
-// cannot know that API unless it is named. It is named by ONECLI_API_HOST,
-// by a config file with api-host, by a stored sign-in that records its
-// API, or by agent.env when token is the one the file holds and the file
-// names its API. With none of these the call
-// would go to the hosted API, and a self-hosted session's token would be
-// sent to a server that never issued it. So nothing is sent.
-func (f *Factory) checkTokenNamesAPI(dir, token string) error {
-	if token == "" || f.APINamed() {
-		return nil
-	}
-	if token == sessionenv.HeldToken(dir) && sessionenv.APIHost(dir) != "" {
-		return nil
-	}
-	return errTokenNamesNoAPI()
-}
-
-// errTokenNamesNoAPI is the refusal of checkTokenNamesAPI.
-func errTokenNamesNoAPI() *cliError {
-	return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: "This token names no API.",
-		action: "set " + sessionenv.APIHostVar + " to the API that issued it, as in your person's instructions"}
-}
-
 // sessionToken resolves this place's session token and the folder of
-// agent.env. It fails with AUTH_REQUIRED when there is none, and refuses
-// a token that names no API (see checkTokenNamesAPI).
+// agent.env. It fails with AUTH_REQUIRED when there is none.
 func (f *Factory) sessionToken() (string, string, error) {
 	token, dir, _, err := f.sessionTokenFrom()
 	return token, dir, err
@@ -81,9 +56,6 @@ func (f *Factory) sessionTokenFrom() (string, string, sessionenv.Source, error) 
 	token, src := sessionenv.Token(dir)
 	if token == "" {
 		return "", dir, src, noToken(dir)
-	}
-	if err := f.checkTokenNamesAPI(dir, token); err != nil {
-		return "", dir, src, err
 	}
 	return token, dir, src, nil
 }

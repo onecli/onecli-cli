@@ -30,8 +30,8 @@ import (
 // cloud repo, write it over skill_gateway_fallback.md unchanged, and put
 // its sha256 and the cloud commit below.
 const (
-	gatewaySkillSource = "onecli-cloud d4a29f906, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
-	gatewaySkillSHA256 = "ae4a4508a7314606433833f2b4c4edfb650182d0ecbd22b7996520306e5a9fc5"
+	gatewaySkillSource = "onecli-cloud dcaa1def6, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
+	gatewaySkillSHA256 = "2c1f77de877c6863ea58b77b62a7324b3639b4139d6df7ae76a54a93dbc91846"
 )
 
 func TestGatewaySkillFallbackIsTheServersText(t *testing.T) {
@@ -59,6 +59,7 @@ func TestGatewaySkillFallbackSaysTheRules(t *testing.T) {
 		"`multiple_services`",
 		"`permission_not_set`",
 		"`permission_never`",
+		"`service_no_longer_allowed`",
 		"`manage_url`",
 		"`x-onecli-service-id`",
 		"never ask\n  them to paste one into the chat",

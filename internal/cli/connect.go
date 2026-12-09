@@ -56,10 +56,10 @@ Three ways to connect:
   with --token - or     uses a token you already hold, from 'onecli
   --from-env            sessions create': read from standard input, or
                         from ONECLI_AGENT_TOKEN. Never an argument. A
-                        token is good only at the API that issued it, so
-                        that API must be named, in ONECLI_API_HOST or in
-                        the config file: with none named the token is
-                        sent nowhere
+                        token goes where a key goes: ONECLI_API_HOST,
+                        else the config file, else your sign-in's API,
+                        else https://api.onecli.sh. A self-hosted
+                        session sets ONECLI_API_HOST
   with --vault          starts a session with your own sign-in (after
                         onecli login), for all the vault's services or
                         the ones --services names
@@ -194,10 +194,6 @@ func (o *connectOptions) run(ctx context.Context) error {
 	}
 	dir, err := sessionenv.Dir()
 	if err != nil {
-		return err
-	}
-	// A token given here is checked at an API: one must be named.
-	if err := f.checkTokenNamesAPI(dir, token); err != nil {
 		return err
 	}
 	client := f.SessionAPI()

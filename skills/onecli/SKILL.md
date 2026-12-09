@@ -53,8 +53,9 @@ onecli disconnect                 # end the session when you are done
   `ONECLI_API_HOST=<api> onecli connect --token -`, or
   `ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env`.
   It is good only at the API that issued it: `<api>` is that API, as in
-  your person's instructions. With no API named, `onecli` answers "This token
-  names no API." and sends the token nowhere. Never put a token in a
+  your person's instructions. With no API named, the token goes to the
+  hosted API (`https://api.onecli.sh`), as a key does. A self-hosted
+  session sets `ONECLI_API_HOST`. Never put a token in a
   file, a commit or a message.
 - `check` answers `allowed`, `blocked`, `needs_approval`, `no_service` or
   `destination_refused`. Do not send a call that is blocked. With
@@ -166,6 +167,14 @@ onecli disconnect                 # end the session when you are done
   out or is paused, usually within 10 seconds and at the latest 70 seconds
   after: close code 1008, with `session_over` or `session_paused` as
   the reason. Treat it as that error. Do not reconnect in a loop.
+- `service_no_longer_allowed` ends an open WebSocket (close code 1008)
+  when a new one would no longer be let through with the service it uses:
+  your person took the service out of your session, deleted it, turned it
+  off or set it to never, or a rule now blocks it or asks for approval,
+  which a WebSocket cannot wait for. It closes usually within seconds of
+  the change, and within about two minutes if the gateway was not told. Do
+  not reconnect in a loop: run `onecli check` to see what a new
+  connection would do now, and tell your person.
 - A database connection opened through OneCLI is closed when your session
   ends, runs out or is paused, between two statements or during one (a
   running statement is stopped): a FATAL error, code 28000, that says

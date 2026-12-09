@@ -246,9 +246,6 @@ type harness struct {
 	// 127.0.0.1 ("" for 127.0.0.1): localhost, which no name server is
 	// asked for.
 	apiAs string
-	// noAPINamed makes the run one with no API named: no ONECLI_API_HOST
-	// and no api-host in the config file.
-	noAPINamed bool
 	// in is what the next run reads on stdin.
 	in string
 	// tty says which streams act as a terminal; secret is what a hidden
@@ -317,7 +314,6 @@ func (h *harness) factory() *Factory {
 		Sleep:       func(d time.Duration) { h.slept = append(h.slept, d) },
 		OpenBrowser: h.openBrowser,
 		APIHost:     func() string { return h.reachedAs(h.api.srv.URL) },
-		APINamed:    func() bool { return !h.noAPINamed },
 		SessionAPI:  func() *sessionapi.Client { return sessionapi.New(h.reachedAs(h.api.sessionSrv.URL)) },
 		PersonKey:   func() string { return h.key },
 		Updater:     h.newUpdater,

@@ -70,7 +70,7 @@ func (p *personAPI) calls() int {
 func realHosts(h *harness) *Factory {
 	f := h.factory()
 	real := NewFactory("test")
-	f.APIHost, f.APINamed, f.PersonKey, f.SessionAPI = real.APIHost, real.APINamed, real.PersonKey, real.SessionAPI
+	f.APIHost, f.PersonKey, f.SessionAPI = real.APIHost, real.PersonKey, real.SessionAPI
 	return f
 }
 
@@ -157,14 +157,14 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 	}
 }
 
-// A stored sign-in that records its API names an API for a session's
-// token too. A key file an older onecli wrote, with no API beside it,
-// does not.
+// A stored sign-in that records its API is where calls go when no API
+// is named. A key file an older onecli wrote, with no API beside it,
+// leaves the hosted default.
 func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	sessionHome(t)
 	real := NewFactory("test")
-	if real.APINamed() {
-		t.Fatal("nothing is stored and nothing is named, yet an API is named")
+	if got := real.APIHost(); got != hostedAPI {
+		t.Fatalf("nothing is stored and nothing is named, yet the API is %q", got)
 	}
 	store, err := auth.Default()
 	if err != nil {
@@ -173,16 +173,16 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if err := store.Save(testKey, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
-	if !real.APINamed() || real.APIHost() != "http://127.0.0.1:1" {
-		t.Fatalf("named %v, host %q", real.APINamed(), real.APIHost())
+	if real.APIHost() != "http://127.0.0.1:1" {
+		t.Fatalf("host %q", real.APIHost())
 	}
 	// As an older onecli left it: the key, and no API.
 	dir, _ := config.CredentialsDir()
 	if err := os.Remove(filepath.Join(dir, "api-host")); err != nil {
 		t.Fatal(err)
 	}
-	if real.APINamed() {
-		t.Fatal("a key with no API recorded names an API")
+	if got := real.APIHost(); got != hostedAPI {
+		t.Fatalf("a key with no API recorded names an API: %q", got)
 	}
 	// And it is not used: nothing says which API it is for, so it is
 	// sent nowhere, and the person is told to sign in again.
