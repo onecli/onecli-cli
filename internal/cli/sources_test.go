@@ -96,13 +96,13 @@ func TestRunGivesItsSessionTheSourcesNamed(t *testing.T) {
 	}
 }
 
-// add-service and remove-service take a password manager too: services
+// sessions services add and remove take a password manager too: services
 // first, then sources, and a word that names one of each is refused.
 func TestSessionsAddAndRemoveASource(t *testing.T) {
-	for _, verb := range []string{"add-service", "remove-service"} {
-		method := map[string]string{"add-service": "PUT", "remove-service": "DELETE"}[verb]
+	for _, verb := range []string{"add", "remove"} {
+		method := map[string]string{"add": "PUT", "remove": "DELETE"}[verb]
 		h := ownerHarness(t)
-		h.ok("sessions", verb, "ses_1", "bitwarden")
+		h.ok("sessions", "services", verb, "ses_1", "bitwarden")
 		got := h.object()
 		if got["service_id"] != "src_1" || got["source"] != true {
 			t.Fatalf("%s: %v", verb, got)
@@ -111,7 +111,7 @@ func TestSessionsAddAndRemoveASource(t *testing.T) {
 			t.Fatalf("%s: %d calls", verb, n)
 		}
 		h = ownerHarness(t)
-		h.ok("sessions", verb, "ses_1", "github")
+		h.ok("sessions", "services", verb, "ses_1", "github")
 		if got := h.object(); got["service_id"] != "svc_1" || got["source"] != false {
 			t.Fatalf("%s: %v", verb, got)
 		}
@@ -120,7 +120,7 @@ func TestSessionsAddAndRemoveASource(t *testing.T) {
 
 func TestAWordThatNamesAServiceAndASourceIsRefused(t *testing.T) {
 	h := ownerHarness(t)
-	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "sessions", "add-service", "ses_2", "Gmail work")
+	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "sessions", "services", "add", "ses_2", "Gmail work")
 	if !strings.Contains(e.Error, "svc_3") || !strings.Contains(e.Error, "src_3") || !strings.Contains(e.Action, "id") {
 		t.Fatalf("both ids must be shown: %+v", e)
 	}
@@ -334,7 +334,7 @@ func TestASourceNoSessionCanListIsRefused(t *testing.T) {
 			"connect --vault": {"connect", "--vault", "Team", "--sources", ref, "--no-profile"},
 			"run":             {"run", "--vault", "Team", "--sources", ref, "--", "true"},
 			"run --dry-run":   {"run", "--vault", "Team", "--sources", ref, "--dry-run", "--", "true"},
-			"add-service":     {"sessions", "add-service", "ses_1", ref},
+			"services add":    {"sessions", "services", "add", "ses_1", ref},
 		} {
 			t.Run(name+" "+ref, func(t *testing.T) {
 				sessionHome(t)
@@ -355,9 +355,9 @@ func TestASourceNoSessionCanListIsRefused(t *testing.T) {
 // like any other, and the session shows it.
 func TestASourceNoSessionCanListIsStillTakenAwayAndShown(t *testing.T) {
 	h := ownerHarness(t)
-	h.ok("sessions", "remove-service", "ses_1", "onepassword")
+	h.ok("sessions", "services", "remove", "ses_1", "onepassword")
 	if got := h.object(); got["service_id"] != "src_2" || got["source"] != true {
-		t.Fatalf("remove-service: %v", got)
+		t.Fatalf("services remove: %v", got)
 	}
 	if n := len(h.api.callsTo("DELETE /v2/agent-sessions/ses_1/services/src_2")); n != 1 {
 		t.Fatalf("%d calls", n)
@@ -405,7 +405,7 @@ func TestASourceTheAPISaysNothingOfIsPassedOn(t *testing.T) {
 	for name, args := range map[string][]string{
 		"sessions create": {"sessions", "create", "--vault", "Team", "--services", "all", "--sources", "REF"},
 		"connect --vault": {"connect", "--vault", "Team", "--sources", "REF", "--no-profile"},
-		"add-service":     {"sessions", "add-service", "ses_1", "REF"},
+		"services add":    {"sessions", "services", "add", "ses_1", "REF"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			with := func(ref string) []string {

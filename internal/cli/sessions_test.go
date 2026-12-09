@@ -255,11 +255,11 @@ func TestSessionsRenameAndExtend(t *testing.T) {
 
 func TestSessionsAddAndRemoveAService(t *testing.T) {
 	h := ownerHarness(t)
-	h.ok("sessions", "add-service", "ses_1", "Stripe")
+	h.ok("sessions", "services", "add", "ses_1", "Stripe")
 	if got := h.object(); got["session_id"] != "ses_1" || got["service_id"] != "svc_2" || got["added"] != true {
 		t.Fatalf("add = %v", got)
 	}
-	h.ok("sessions", "remove-service", "ses_1", "github")
+	h.ok("sessions", "services", "remove", "ses_1", "github")
 	if got := h.object(); got["service_id"] != "svc_1" || got["removed"] != true {
 		t.Fatalf("remove = %v", got)
 	}
@@ -267,15 +267,15 @@ func TestSessionsAddAndRemoveAService(t *testing.T) {
 		len(h.api.callsTo("DELETE /v2/agent-sessions/ses_1/services/svc_1")) != 1 {
 		t.Fatalf("calls = %+v", h.api.writes())
 	}
-	h.ok("sessions", "add-service", "ses_1", "svc_2", "--dry-run")
+	h.ok("sessions", "services", "add", "ses_1", "svc_2", "--dry-run")
 	if len(h.api.writes()) != 2 {
 		t.Fatal("the dry run changed the session")
 	}
 	// Only a service of the session's own vault.
-	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "sessions", "add-service", "ses_1", "svc_3")
-	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "sessions", "add-service", "ses_9", "github")
-	h.fails(exitcode.CodeConflict, exitcode.Conflict, "sessions", "add-service", "ses_2", "Gmail work")
-	h.fails(exitcode.CodeUsage, exitcode.Error, "sessions", "add-service", "ses_1")
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "sessions", "services", "add", "ses_1", "svc_3")
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "sessions", "services", "add", "ses_9", "github")
+	h.fails(exitcode.CodeConflict, exitcode.Conflict, "sessions", "services", "add", "ses_2", "Gmail work")
+	h.fails(exitcode.CodeUsage, exitcode.Error, "sessions", "services", "add", "ses_1")
 }
 
 func TestRequestsListAllowAndDeny(t *testing.T) {

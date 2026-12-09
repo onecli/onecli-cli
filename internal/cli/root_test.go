@@ -26,6 +26,7 @@ func TestHelpGolden(t *testing.T) {
 		{"vaults", "services", "add", "--help"},
 		{"sessions", "--help"},
 		{"sessions", "create", "--help"},
+		{"sessions", "services", "--help"},
 		{"requests", "--help"},
 		{"request", "--help"},
 		{"login", "--help"},

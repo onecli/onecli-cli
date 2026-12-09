@@ -166,7 +166,7 @@ func newServicesAddCmd(f *Factory) *cobra.Command {
 		Long: `Add a key to a vault. The gateway adds it to the calls agents make to its
 host, so no agent ever holds it. An agent session that is already
 running does not get it: its agent asks for it, or you add it with
-'onecli sessions add-service'.
+'onecli sessions services add'.
 
 The value is never taken on the command line, where ps and your shell
 history would show it. It is read from standard input, or asked for

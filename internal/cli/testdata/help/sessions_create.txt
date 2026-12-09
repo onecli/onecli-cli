@@ -7,7 +7,7 @@ never again: only its hash is kept. It is the one secret this CLI prints.
   --services github,Stripe    these ones
 
 A service added to the vault later is not in the session until you add it
-with 'onecli sessions add-service'.
+with 'onecli sessions services add'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
 Running the command twice starts two sessions.

@@ -143,7 +143,8 @@ machine's own address. Its calls through the gateway work.
 onecli login | logout | whoami
 onecli vaults list | get | create | rename | delete | use
 onecli vaults services list | get | add | rename | move | delete
-onecli sessions list | get | create | rename | extend | add-service | remove-service | end
+onecli sessions list | get | create | rename | extend | end
+onecli sessions services add <session> <service> | remove <session> <service>
 onecli requests list | allow | deny
 onecli keys list | get | revoke
 ```
@@ -167,8 +168,8 @@ it (`onecli sessions end`), or when the agent ends it itself
 ```bash
 onecli sessions list                               # the live ones
 onecli sessions extend <session> --for 7d            # move its end date
-onecli sessions add-service <session> Stripe         # from its next call on
-onecli sessions remove-service <session> github
+onecli sessions services add <session> Stripe        # from its next call on
+onecli sessions services remove <session> github
 onecli sessions end <session>
 ```
 

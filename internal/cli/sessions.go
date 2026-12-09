@@ -109,7 +109,7 @@ it, move its end date, and add or remove services. Its agent can only ask
 for those (see 'onecli requests').`
 	cmd.Example = `  onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions list --vault Production
-  onecli sessions add-service <session> github
+  onecli sessions services add <session> github
   onecli sessions end <session>`
 	cmd.AddCommand(
 		newSessionsListCmd(f),
@@ -117,8 +117,7 @@ for those (see 'onecli requests').`
 		newSessionsCreateCmd(f),
 		newSessionsRenameCmd(f),
 		newSessionsExtendCmd(f),
-		newSessionsServiceCmd(f, true),
-		newSessionsServiceCmd(f, false),
+		newSessionServicesCmd(f),
 		newSessionsEndCmd(f),
 	)
 	return cmd
@@ -259,7 +258,7 @@ never again: only its hash is kept. It is the one secret this CLI prints.
   --services github,Stripe    these ones
 
 A service added to the vault later is not in the session until you add it
-with 'onecli sessions add-service'.
+with 'onecli sessions services add'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
 Running the command twice starts two sessions.
@@ -441,7 +440,7 @@ cannot be extended: start a new one.`,
 	return cmd
 }
 
-// sessionServiceChange is the answer to add-service and remove-service.
+// sessionServiceChange is the answer to sessions services add and remove.
 type sessionServiceChange struct {
 	SessionID string `json:"session_id"`
 	ServiceID string `json:"service_id"`
@@ -451,14 +450,26 @@ type sessionServiceChange struct {
 	Removed bool `json:"removed"`
 }
 
-// newSessionsServiceCmd is `sessions add-service` (add) or
-// `sessions remove-service`.
+// newSessionServicesCmd is `sessions services`, shaped like `vaults services`.
+func newSessionServicesCmd(f *Factory) *cobra.Command {
+	cmd := newGroupCmd("services", "Add services to an agent session, or take them away")
+	cmd.Long = `Add a service of its vault to a live agent session, or take one away. The
+change holds from the session's next call on. 'onecli sessions get' shows
+what a session can use now.`
+	cmd.Example = `  onecli sessions services add <session> github
+  onecli sessions services remove <session> github`
+	cmd.AddCommand(newSessionsServiceCmd(f, true), newSessionsServiceCmd(f, false))
+	return cmd
+}
+
+// newSessionsServiceCmd is `sessions services add` (add) or
+// `sessions services remove`.
 func newSessionsServiceCmd(f *Factory, add bool) *cobra.Command {
 	var dryRun bool
-	use, short, method := "remove-service", "Take a service away from an agent session", "DELETE"
+	use, short, method := "remove", "Take a service away from an agent session", "DELETE"
 	long := "Take a service away from a live agent session: its next call for that\nservice goes out with no credential. A session may be left with none.\n"
 	if add {
-		use, short, method = "add-service", "Let an agent session use one more service", "PUT"
+		use, short, method = "add", "Let an agent session use one more service", "PUT"
 		long = "Let a live agent session use one more service of its vault, from its next\ncall on. Adding one it already has changes nothing.\n"
 	}
 	cmd := &cobra.Command{
@@ -467,9 +478,9 @@ func newSessionsServiceCmd(f *Factory, add bool) *cobra.Command {
 		Long: long + serviceArgHelp + "\n\nA paired password manager is given and taken away the same way: name it by\n" +
 			"its id, its name or its provider (see 'onecli vaults get <vault>'). A word that\n" +
 			"names both a service and a password manager is refused: use the id.",
-		Example: "  onecli sessions " + use + " <session> github\n" +
-			"  onecli sessions " + use + " <session> bitwarden\n" +
-			"  onecli sessions " + use + " <session> <service> --dry-run",
+		Example: "  onecli sessions services " + use + " <session> github\n" +
+			"  onecli sessions services " + use + " <session> bitwarden\n" +
+			"  onecli sessions services " + use + " <session> <service> --dry-run",
 		Args: exactArgs("<session>", "<service>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]

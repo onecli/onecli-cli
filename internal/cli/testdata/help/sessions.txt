@@ -11,19 +11,18 @@ Usage:
   onecli sessions <command> [flags]
 
 Commands:
-  list            List agent sessions on your vaults
-  get             Show one agent session
-  create          Start an agent session and print its token once
-  rename          Rename an agent session
-  extend          Move an agent session's end date
-  add-service     Let an agent session use one more service
-  remove-service  Take a service away from an agent session
-  end             End an agent session
+  list      List agent sessions on your vaults
+  get       Show one agent session
+  create    Start an agent session and print its token once
+  rename    Rename an agent session
+  extend    Move an agent session's end date
+  services  Add services to an agent session, or take them away
+  end       End an agent session
 
 Examples:
   onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions list --vault Production
-  onecli sessions add-service <session> github
+  onecli sessions services add <session> github
   onecli sessions end <session>
 
 Global flags:
