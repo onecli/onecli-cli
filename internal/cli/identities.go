@@ -53,6 +53,10 @@ var identitiesTable = output.Table(
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
 ).Empty("No identities. Make one for a vault: onecli identities create --vault <vault> --name <name>")
 
+// computersTable is identitiesTable for a list of computers, which are
+// never made by a command of this group.
+var computersTable = identitiesTable.Empty("No computers. 'onecli login' on a computer makes one.")
+
 var identityDetail = output.Detail(
 	output.Column{Title: "Name", Key: "name"},
 	output.Column{Title: "Id", Key: "id"},
@@ -173,7 +177,11 @@ ran 'onecli login' on.
 			if err != nil {
 				return ownerFail(err)
 			}
-			return f.Printer().Print(mapRows(identities, toIdentityOut), identitiesTable)
+			view := identitiesTable
+			if mine || computers {
+				view = computersTable
+			}
+			return f.Printer().Print(mapRows(identities, toIdentityOut), view)
 		},
 	}
 	cmd.Flags().StringVar(&vault, "vault", "", "The `vault` whose identities to list (id, name or slug)")
@@ -224,19 +232,30 @@ func checkDescription(d string) error {
 	return nil
 }
 
-// addExpiresInFlag adds --expires-in, the life of a new auth key in days.
-func addExpiresInFlag(cmd *cobra.Command, days *int) {
-	cmd.Flags().IntVar(days, "expires-in", defaultAuthKeyDays,
-		"How many `days` the auth key lasts, "+strconv.Itoa(minAuthKeyDays)+" to "+strconv.Itoa(maxAuthKeyDays))
+// addKeyLifeFlag adds --for, the life of a new auth key: the flag a
+// session's life is given with, in whole days.
+func addKeyLifeFlag(cmd *cobra.Command, life *string) {
+	cmd.Flags().StringVar(life, "for", "", "The auth key ends this `long` from now, in whole days: 30d, 180d ("+
+		strconv.Itoa(minAuthKeyDays)+"d to "+strconv.Itoa(maxAuthKeyDays)+"d; unset: "+strconv.Itoa(defaultAuthKeyDays)+"d)")
 }
 
-// checkExpiresIn takes a life an auth key may have. There is no "never".
-func checkExpiresIn(days int) error {
-	if days < minAuthKeyDays || days > maxAuthKeyDays {
-		return validationErr("invalid --expires-in: an auth key lasts " + strconv.Itoa(minAuthKeyDays) + " to " +
-			strconv.Itoa(maxAuthKeyDays) + " days, and always ends")
+// parseKeyLife reads --for as the days an auth key lasts. Unset is the
+// default. There is no "never", and nothing shorter than a day: minutes
+// and hours, which a session's --for takes, are refused in words that
+// say so.
+func parseKeyLife(s string) (int, error) {
+	if s == "" {
+		return defaultAuthKeyDays, nil
 	}
-	return nil
+	limits := "from " + strconv.Itoa(minAuthKeyDays) + "d to " + strconv.Itoa(maxAuthKeyDays) + "d. An auth key always ends"
+	d, err := parseLength(s, maxAuthKeyDays)
+	switch {
+	case err != nil:
+		return 0, validationErr("invalid --for: give a number of days like 30d or 180d, " + limits)
+	case !strings.HasSuffix(s, "d"):
+		return 0, validationErr("invalid --for: an auth key lasts whole days, not minutes or hours. Give a number of days like 30d or 180d, " + limits)
+	}
+	return int(d.Hours()) / 24, nil
 }
 
 // makeAuthKey makes an auth key for the identity and returns it as it is
@@ -253,8 +272,7 @@ func (f *Factory) makeAuthKey(ctx context.Context, client *api.Client, identityI
 }
 
 func newIdentitiesCreateCmd(f *Factory) *cobra.Command {
-	var vault, name, description string
-	var days int
+	var vault, name, description, life string
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "create --vault <vault> --name <name>",
@@ -266,9 +284,9 @@ file in a repository or a command line. That place then runs:
 
   ` + config.AuthKeyVar + `=<key> onecli run -- <agent>
 
-The key always ends: after --expires-in days (` + strconv.Itoa(defaultAuthKeyDays) + ` unless said). Before it does,
-make the next with 'onecli identities keys create', switch, and revoke the
-old one: an identity can hold several keys at once.
+The key always ends: after --for, in whole days (` + strconv.Itoa(defaultAuthKeyDays) + `d unless said). Before
+it does, make the next with 'onecli identities keys create', switch, and
+revoke the old one: an identity can hold several keys at once.
 
 You need to manage the vault. A computer is never made here: 'onecli login'
 makes it, on that computer.
@@ -276,7 +294,7 @@ makes it, on that computer.
 ` + vaultArgHelp,
 		Example: `  onecli identities create --vault Production --name ci-runner
   onecli identities create --vault Production --name nightly \
-    --description "Runs the nightly agents" --expires-in 30
+    --description "Runs the nightly agents" --for 30d
   onecli identities create --vault Production --name ci-runner --dry-run`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -286,7 +304,8 @@ makes it, on that computer.
 			if err := checkDescription(description); err != nil {
 				return err
 			}
-			if err := checkExpiresIn(days); err != nil {
+			days, err := parseKeyLife(life)
+			if err != nil {
 				return err
 			}
 			client, err := f.ownerClient()
@@ -320,7 +339,10 @@ makes it, on that computer.
 					ce = &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error()}
 				}
 				ce.msg = "identity " + quote(made.Name) + " (" + made.ID + ") was made, and its first auth key was not: " + ce.msg
-				ce.action = "make its key: onecli identities keys create " + made.ID + " --name " + strconv.Quote(firstAuthKeyName)
+				// The call may have made the key and lost the answer.
+				ce.action = "list its keys ('onecli identities keys list " + made.ID + "'), revoke one named " + strconv.Quote(firstAuthKeyName) +
+					" that you do not hold ('onecli identities keys revoke'), then make one: onecli identities keys create " + made.ID +
+					" --name " + strconv.Quote(firstAuthKeyName)
 				return ce
 			}
 			return f.Printer().Print(createdIdentityOut{identityOut: toIdentityOut(made), AuthKey: k}, createdIdentityView)
@@ -330,7 +352,7 @@ makes it, on that computer.
 	cmd.Flags().StringVar(&name, "name", "", "A `name` for the identity, like ci-runner")
 	_ = cmd.MarkFlagRequired("name")
 	cmd.Flags().StringVar(&description, "description", "", "What the identity is for, in a few `words`")
-	addExpiresInFlag(cmd, &days)
+	addKeyLifeFlag(cmd, &life)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }
@@ -520,8 +542,7 @@ func newIdentityKeysListCmd(f *Factory) *cobra.Command {
 }
 
 func newIdentityKeysCreateCmd(f *Factory) *cobra.Command {
-	var name string
-	var days int
+	var name, life string
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "create <identity> --name <name>",
@@ -531,12 +552,12 @@ and never again: give it to the place that starts the agents, never a
 chat, a file in a repository or a command line. The keys the identity
 already has keep working.
 
-The key always ends: after --expires-in days (` + strconv.Itoa(defaultAuthKeyDays) + ` unless said).
+The key always ends: after --for, in whole days (` + strconv.Itoa(defaultAuthKeyDays) + `d unless said).
 
 The call is never sent twice: its answer holds the key. If it fails
 half way, list the keys and revoke one you do not hold.`,
 		Example: `  onecli identities keys create <identity> --name 2027-q1
-  onecli identities keys create <identity> --name short --expires-in 7`,
+  onecli identities keys create <identity> --name short --for 7d`,
 		Args: exactArgs("<identity>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -546,7 +567,8 @@ half way, list the keys and revoke one you do not hold.`,
 			if err := checkIdentityName(name); err != nil {
 				return err
 			}
-			if err := checkExpiresIn(days); err != nil {
+			days, err := parseKeyLife(life)
+			if err != nil {
 				return err
 			}
 			client, err := f.ownerClient()
@@ -567,7 +589,7 @@ half way, list the keys and revoke one you do not hold.`,
 	}
 	cmd.Flags().StringVar(&name, "name", "", "A `name` for the auth key, like 2027-q1")
 	_ = cmd.MarkFlagRequired("name")
-	addExpiresInFlag(cmd, &days)
+	addKeyLifeFlag(cmd, &life)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }

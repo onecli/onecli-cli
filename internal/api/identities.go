@@ -6,6 +6,9 @@ import (
 	"net/url"
 )
 
+// authKeyPrefix starts an identity's auth key.
+const authKeyPrefix = "oc_auth_"
+
 // The two kinds of identity: one a vault owns (a CI job, a server), and a
 // person's computer, which onecli login makes.
 const (

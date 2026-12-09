@@ -133,7 +133,7 @@ sees, changes and ends the sessions its identity started, and no others.`
 }
 
 func newSessionsListCmd(f *Factory) *cobra.Command {
-	var vault, status, service string
+	var vault, status, service, identity string
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List agent sessions on your vaults",
@@ -145,10 +145,13 @@ func newSessionsListCmd(f *Factory) *cobra.Command {
 			"again when it can. --status ended lists the ones that are over: ended by\n" +
 			"someone, or past their end date (their status reads expired).\n" +
 			"They stay listed for 30 days. --service keeps the sessions that were\n" +
-			"given one service, named by its id (see 'onecli vaults services list').\n" + vaultArgHelp,
+			"given one service, named by its id (see 'onecli vaults services list').\n" +
+			"--identity keeps the sessions one identity started, named by its id (see\n" +
+			"'onecli identities list').\n" + vaultArgHelp,
 		Example: `  onecli sessions list
   onecli sessions list --vault Production
   onecli sessions list --service <service-id> --status all
+  onecli sessions list --identity <identity-id>
   onecli sessions list --status ended --fields id,name,ended_at`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -165,6 +168,12 @@ func newSessionsListCmd(f *Factory) *cobra.Command {
 					return validationErr("invalid --service: give a service's id")
 				}
 				q.Set("service", service)
+			}
+			if cmd.Flags().Changed("identity") {
+				if err := checkID(identity); err != nil {
+					return validationErr("invalid --identity: give an identity's id")
+				}
+				q.Set("identity", identity)
 			}
 			client, err := f.readerClient()
 			if err != nil {
@@ -186,6 +195,7 @@ func newSessionsListCmd(f *Factory) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&vault, "vault", "", "Only sessions on this `vault` (id, name or slug)")
 	cmd.Flags().StringVar(&service, "service", "", "Only sessions that were given this service (its `id`)")
+	cmd.Flags().StringVar(&identity, "identity", "", "Only sessions this identity started (its `id`)")
 	cmd.Flags().StringVar(&status, "status", "live", "Which sessions: live (not over: live or paused), ended (over, for any reason) or all")
 	_ = cmd.RegisterFlagCompletionFunc("status", cobra.FixedCompletions(sessionStatuses, cobra.ShellCompDirectiveNoFileComp))
 	return cmd

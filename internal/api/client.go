@@ -1,7 +1,8 @@
-// Package api is the client for a person's calls to the OneCLI API: sign-in,
-// the /v2 owner routes (vaults, services, agent sessions, access requests,
-// keys) and the few /v1 routes `onecli run` still reads. An agent's own calls go
-// through package sessionapi.
+// Package api is the client for the calls a key makes to the OneCLI API:
+// sign-in, the /v2 routes of a person's API key (vaults, services,
+// identities, agent sessions, access requests, keys) and of an identity's
+// auth key (starting agent sessions), and the few /v1 routes `onecli run`
+// still reads. An agent's own calls go through package sessionapi.
 package api
 
 import (
@@ -30,15 +31,17 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
-// Client calls the OneCLI API with a person's API key, or none.
+// Client calls the OneCLI API with a key (a person's API key or an
+// identity's auth key), or none.
 type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
 }
 
-// New creates a client for baseURL. apiKey may be "" for the calls that
-// need none (starting a browser sign-in).
+// New creates a client for baseURL. apiKey is the key every call
+// carries, of either kind. It may be "" for the calls that need none
+// (starting a browser sign-in).
 func New(baseURL, apiKey string) *Client {
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
@@ -52,7 +55,30 @@ func (c *Client) BaseURL() string { return c.baseURL }
 
 func buildHTTPClient() *http.Client {
 	// Every call names this client (OneCLI-Client), on whichever transport.
-	return &http.Client{Timeout: 30 * time.Second, Transport: clientid.Wrap(Transport())}
+	return &http.Client{Timeout: 30 * time.Second, Transport: clientid.Wrap(Transport()), CheckRedirect: NoRedirect}
+}
+
+// NoRedirect is the redirect policy of every client that carries a key or
+// a session's token: none is followed. A credential goes to the API it
+// was made at and nowhere else, and Go's own policy would send it on to
+// the same host on another scheme or port, and to any subdomain of it.
+// The call fails with a RedirectError instead.
+func NoRedirect(req *http.Request, via []*http.Request) error {
+	return &RedirectError{From: origin(via[0].URL), To: origin(req.URL)}
+}
+
+// origin is the scheme and host of u: what a person sets as the API's
+// address, without a path or a query that may hold anything.
+func origin(u *url.URL) string { return u.Scheme + "://" + u.Host }
+
+// RedirectError is the API answering a call with a redirect, which is not
+// followed (see NoRedirect). To is where it pointed.
+type RedirectError struct{ From, To string }
+
+func (e *RedirectError) Error() string {
+	return "the OneCLI API at " + e.From + " answered with a redirect to " + e.To +
+		", which onecli does not follow: a key is sent only to the address it was made at. " +
+		"If the API is at " + e.To + ", name that address: ONECLI_API_HOST, or 'onecli config set api-host " + e.To + "'"
 }
 
 // Transport is the transport for a person's calls: through the proxy the
@@ -162,6 +188,9 @@ type APIError struct {
 	Issues []string
 	// RetryAfter is the Retry-After header in seconds, 0 when absent.
 	RetryAfter int
+	// AuthKey says the call was made with an identity's auth key, not a
+	// person's API key: what to do about a refusal depends on it.
+	AuthKey bool
 }
 
 func (e *APIError) Error() string { return e.Message }
@@ -217,6 +246,9 @@ func (c *Client) networkError(err error) error {
 	}
 	if errors.Is(err, context.Canceled) {
 		return err
+	}
+	if redirect, ok := errors.AsType[*RedirectError](err); ok {
+		return redirect
 	}
 	if errors.Is(err, syscall.ECONNREFUSED) {
 		return fmt.Errorf("could not connect to the OneCLI API at %s: is it running?", host)
@@ -322,6 +354,10 @@ func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
+		if redirect, ok := errors.AsType[*RedirectError](err); ok {
+			// An answer, and the same one on a second try.
+			return nil, redirect
+		}
 		return nil, &networkFailure{err: c.networkError(err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -334,6 +370,7 @@ func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload
 	}
 	if resp.StatusCode >= 400 {
 		e := parseAPIError(resp.StatusCode, data)
+		e.AuthKey = strings.HasPrefix(c.apiKey, authKeyPrefix)
 		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
 			e.RetryAfter = n
 		}

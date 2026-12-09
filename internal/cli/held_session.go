@@ -22,7 +22,7 @@ import (
 // session's, and goes where a key goes, never to the server of a leftover
 // agent.env. To connect this place somewhere else, run disconnect first or
 // set ONECLI_API_HOST.
-func sessionAPIHost() string {
+func (f *Factory) sessionAPIHost() string {
 	if os.Getenv(sessionenv.APIHostVar) == "" {
 		if dir, err := sessionenv.Dir(); err == nil {
 			if host := sessionenv.APIHost(dir); host != "" && fileTokenInUse(dir) {
@@ -30,7 +30,7 @@ func sessionAPIHost() string {
 			}
 		}
 	}
-	return personAPIHost()
+	return f.personAPIHost()
 }
 
 // fileTokenInUse reports whether the token agent.env in dir holds is the

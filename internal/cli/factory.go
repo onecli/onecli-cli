@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -48,6 +50,9 @@ type Factory struct {
 	// with update.ErrNotRelease for a build from source.
 	Updater func() (*update.Updater, error)
 
+	// stored reads the stored sign-in, once for the run (see
+	// storedSignIn).
+	stored  func() storedSignIn
 	printer *output.Printer
 	// outputSet is true once --json and --fields were read.
 	outputSet bool
@@ -61,7 +66,7 @@ type Factory struct {
 
 // NewFactory returns the factory of a real run.
 func NewFactory(version string) *Factory {
-	return &Factory{
+	f := &Factory{
 		Version:       version,
 		Streams:       output.System(os.Getenv),
 		Getenv:        os.Getenv,
@@ -70,11 +75,12 @@ func NewFactory(version string) *Factory {
 		OpenBrowser:   openBrowser,
 		Exec:          syscall.Exec,
 		StartDetached: startDetached,
-		APIHost:       personAPIHost,
-		SessionAPI:    func() *sessionapi.Client { return sessionapi.New(sessionAPIHost()) },
-		SignIn:        currentSignIn,
 		Updater:       func() (*update.Updater, error) { return newUpdater(version) },
+		stored:        sync.OnceValue(readStoredSignIn),
 	}
+	f.APIHost, f.SignIn = f.personAPIHost, f.currentSignIn
+	f.SessionAPI = func() *sessionapi.Client { return sessionapi.New(f.sessionAPIHost()) }
+	return f
 }
 
 // Printer is how this run writes answers, set from --json and --fields
@@ -122,7 +128,7 @@ func (f *Factory) ownerKey() (string, error) {
 			msg:    "this computer can only start agent sessions: its auth key manages nothing",
 			action: actionManageAsPerson}
 	}
-	return "", notSignedIn()
+	return "", f.notSignedIn()
 }
 
 // starterKey is the key that starts an agent session: the auth key when
@@ -136,7 +142,7 @@ func (f *Factory) starterKey() (string, error) {
 	case in.APIKey != "":
 		return checkedAPIKey(in.APIKey)
 	}
-	return "", notSignedIn()
+	return "", f.notSignedIn()
 }
 
 // starterClient is the client that starts an agent session, with
@@ -162,7 +168,7 @@ func (f *Factory) readerClient() (*api.Client, error) {
 	case in.AuthKey != "":
 		key, err = checkedAuthKey(in.AuthKey)
 	default:
-		err = notSignedIn()
+		err = f.notSignedIn()
 	}
 	if err != nil {
 		return nil, err
@@ -172,9 +178,9 @@ func (f *Factory) readerClient() (*api.Client, error) {
 
 // keyVarOf names the variable of config.KeyVars that key came from, or ""
 // for a stored one.
-func (f *Factory) keyVarOf(key string) string {
+func keyVarOf(key string) string {
 	for _, name := range config.KeyVars {
-		if key != "" && f.Getenv(name) == key {
+		if key != "" && config.KeyFromEnv(name) == key {
 			return name
 		}
 	}
@@ -218,20 +224,31 @@ func checkedAuthKey(key string) (string, error) {
 
 // notSignedIn is the failure of a command that needs a sign-in and has
 // none it may use, with what to do about it.
-func notSignedIn() *cliError {
-	if signedIn, named, elsewhere := signInElsewhere(); elsewhere {
-		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-			msg: "your sign-in is for " + output.Clean(signedIn) + ", and this command goes to " + output.Clean(named) +
-				": the key was not sent there",
-			action: "to sign in there, run 'onecli login'. To use your sign-in, unset ONECLI_API_HOST or change api-host (onecli config set api-host <api>)"}
+func (f *Factory) notSignedIn() *cliError {
+	fail := func(msg, action string) *cliError {
+		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: msg, action: action}
 	}
-	if signInNamesNoAPI() {
-		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-			msg:    "this sign-in was made by an older onecli and does not say which API it is for: the key was not sent",
-			action: "onecli login"}
+	if lostEnvKeys != "" {
+		return fail("the key this run was given in its environment could not be read back ("+lostEnvKeys+
+			"), and a stored sign-in is never used in its place", "run the command again")
 	}
-	return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-		msg: "you are not signed in", action: "onecli login"}
+	st := f.storedSignIn()
+	if st.err != nil {
+		return fail("the stored sign-in could not be read ("+st.err.Error()+"), so no key was sent",
+			"make the files of the credentials folder readable by you, or sign in again: 'onecli login'")
+	}
+	if signedIn, named, elsewhere := f.signInElsewhere(); elsewhere {
+		return fail("your sign-in is for "+output.Clean(signedIn)+", and this command goes to "+output.Clean(named)+
+			": the key was not sent there",
+			"to sign in there, run 'onecli login'. To use your sign-in, unset ONECLI_API_HOST or change api-host (onecli config set api-host <api>)")
+	}
+	// A key stored with no API beside it: an older onecli stored it. It is
+	// not used, since nothing says which API it is for and it must never
+	// be sent to another.
+	if !st.in.Empty() && st.host == "" {
+		return fail("this sign-in was made by an older onecli and does not say which API it is for: the key was not sent", "onecli login")
+	}
+	return fail("you are not signed in", "onecli login")
 }
 
 // canPrompt reports whether a question may be asked: a person watches the
@@ -250,61 +267,74 @@ func (f *Factory) personWatches() bool {
 	return f.Getenv("CI") == "" && detectKind(f.Getenv) == ""
 }
 
+// lostEnvKeys says why the keys this run was started with could not be
+// taken over from the environment (see keepKeyOutOfProcessEnv), "" when
+// they were, or when there were none. The run then has no sign-in at all:
+// a key in the environment is the whole sign-in, so the stored one never
+// stands in for it.
+var lostEnvKeys string
+
 // currentSignIn is the sign-in of this run: the keys of the environment
 // (ONECLI_API_KEY, ONECLI_AUTH_KEY), else the stored ones. Stored keys
 // are good only at the API their sign-in was made at: when another API is
-// named for this run (see signInElsewhere) they are not given, so they
-// are never sent there.
-func currentSignIn() auth.SignIn {
+// named for this run (see signInElsewhere), or none is recorded beside
+// them, they are not given, so they are never sent anywhere else.
+func (f *Factory) currentSignIn() auth.SignIn {
+	if lostEnvKeys != "" {
+		return auth.SignIn{}
+	}
 	if env := auth.FromEnv(); !env.Empty() {
 		return env
 	}
-	in, host := storedSignIn()
-	if _, _, elsewhere := signInElsewhere(); elsewhere || host == "" {
+	st := f.storedSignIn()
+	if _, _, elsewhere := f.signInElsewhere(); elsewhere || st.host == "" {
 		return auth.SignIn{}
 	}
-	return in
+	return st.in
 }
 
-// storedSignIn is the sign-in in the credentials folder and the API it
-// was made at. Both are empty when nothing is stored, or when a key in
-// the environment is used instead: that is then the whole sign-in of the
+// storedSignIn is the sign-in in the credentials folder with the API it
+// was made at ("" when an older onecli stored it), or why it could not be
+// read. All empty when nothing is stored.
+type storedSignIn struct {
+	in   auth.SignIn
+	host string
+	err  error
+}
+
+// storedSignIn is what the credentials folder holds, read once for the
+// run: every question a command asks about the sign-in gets one answer,
+// also while another terminal signs in. It is empty when a key in the
+// environment is used instead: that is then the whole sign-in of the
 // run, and the stored one is not used.
-func storedSignIn() (in auth.SignIn, apiHost string) {
-	if !auth.FromEnv().Empty() {
-		return auth.SignIn{}, ""
+func (f *Factory) storedSignIn() storedSignIn {
+	if f.stored == nil {
+		f.stored = sync.OnceValue(readStoredSignIn)
+	}
+	return f.stored()
+}
+
+func readStoredSignIn() storedSignIn {
+	if lostEnvKeys != "" || !auth.FromEnv().Empty() {
+		return storedSignIn{}
 	}
 	store, err := auth.Default()
 	if err != nil {
-		return auth.SignIn{}, ""
+		return storedSignIn{err: err}
 	}
-	if in, err = store.Stored(); err != nil {
-		return auth.SignIn{}, ""
+	in, host, err := store.Read()
+	if errors.Is(err, auth.ErrNotSignedIn) {
+		return storedSignIn{}
 	}
-	return in, store.StoredAPIHost()
-}
-
-// signInNamesNoAPI reports that a key is stored with no API beside it: an
-// older onecli stored it. It is not used, since nothing says which API it
-// is for and it must never be sent to another.
-func signInNamesNoAPI() bool {
-	in, host := storedSignIn()
-	return !in.Empty() && host == ""
-}
-
-// signInAPIHost is the API the stored sign-in was made at, or "": nothing
-// is stored, or an older onecli stored it with no API beside it.
-func signInAPIHost() string {
-	_, host := storedSignIn()
-	return host
+	return storedSignIn{in: in, host: host, err: err}
 }
 
 // personAPIHost is the API a person's calls go to: the one named for this
 // run (ONECLI_API_HOST, then api-host in the config file), else the one
 // the stored sign-in was made at, else the hosted default.
-func personAPIHost() string {
+func (f *Factory) personAPIHost() string {
 	if !config.APIHostNamed() {
-		if host := signInAPIHost(); host != "" {
+		if host := f.storedSignIn().host; host != "" {
 			return host
 		}
 	}
@@ -314,8 +344,8 @@ func personAPIHost() string {
 // signInElsewhere reports that the stored sign-in was made at one API
 // (signedIn) while another (named) is named for this run. The stored key
 // is then not used: it is never sent to an API that did not make it.
-func signInElsewhere() (signedIn, named string, elsewhere bool) {
-	signedIn = signInAPIHost()
+func (f *Factory) signInElsewhere() (signedIn, named string, elsewhere bool) {
+	signedIn = f.storedSignIn().host
 	if signedIn == "" || !config.APIHostNamed() {
 		return "", "", false
 	}

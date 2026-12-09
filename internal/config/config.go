@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 
 	"github.com/onecli/onecli-cli/v3/internal/update"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
@@ -76,19 +79,86 @@ func APIHostNamed() bool {
 	return err == nil && cfg["api-host"] != ""
 }
 
-// KeyVars are the variables that hold a key. A command onecli starts gets
-// none of them: every place that builds another process's environment
-// drops this list, so a new kind of key is added here and nowhere else.
+// KeyVars are the variables that hold a key. No process onecli starts
+// gets one: they leave this process's environment as it starts
+// (TakeKeysFromEnv), so nothing it starts inherits them, and the command
+// of `onecli run` and `onecli exec` gets WithoutKeys of what is left. A
+// new kind of key is added here and nowhere else.
 var KeyVars = [...]string{APIKeyVar, AuthKeyVar}
+
+// taken are the keys this run was given in its environment, by variable,
+// once they were moved out of it.
+var taken struct {
+	sync.RWMutex
+	keys map[string]string
+}
+
+// TakeKeysFromEnv moves the keys of KeyVars out of this process's
+// environment into its memory, with the ones handed over by an earlier
+// onecli (see the hand-off at start). KeyFromEnv goes on answering with
+// them. From here on a process started with this one's environment (a
+// browser, a helper, an updated binary) inherits no key, whoever starts
+// it and however.
+func TakeKeysFromEnv(handed map[string]string) {
+	taken.Lock()
+	defer taken.Unlock()
+	taken.keys = map[string]string{}
+	for _, name := range KeyVars {
+		value := os.Getenv(name)
+		if value == "" {
+			value = handed[name]
+		}
+		if value != "" {
+			taken.keys[name] = value
+		}
+		_ = os.Unsetenv(name)
+	}
+}
+
+// KeyFromEnv is the key this run was given in the variable name, "" for
+// none. A variable set since the keys were taken wins over what was
+// taken.
+func KeyFromEnv(name string) string {
+	if value, set := os.LookupEnv(name); set {
+		return value
+	}
+	taken.RLock()
+	defer taken.RUnlock()
+	return taken.keys[name]
+}
+
+// WithoutKeys is environ for another process: without the variables of
+// KeyVars, and without any other variable whose value holds a key, under
+// whatever name it was exported. The keys looked for are the values of
+// KeyVars in environ and held, the keys the run holds from anywhere else
+// (a stored sign-in, a key taken out of the environment at start).
+func WithoutKeys(environ []string, held ...string) []string {
+	keys := slices.DeleteFunc(slices.Clone(held), func(k string) bool { return k == "" })
+	isKeyVar := func(name string) bool { return slices.Contains(KeyVars[:], name) }
+	for _, kv := range environ {
+		if name, value, _ := strings.Cut(kv, "="); isKeyVar(name) && value != "" {
+			keys = append(keys, value)
+		}
+	}
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		name, value, _ := strings.Cut(kv, "=")
+		if isKeyVar(name) || slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(value, k) }) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
 
 // APIKeyFromEnv returns the API key from the environment variable, if set.
 func APIKeyFromEnv() string {
-	return os.Getenv(APIKeyVar)
+	return KeyFromEnv(APIKeyVar)
 }
 
 // AuthKeyFromEnv returns the auth key from the environment variable, if set.
 func AuthKeyFromEnv() string {
-	return os.Getenv(AuthKeyVar)
+	return KeyFromEnv(AuthKeyVar)
 }
 
 // DefaultVault is the vault 'onecli vaults use' saved in the config file,

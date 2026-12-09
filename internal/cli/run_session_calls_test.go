@@ -104,7 +104,8 @@ func TestRunChildEnvHoldsNoKeyAndNoToken(t *testing.T) {
 	t.Setenv(runSessionVar, "http://127.0.0.1:1/"+rand.Text()) // an outer run's
 	sess := sessionstore.Session{VaultID: "vlt_1", Token: testRunToken, CAPEM: testPEM}
 	handle := runHandle(4242, rand.Text())
-	env := sessionChildEnv(runForwarderConfig(sess, "http://onecli:pw@127.0.0.1:4242", handle, true), "/tmp/bundle.pem")
+	f := NewFactory("test")
+	env := f.sessionChildEnv(runForwarderConfig(sess, "http://onecli:pw@127.0.0.1:4242", handle, true), "/tmp/bundle.pem")
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
 		if name == config.APIKeyVar || name == sessionenv.TokenVar || name == vaultEnvVar ||
@@ -120,7 +121,7 @@ func TestRunChildEnvHoldsNoKeyAndNoToken(t *testing.T) {
 	}
 	// A run with the session held here hands the token on, as it holds
 	// it already, and still never the key.
-	held := childEnv(runForwarderConfig(sess, "http://x", handle, false), "", false)
+	held := f.childEnv(runForwarderConfig(sess, "http://x", handle, false), "", false)
 	if slices.ContainsFunc(held, func(kv string) bool { return strings.HasPrefix(kv, config.APIKeyVar+"=") }) {
 		t.Error("the key passed on")
 	}

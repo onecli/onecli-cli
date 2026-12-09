@@ -114,7 +114,8 @@ type SessionChange struct {
 	NoExpiry  bool   `json:"noExpiry,omitempty"`
 }
 
-// Sessions lists agent sessions. query filters: vault, status, service.
+// Sessions lists agent sessions. query filters: vault, status, service,
+// identity.
 func (c *Client) Sessions(ctx context.Context, query url.Values) ([]AgentSession, error) {
 	return listAll[AgentSession](ctx, c, "/v2/agent-sessions", query)
 }

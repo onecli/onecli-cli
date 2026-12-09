@@ -3,9 +3,11 @@ package auth
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,8 +26,8 @@ func TestStoreReplaceReturnsWhatItReplaced(t *testing.T) {
 	if err != nil || old != both || oldHost != "https://one.example.test" {
 		t.Fatalf("the second sign-in replaced %v at %q (%v)", old, oldHost, err)
 	}
-	if got, _ := store.Stored(); got != next || store.StoredAPIHost() != "https://two.example.test" {
-		t.Fatalf("stored %v at %q", got, store.StoredAPIHost())
+	if got, host, _ := store.Read(); got != next || host != "https://two.example.test" {
+		t.Fatalf("stored %v at %q", got, host)
 	}
 }
 
@@ -36,7 +38,7 @@ func TestStoreRemoveLeavesASignInStoredMeanwhile(t *testing.T) {
 	if _, _, err := store.Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	read, _ := store.Stored()
+	read, _, _ := store.Read()
 	next := SignIn{APIKey: "oc_key_next12345678_SECRET", AuthKey: "oc_auth_next12345678_SECRET", IdentityID: "idn_2"}
 	if _, _, err := store.Replace(next, "https://two.example.test"); err != nil {
 		t.Fatal(err)
@@ -44,14 +46,51 @@ func TestStoreRemoveLeavesASignInStoredMeanwhile(t *testing.T) {
 	if removed, err := store.Remove(read); err != nil || removed {
 		t.Fatalf("Remove took a sign-in it did not read: %v, %v", removed, err)
 	}
-	if got, _ := store.Stored(); got != next || store.StoredAPIHost() != "https://two.example.test" {
-		t.Fatalf("stored %v at %q", got, store.StoredAPIHost())
+	if got, host, _ := store.Read(); got != next || host != "https://two.example.test" {
+		t.Fatalf("stored %v at %q", got, host)
 	}
 	if removed, err := store.Remove(next); err != nil || !removed {
 		t.Fatalf("Remove: %v, %v", removed, err)
 	}
-	if _, err := store.Stored(); err != ErrNotSignedIn {
+	if _, _, err := store.Read(); !errors.Is(err, ErrNotSignedIn) {
 		t.Fatalf("after Remove: %v", err)
+	}
+}
+
+// Two sign-outs at once: the second finds nothing stored, which is the end
+// it wanted, and not a sign-in that landed meanwhile.
+func TestStoreRemoveTwiceIsRemoved(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, _, err := store.Replace(both, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if removed, err := store.Remove(both); err != nil || !removed {
+			t.Fatalf("Remove: %v, %v", removed, err)
+		}
+	}
+}
+
+// A stored sign-in that cannot be read is an error, never "another
+// sign-in was stored".
+func TestStoreRemoveSaysAFileItCannotRead(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if _, _, err := store.Replace(both, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	// A folder where a key file is cannot be read as one.
+	if err := os.Remove(filepath.Join(dir, "identity")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "identity"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.Remove(both); err == nil || removed {
+		t.Fatalf("Remove = %v, %v, want the read error", removed, err)
+	}
+	if _, _, err := store.Read(); err == nil || errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("Read = %v, want the read error", err)
 	}
 }
 
@@ -82,11 +121,11 @@ func whole(t *testing.T, in SignIn, host string) string {
 // and the one nobody replaced is the one stored.
 func chain(t *testing.T, store *Store, made, replaced []string) {
 	t.Helper()
-	stored, err := store.Stored()
+	stored, host, err := store.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	last := whole(t, stored, store.StoredAPIHost())
+	last := whole(t, stored, host)
 	seen := map[string]int{}
 	for _, n := range replaced {
 		seen[n]++

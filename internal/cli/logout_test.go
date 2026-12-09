@@ -1,14 +1,20 @@
 package cli
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 )
 
 // signedOut fails the test when anything of a sign-in is still stored.
@@ -31,8 +37,10 @@ func TestLogoutTurnsOffTheKeysLoginMade(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		in   auth.SignIn
-		// status is what both revoke routes answer.
+		// status is what both revoke routes answer, and issue the reason
+		// a refusal gives, if any.
 		status int
+		issue  string
 		warned bool
 		// notRevoked is keys_not_revoked: the keys that may still work.
 		notRevoked string
@@ -42,7 +50,11 @@ func TestLogoutTurnsOffTheKeysLoginMade(t *testing.T) {
 		{name: "an API key from before identities", in: auth.SignIn{APIKey: testKey}, status: 204},
 		{name: "keys stored by hand are refused", in: auth.SignIn{APIKey: testKey, AuthKey: testVaultAuthKey}, status: 409},
 		{name: "keys the server no longer takes", in: auth.SignIn{APIKey: testKey, AuthKey: testAuthKey}, status: 401},
-		{name: "keys of a paused identity", in: auth.SignIn{AuthKey: testAuthKey}, status: 403},
+		{name: "a key the server refuses for good", in: auth.SignIn{AuthKey: testAuthKey}, status: 403},
+		// A paused identity's key works again when the identity is turned
+		// on: it was not turned off, and is named.
+		{name: "the key of a paused identity", in: auth.SignIn{AuthKey: testAuthKey, IdentityID: "idn_2"}, status: 403, issue: wireIdentityPaused,
+			warned: true, notRevoked: "auth_key"},
 		{name: "a server error warns", in: auth.SignIn{APIKey: testKey, AuthKey: testAuthKey}, status: 500, warned: true, notRevoked: "api_key,auth_key"},
 		{name: "a server error for an auth key alone", in: auth.SignIn{AuthKey: testAuthKey}, status: 503, warned: true, notRevoked: "auth_key"},
 	} {
@@ -51,7 +63,13 @@ func TestLogoutTurnsOffTheKeysLoginMade(t *testing.T) {
 			h.key, h.authKey = tc.in.APIKey, tc.in.AuthKey
 			storeSignIn(t, h, tc.in)
 			for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
-				h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) })
+				h.api.on(route, func(w http.ResponseWriter, _ *http.Request) {
+					if tc.issue != "" {
+						writeV2Error(w, tc.status, "forbidden", "Refused.", map[string]string{"issue": tc.issue})
+						return
+					}
+					w.WriteHeader(tc.status)
+				})
 			}
 			h.ok("logout")
 			for route, key := range map[string]string{"DELETE /v2/me/key": tc.in.APIKey, "DELETE /v2/identity/auth-key": tc.in.AuthKey} {
@@ -126,7 +144,124 @@ func TestLogoutSendsNoKeyWithNoAPIRecorded(t *testing.T) {
 	if len(h.api.allCalls()) != 0 {
 		t.Fatalf("the key was sent: %+v", h.api.allCalls())
 	}
+	// It was sent nowhere, so it is still on: that is said, never passed
+	// over as a clean sign-out.
+	if got := fmt.Sprint(h.object()["keys_not_revoked"]); got != "[api_key]" {
+		t.Fatalf("keys_not_revoked = %s", got)
+	}
+	if said := h.stderr.String(); !strings.Contains(said, "stored by an older onecli") || !strings.Contains(said, "Settings > API keys") {
+		t.Fatalf("stderr = %s", said)
+	}
 	signedOut(t)
+	h.mustNotContain(testKey)
+}
+
+// With no server at all the keys are removed all the same, and both are
+// named as not confirmed off. A refused connection is not an answer of
+// the API, so it is its own case.
+func TestLogoutWithTheAPIDown(t *testing.T) {
+	h := ownerHarness(t)
+	in := auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"}
+	h.key, h.authKey = in.APIKey, in.AuthKey
+	storeSignIn(t, h, in)
+	h.api.srv.Close()
+	h.ok("logout")
+	got := h.object()
+	if got["status"] != "ok" || fmt.Sprint(got["keys_not_revoked"]) != "[api_key auth_key]" {
+		t.Fatalf("logout = %s", h.stdout)
+	}
+	signedOut(t)
+	h.mustNotContain(testKey, testAuthKey)
+}
+
+// A dry run shows the sessions it would end and the keys it would turn
+// off, and does none of it.
+func TestLogoutDryRunChangesNothing(t *testing.T) {
+	h := ownerHarness(t)
+	in := auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"}
+	h.key, h.authKey = in.APIKey, in.AuthKey
+	storeSignIn(t, h, in)
+	shareSession(t, h.api.srv.URL, testAuthKey, "ses_shared")
+	h.ok("logout", "--dry-run")
+	if len(h.api.allCalls()) != 0 {
+		t.Fatalf("a dry run called the API: %+v", h.api.allCalls())
+	}
+	got := h.object()
+	payload, _ := got["payload"].(map[string]any)
+	if got["dry_run"] != true || fmt.Sprint(payload["keys"]) != "[api_key auth_key]" || fmt.Sprint(payload["sessions"]) != "[ses_shared]" ||
+		payload["api"] != h.api.srv.URL {
+		t.Fatalf("dry run = %s", h.stdout)
+	}
+	var paths []string
+	requests, _ := payload["requests"].([]any)
+	for _, r := range requests {
+		req, _ := r.(map[string]any)
+		paths = append(paths, fmt.Sprint(req["method"], " ", req["path"]))
+	}
+	if want := "DELETE /v2/agent-sessions/ses_shared,DELETE /v2/identity/auth-key,DELETE /v2/me/key"; strings.Join(paths, ",") != want {
+		t.Fatalf("requests = %v, want %s", paths, want)
+	}
+	if stored(t, "api-key") != testKey || stored(t, "auth-key") != testAuthKey || len(sharedSessionIDs(t)) != 1 {
+		t.Fatal("a dry run removed something")
+	}
+	h.mustNotContain(testKey, testAuthKey)
+}
+
+// shareSession files a session as the commands of the sign-in with key
+// at the API apiHost share it.
+func shareSession(t *testing.T, apiHost, key, id string) {
+	t.Helper()
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := sessionstore.Key{API: apiHost, TokenID: sessionstore.TokenID(key), Vault: "vlt_1"}
+	_, err = sessionstore.NewStore(dir).Get(t.Context(), k, sessionstore.Options{}, func(context.Context, sessionstore.Session) (sessionstore.Session, error) {
+		return sessionstore.Session{SessionID: id, VaultID: "vlt_1", Token: testRunToken, ExpiresAt: time.Now().Add(time.Hour)}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sharedSessionIDs are the ids of the sessions filed on this computer.
+func sharedSessionIDs(t *testing.T) []string {
+	t.Helper()
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range sessionstore.NewStore(dir).All() {
+		ids = append(ids, s.SessionID)
+	}
+	return ids
+}
+
+// A session is ended at the API its key is good at and nowhere else. One
+// filed under the key's id at another API is not ended: the key is never
+// sent there, whatever the sessions file says, and the session is named.
+func TestLogoutSendsNoKeyToASessionsOtherAPI(t *testing.T) {
+	h := ownerHarness(t)
+	h.key = testKey
+	storeSignIn(t, h, auth.SignIn{APIKey: testKey})
+	var reached atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		w.WriteHeader(204)
+	}))
+	t.Cleanup(other.Close)
+	shareSession(t, other.URL, testKey, "ses_elsewhere")
+	h.ok("logout")
+	if reached.Load() != 0 {
+		t.Fatal("the key was sent to an API that did not make it")
+	}
+	if got := fmt.Sprint(h.object()["sessions_not_ended"]); got != "[ses_elsewhere]" {
+		t.Fatalf("sessions_not_ended = %s", got)
+	}
+	if len(sharedSessionIDs(t)) != 0 {
+		t.Fatal("logout left the sessions file")
+	}
 }
 
 // A sign-in that lands while logout is turning the old keys off (another

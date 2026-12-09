@@ -50,8 +50,10 @@ type identityRefOut struct {
 var loginView = output.Message(func(r loginResult, st output.Style) string {
 	var text string
 	switch {
-	case r.Email == "":
+	case r.Email == "" && r.Identity != nil:
 		text = st.Success("Signed in as the identity "+r.Identity.Name) + "\n"
+	case r.Email == "":
+		text = st.Success("Signed in") + "\n"
 	case r.Name != "":
 		text = st.Success("Signed in as "+r.Name+" ("+r.Email+")") + "\n"
 	default:
@@ -230,9 +232,15 @@ func (o *loginOptions) run(ctx context.Context) error {
 	if err := checkLabel("kind", o.Kind); err != nil {
 		return err
 	}
+	// Before the wait for the browser: a folder that cannot be found is
+	// said now, not after the server made keys nobody can store.
+	store, err := auth.Default()
+	if err != nil {
+		return err
+	}
 	start := api.CLIAuthStart{UseOnly: o.UseOnly}
 	if paste == nil {
-		start.Kind, start.ComputerName, start.IdentityID = f.agentKind(o.Kind), machineName(), storedIdentityAt(host)
+		start.Kind, start.ComputerName, start.IdentityID = f.agentKind(o.Kind), machineName(), storedIdentityAt(store, host)
 	}
 	if o.DryRun {
 		detail := map[string]any{"browser": paste == nil, "api": host}
@@ -243,9 +251,9 @@ func (o *loginOptions) run(ctx context.Context) error {
 	}
 	var res loginResult
 	if paste != nil {
-		res, err = f.storeVerified(ctx, host, in, loginResult{})
+		res, err = f.storeVerified(ctx, signIn{store: store, host: host, keys: in}, loginResult{})
 	} else {
-		res, err = f.loginWithBrowser(ctx, host, !o.NoOpen, o.Timeout, start)
+		res, err = f.loginWithBrowser(ctx, store, host, !o.NoOpen, o.Timeout, start)
 	}
 	if err != nil {
 		return err
@@ -257,15 +265,23 @@ func (o *loginOptions) run(ctx context.Context) error {
 // at the API host, or "". A new sign-in there sends it, so the computer
 // stays one identity. It is a hint, never a credential: the server keeps
 // the identity only for the person it belongs to.
-func storedIdentityAt(host string) string {
-	store, err := auth.Default()
-	if err != nil {
-		return ""
-	}
-	if in, err := store.Stored(); err == nil && sameAPI(store.StoredAPIHost(), host) {
+func storedIdentityAt(store *auth.Store, host string) string {
+	if in, storedHost, err := store.Read(); err == nil && sameAPI(storedHost, host) {
 		return in.IdentityID
 	}
 	return ""
+}
+
+// signIn is a sign-in about to be stored: its keys, checked for shape,
+// the API host they are good at, and the store they go to.
+type signIn struct {
+	store *auth.Store
+	host  string
+	keys  auth.SignIn
+	// browser says an approval in the browser made the keys just now, for
+	// this computer alone. Keys a person pasted were made before, and may
+	// be in use somewhere else.
+	browser bool
 }
 
 // loginWithBrowser runs the browser sign-in and stores the keys it gets.
@@ -273,7 +289,7 @@ func storedIdentityAt(host string) string {
 // identity (a server from before identities), a use-only sign-in that
 // comes with an API key, or a plain one with none, is refused and its
 // keys are revoked.
-func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, timeout time.Duration, start api.CLIAuthStart) (loginResult, error) {
+func (f *Factory) loginWithBrowser(ctx context.Context, store *auth.Store, host string, open bool, timeout time.Duration, start api.CLIAuthStart) (loginResult, error) {
 	b := &browserLogin{
 		start:    start,
 		client:   api.New(host, ""),
@@ -311,7 +327,7 @@ func (f *Factory) loginWithBrowser(ctx context.Context, host string, open bool, 
 	case !start.UseOnly && in.APIKey == "":
 		return loginResult{}, f.refuseSignIn(ctx, host, in, "the server gave no API key", "sign in again; with --use-only for a computer that only starts agent sessions")
 	}
-	return f.storeVerified(ctx, host, in, res)
+	return f.storeVerified(ctx, signIn{store: store, host: host, keys: in, browser: true}, res)
 }
 
 // rejectedKeyAction is the next step when the API does not know a pasted
@@ -323,11 +339,12 @@ func rejectedKeyAction(in auth.SignIn) string {
 	return makeKeyAction
 }
 
-// storeVerified checks the keys of in against the API host, then stores
-// them, and fills res with who they are. The agent sessions the commands
-// of the sign-in it replaces shared are ended, and the keys of that
-// sign-in are turned off when onecli login made them (retireKeys).
-func (f *Factory) storeVerified(ctx context.Context, host string, in auth.SignIn, res loginResult) (loginResult, error) {
+// storeVerified checks the keys of the sign-in against its API, then
+// stores them, and fills res with who they are. The agent sessions the
+// commands of the sign-in it replaces shared are ended, and the keys of
+// that sign-in are turned off when onecli login made them (retireKeys).
+func (f *Factory) storeVerified(ctx context.Context, s signIn, res loginResult) (loginResult, error) {
+	host, in := s.host, s.keys
 	if err := f.identify(ctx, host, in, &res); err != nil {
 		if api.IsStatus(err, http.StatusUnauthorized) {
 			// ERROR, not AUTH_REQUIRED: signing in again would not help.
@@ -339,27 +356,26 @@ func (f *Factory) storeVerified(ctx context.Context, host string, in auth.SignIn
 	if res.Identity != nil {
 		in.IdentityID = res.Identity.ID
 	}
-	store, err := auth.Default()
-	if err != nil {
-		return loginResult{}, err
-	}
 	// The sign-in this one replaces, and the API it was made at: it is
 	// ended and revoked there, never at the API of the new sign-in. None
 	// stored, or a file that cannot be read: nothing to retire. Read and
 	// replaced in one step: of two sign-ins that finish at once, the
 	// later is handed the earlier and turns its keys off.
-	old, oldHost, err := store.Replace(in, host)
+	old, oldHost, err := s.store.Replace(in, host)
 	if err != nil {
-		return loginResult{}, err
+		s.keys = in
+		return loginResult{}, f.signInNotStored(ctx, s, old, oldHost, err)
 	}
 	res.Status, res.Manages = "ok", in.APIKey != ""
 	// The computer stayed the identity it was: the approval revoked that
 	// identity's earlier auth keys itself, and its sessions are the new
-	// key's to end.
-	kept := old.AuthKey != "" && old.IdentityID != "" && old.IdentityID == in.IdentityID && sameAPI(oldHost, host)
-	enders := sessionEnders(old)
+	// key's to end. Only an approval does that. A pasted auth key of the
+	// identity stored before revoked nothing: the key before is another
+	// live key of that identity.
+	kept := s.browser && old.AuthKey != "" && old.IdentityID != "" && old.IdentityID == in.IdentityID && sameAPI(oldHost, host)
+	enders := sessionEnders(old, oldHost)
 	if kept {
-		enders[sessionstore.TokenID(old.AuthKey)] = in.AuthKey
+		enders[sessionstore.TokenID(old.AuthKey)] = sessionEnder{key: in.AuthKey, api: host}
 	}
 	f.endStoredSessions(ctx, enders)
 	replaced := auth.SignIn{}
@@ -372,14 +388,50 @@ func (f *Factory) storeVerified(ctx context.Context, host string, in auth.SignIn
 	switch {
 	case replaced.Empty():
 	case oldHost == "":
-		f.Printer().Warn("what this computer held before was stored by an older onecli, which did not record its API, so it was not revoked. " +
-			"To turn it off, " + turnOffInDashboard(keyNames(replaced)) + ".")
+		f.Printer().Warn(storedWithNoAPI(replaced))
 	default:
 		revoked, _ := f.retireKeys(ctx, oldHost, replaced)
 		res.PreviousKeyRevoked = revoked > 0
 	}
 	res.PreviousKeyRevoked = res.PreviousKeyRevoked || (kept && old.AuthKey != in.AuthKey)
 	return res, nil
+}
+
+// storedWithNoAPI says that the keys of in were stored by an older
+// onecli, which recorded no API beside them, so they were sent nowhere
+// and are still on.
+func storedWithNoAPI(in auth.SignIn) string {
+	return "what this computer held before was stored by an older onecli, which did not record its API, so it was not revoked. " +
+		"To turn it off, " + turnOffInDashboard(keyNames(in)) + "."
+}
+
+// signInNotStored is the end of a sign-in whose keys were good and could
+// not be written (cause). The sign-in before may be gone from the files
+// by then, so nothing would ever turn its keys off: they are retired
+// here. Keys an approval just made for this computer are held by nobody,
+// and are revoked too. A pasted key is the person's own, and is left.
+func (f *Factory) signInNotStored(ctx context.Context, s signIn, old auth.SignIn, oldHost string, cause error) error {
+	var left []string
+	switch {
+	case old.Empty():
+	case oldHost == "":
+		left = keyNames(old)
+	default:
+		_, left = f.retireKeys(ctx, oldHost, old)
+	}
+	if s.browser {
+		_, notRevoked := f.revokeKeys(ctx, s.host, s.keys, func(error) bool { return false })
+		left = append(left, notRevoked...)
+	}
+	e := &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: cause,
+		msg:    "the sign-in could not be stored (" + cause.Error() + "), so this computer is signed out",
+		action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli login' again"}
+	if len(left) > 0 {
+		slices.Sort(left)
+		left = slices.Compact(left)
+		e.action += ". OneCLI did not confirm that every key is off (" + strings.Join(left, ", ") + "): " + turnOffInDashboard(left)
+	}
+	return e
 }
 
 // identify checks the keys of in with one call and fills res with who
@@ -433,8 +485,15 @@ func (f *Factory) refuseSignIn(ctx context.Context, host string, got auth.SignIn
 // takes (401, 403). It reports how many keys it turned off, and which
 // it could not for any other reason: those may still work, and each is a
 // warning. The sign-in, or the sign-out, itself worked.
+//
+// One refusal is not left as it is: the key of a paused identity is
+// refused (403) while it is paused, and works again when the identity is
+// turned on. It was not turned off, and is reported.
 func (f *Factory) retireKeys(ctx context.Context, host string, old auth.SignIn) (revoked int, notRevoked []string) {
 	return f.revokeKeys(ctx, host, old, func(err error) bool {
+		if identityPaused(err) {
+			return false
+		}
 		return api.IsStatus(err, http.StatusConflict) || api.IsStatus(err, http.StatusUnauthorized) ||
 			api.IsStatus(err, http.StatusForbidden)
 	})

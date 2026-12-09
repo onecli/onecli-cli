@@ -79,7 +79,7 @@ var (
 	}
 	fixOrganization = api.SelfOrganization{ID: "org_1", Name: "Acme", Slug: "acme"}
 	// identityKeys says which identity each auth key the fake knows is of.
-	identityKeys = map[string]string{testAuthKey: "idn_2", testVaultAuthKey: "idn_1"}
+	identityKeys = map[string]string{testAuthKey: "idn_2", testVaultAuthKey: "idn_1", testVaultAuthKeyNext: "idn_1"}
 	fixRequests  = []api.AccessRequest{
 		{ID: "req_1", VaultID: "vlt_1", SessionID: "ses_1", SessionName: "laptop", Kind: "service",
 			Service: &api.SessionService{ID: "svc_2", Kind: "api_key", Name: "Stripe"}, Reason: new("to read invoices"), Status: "pending",
@@ -90,7 +90,7 @@ var (
 			URL: "https://app.example.com/v/vlt_2?request=req_3", CreatedAt: "2026-12-01T10:02:00Z", ExpiresAt: "2026-12-01T10:17:00Z"},
 	}
 	fixKeys = []api.Key{
-		{ID: "key_1", Name: "CLI", Permissions: []string{"manage"}, CreatedVia: "cli_login", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z")},
+		{ID: "key_1", Name: "CLI", Permissions: []string{"manage"}, CreatedVia: "cli_login", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z"), AuthKeyCount: 2},
 	}
 	fixMe = api.Me{
 		User:          api.MeUser{ID: "usr_1", Email: "ada@example.com", Name: new("Ada")},
@@ -113,10 +113,14 @@ const sessionCanary = "oc_agent_fresh_CANARY456"
 // computer.
 const testVaultAuthKey = "oc_auth_cirunner_AUTH456"
 
+// testVaultAuthKeyNext is a second auth key of ci-runner, live beside the
+// first: an identity holds several at once.
+const testVaultAuthKeyNext = "oc_auth_cirunner_NEXT654"
+
 // authKeyCanary is the auth key the fake makes: a canary too.
 const authKeyCanary = "oc_auth_fresh_CANARY789"
 
-// The contract's reasons, as the API spells them.
+// The reasons of a refusal, as the API spells them.
 const (
 	wireIdentityNotAllowed = "identity_not_allowed"
 	wireIdentityPaused     = "identity_paused"
@@ -133,7 +137,7 @@ func callerIdentity(r *http.Request) (api.Identity, bool) {
 }
 
 // asPerson serves a route only a person may call: testKey. An auth key is
-// refused with the contract's 403, and anything else with a 401.
+// refused with the API's 403, and anything else with a 401.
 func asPerson(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := callerIdentity(r); ok {
@@ -144,7 +148,7 @@ func asPerson(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// asPersonOrIdentity serves a route of the contract's list for an
+// asPersonOrIdentity serves a route the API lets an identity call, for an
 // identity: the vault reads and the agent session routes.
 func asPersonOrIdentity(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +182,7 @@ func startedByCaller(r *http.Request, a api.AgentSession) bool {
 	return a.StartedBy != nil && a.StartedBy.Identity != nil && a.StartedBy.Identity.ID == me.ID
 }
 
-// signInAnswer is the one ok answer of the sign-in poll, as the contract
+// signInAnswer is the one ok answer of the sign-in poll, as the API
 // has it. apiKey "" is a use-only sign-in: api_key is null.
 func signInAnswer(apiKey, authKey string) string {
 	answer := map[string]any{"status": "ok", "api_key": nil, "api_key_expires_at": nil,
@@ -222,7 +226,7 @@ func notFound(w http.ResponseWriter) { writeV2Error(w, 404, "not_found", "Not fo
 func (f *fakeAPI) serveOwner() {
 	mux := http.NewServeMux()
 	handle := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, asPerson(h)) }
-	// shared is a route of the contract's list for an identity.
+	// shared is a route an identity may call.
 	shared := func(pattern string, h http.HandlerFunc) { mux.HandleFunc(pattern, asPersonOrIdentity(h)) }
 	body := func(r *http.Request) map[string]any {
 		var m map[string]any

@@ -110,7 +110,7 @@ func TestHeldRunConfigMatchesAgentEnv(t *testing.T) {
 			t.Fatalf("%s must be set from the combined bundle, not agent.env", k)
 		}
 	}
-	env := childEnv(cfg, "/tmp/bundle.pem", true)
+	env := NewFactory("test").childEnv(cfg, "/tmp/bundle.pem", true)
 	for _, want := range []string{"SSL_CERT_FILE=/tmp/bundle.pem", "PGSSLROOTCERT=/tmp/bundle.pem", "NODE_USE_ENV_PROXY=1"} {
 		if !slices.Contains(env, want) {
 			t.Fatalf("child env lacks %s", want)

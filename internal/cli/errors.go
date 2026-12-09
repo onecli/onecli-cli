@@ -130,7 +130,7 @@ const (
 // key came from. A refusal of an identity says what an identity can do
 // about it.
 func apiFail(e *api.APIError) error {
-	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, refusedKeyAction())
+	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, refusedKeyAction(e.AuthKey))
 	ce.cause = e
 	switch {
 	case e.StatusCode != http.StatusForbidden:
@@ -154,15 +154,17 @@ func identityPaused(err error) bool {
 	return ok && e.StatusCode == http.StatusForbidden && e.HasIssue(issueIdentityPaused)
 }
 
-// refusedKeyAction is the next step after the API refused this run's key
-// as unknown (401). A key the environment holds is the whole sign-in of
-// the run, and signing in does not replace it.
-func refusedKeyAction() string {
+// refusedKeyAction is the next step after the API refused as unknown
+// (401) the key a call was made with: an auth key, or an API key. A key
+// the environment holds is the whole sign-in of the run, and signing in
+// does not replace it: the step then names the variable of the key that
+// was refused, never the other one.
+func refusedKeyAction(authKey bool) string {
 	env := auth.FromEnv()
 	switch {
-	case env.AuthKey != "":
+	case authKey && env.AuthKey != "":
 		return deadKeyAction(config.AuthKeyVar)
-	case env.APIKey != "":
+	case !authKey && env.APIKey != "":
 		return deadKeyAction(config.APIKeyVar)
 	}
 	return actionSignIn
@@ -194,12 +196,12 @@ func answerFail(status int, msg string, retryAfter int, on401 string) *cliError 
 }
 
 // waitAction is how long to wait after a 429: the Retry-After the server
-// gave, in seconds up to two minutes and in whole minutes from there, else
-// fallback.
+// gave, in seconds, and from two minutes on in whole minutes with the
+// seconds beside them, else fallback. The CLI never waits it out itself.
 func waitAction(retryAfter int, fallback string) string {
 	switch {
 	case retryAfter >= 120:
-		return "wait " + plural((retryAfter+59)/60, "minute")
+		return fmt.Sprintf("wait %s (%d seconds)", plural((retryAfter+59)/60, "minute"), retryAfter)
 	case retryAfter > 0:
 		return fmt.Sprintf("wait %d seconds", retryAfter)
 	}

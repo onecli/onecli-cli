@@ -145,7 +145,7 @@ func (o *requestOptions) run(ctx context.Context, service string) error {
 	case service != "" && o.MoreTime != "":
 		return validationErr("ask for a service or for --more-time, one at a time")
 	case o.MoreTime != "":
-		d, err := parseLength(o.MoreTime)
+		d, err := parseLength(o.MoreTime, maxLengthDays)
 		if err != nil || d < minMoreTime || d > maxSessionLife {
 			return validationErr("invalid --more-time: give a length of time like 30m, 2h or 7d, from 1 minute to 90 days")
 		}

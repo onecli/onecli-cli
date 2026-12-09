@@ -176,7 +176,7 @@ const recoverEvery = 30 * time.Second
 // sessionstore.Implicit) with the key that starts its sessions. A vault the cache
 // remembers for ref, with a fresh session, needs no call to find.
 func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
-	s := &sessionSource{f: f, key: key, keyVar: f.keyVarOf(key), api: f.APIHost(), tokenID: sessionstore.TokenID(key), ref: ref,
+	s := &sessionSource{f: f, key: key, keyVar: keyVarOf(key), api: f.APIHost(), tokenID: sessionstore.TokenID(key), ref: ref,
 		proxyUser: gatewayUser, life: sharedSessionLife, name: machineName()}
 	if s.tokenID != "" {
 		dir, err := config.CredentialsDir()
@@ -510,7 +510,7 @@ func machineName() string {
 }
 
 // runSessionName names the session of one `onecli run`: the command and
-// the machine, "claude · guy-mbp", as a person reads it in the list.
+// the machine, "claude · my-laptop", as a person reads it in the list.
 func runSessionName(command string) string {
 	name := filepath.Base(command)
 	if host := machineName(); host != "" {
@@ -620,17 +620,39 @@ func (s *sessionSource) keepAlive() {
 	}
 }
 
+// sessionEnder is a key that ends shared sessions, with the API it is
+// good at: the only one it is ever sent to.
+type sessionEnder struct{ key, api string }
+
 // sessionEnders are the keys that end the sessions the commands of the
 // sign-in in share, by the id each session is filed under: that of the
-// key that started it.
-func sessionEnders(in auth.SignIn) map[string]string {
-	enders := map[string]string{}
+// key that started it. apiHost is the API the sign-in's keys are good at.
+func sessionEnders(in auth.SignIn, apiHost string) map[string]sessionEnder {
+	enders := map[string]sessionEnder{}
 	for _, key := range []string{in.APIKey, in.AuthKey} {
 		if id := sessionstore.TokenID(key); id != "" {
-			enders[id] = key
+			enders[id] = sessionEnder{key: key, api: apiHost}
 		}
 	}
 	return enders
+}
+
+// sharedSessions are the stored sessions enders can end, and the ids of
+// the ones it must not: a session filed under a key's id at another API
+// than the one that key is good at. The key is never sent there, whatever
+// the sessions file says.
+func sharedSessions(store *sessionstore.Store, enders map[string]sessionEnder) (toEnd []sessionstore.Session, elsewhere []string) {
+	for _, sess := range store.All() {
+		ender, ok := enders[sess.TokenID]
+		switch {
+		case !ok || sess.API == "":
+		case sameAPI(sess.API, ender.api):
+			toEnd = append(toEnd, sess)
+		default:
+			elsewhere = append(elsewhere, sess.SessionID)
+		}
+	}
+	return toEnd, elsewhere
 }
 
 // endStoredSessions ends every session a sign-in's commands share, each
@@ -638,21 +660,18 @@ func sessionEnders(in auth.SignIn) map[string]string {
 // all. It is what `onecli logout` does before the keys go. A session that
 // cannot be ended runs out within the hour: its id is returned, so the
 // caller never says it ended.
-func (f *Factory) endStoredSessions(ctx context.Context, enders map[string]string) (notEnded []string) {
+func (f *Factory) endStoredSessions(ctx context.Context, enders map[string]sessionEnder) (notEnded []string) {
 	dir, err := config.CredentialsDir()
 	if err != nil {
 		return nil
 	}
 	store := sessionstore.NewStore(dir)
-	for _, sess := range store.All() {
-		key, ok := enders[sess.TokenID]
-		if sess.API == "" || !ok {
-			continue
-		}
-		// Each is ended at the API that started it, with the key that
-		// started it, or one of the same identity. One that is gone
-		// already has ended.
-		if err := api.New(sess.API, key).EndSession(ctx, sess.SessionID); err != nil && !api.IsStatus(err, http.StatusNotFound) {
+	toEnd, notEnded := sharedSessions(store, enders)
+	for _, sess := range toEnd {
+		// Each is ended with the key that started it, or one of the same
+		// identity. One that is gone already has ended.
+		ender := enders[sess.TokenID]
+		if err := api.New(ender.api, ender.key).EndSession(ctx, sess.SessionID); err != nil && !api.IsStatus(err, http.StatusNotFound) {
 			notEnded = append(notEnded, sess.SessionID)
 		}
 	}

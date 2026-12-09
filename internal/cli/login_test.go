@@ -720,3 +720,84 @@ func TestLoginDryRunShowsWhatItWouldSend(t *testing.T) {
 		t.Fatalf("a dry run called the API: %+v", h.api.allCalls())
 	}
 }
+
+// A pasted auth key of the identity stored before revoked nothing: the
+// key before is another live key of that identity. Only an approval in
+// the browser turns the earlier keys off. So the answer does not say the
+// key before was revoked, and the session filed under it is ended with
+// that key, the one that started it.
+func TestPastingAnotherAuthKeyOfTheIdentityRevokesNothing(t *testing.T) {
+	h := ownerHarness(t)
+	storeSignIn(t, h, auth.SignIn{AuthKey: testVaultAuthKey, IdentityID: "idn_1"})
+	shareSession(t, h.api.srv.URL, testVaultAuthKey, "ses_shared")
+	h.api.on("DELETE /v2/agent-sessions/ses_shared", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	h.in = testVaultAuthKeyNext + "\n"
+	h.ok("login", "--auth-key", "-")
+	if got := h.object(); got["status"] != "ok" || got["previous_key_revoked"] == true {
+		t.Fatalf("login says the key before was revoked: %s", h.stdout)
+	}
+	if c := h.api.callsTo("DELETE /v2/agent-sessions/ses_shared"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
+		t.Fatalf("the session of the key before was ended with %+v", c)
+	}
+	// The key before is asked to turn itself off, as any replaced key is.
+	// The server refuses one onecli login did not make.
+	if c := h.api.callsTo("DELETE /v2/identity/auth-key"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
+		t.Fatalf("revokes = %+v", c)
+	}
+	if stored(t, "auth-key") != testVaultAuthKeyNext {
+		t.Fatal("the pasted key was not stored")
+	}
+	h.mustNotContain(testVaultAuthKey, testVaultAuthKeyNext)
+}
+
+// A sign-in whose keys cannot be written leaves the computer signed out,
+// and nothing would ever turn off what it held: the keys before are
+// retired, and the keys the approval just made, which nobody holds, are
+// revoked too.
+func TestLoginThatCannotBeStoredTurnsItsKeysOff(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to any folder")
+	}
+	const oldKey, oldAuthKey = "oc_key_person_OLD456", "oc_auth_computer_OLD456"
+	h := ownerHarness(t)
+	storeSignIn(t, h, auth.SignIn{APIKey: oldKey, AuthKey: oldAuthKey, IdentityID: "idn_gone"})
+	browserSignIn(h, signInAnswer(testKey, testAuthKey))
+	for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
+		h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	}
+	dir := filepath.Dir(storedKeyFile(t))
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	e := h.fails(exitcode.CodeError, exitcode.Error, "login", "--no-open")
+	if !strings.Contains(e.Error, "could not be stored") || !strings.Contains(e.Error, "signed out") || !strings.Contains(e.Action, "onecli login") {
+		t.Fatalf("error = %+v", e)
+	}
+	for route, keys := range map[string][]string{"DELETE /v2/me/key": {oldKey, testKey}, "DELETE /v2/identity/auth-key": {oldAuthKey, testAuthKey}} {
+		var got []string
+		for _, c := range h.api.callsTo(route) {
+			got = append(got, strings.TrimPrefix(c.Auth, "Bearer "))
+		}
+		if !slices.Equal(got, keys) {
+			t.Errorf("%s was called by %d keys, want the old key then the new one", route, len(got))
+		}
+	}
+	if stored(t, "api-key") == testKey || stored(t, "auth-key") == testAuthKey {
+		t.Fatal("a key was stored")
+	}
+	h.mustNotContain(testKey, testAuthKey, oldKey, oldAuthKey)
+}
+
+// The line a person reads never needs a part of the answer that a
+// sign-in may lack.
+func TestLoginViewWithNoIdentityAndNoPerson(t *testing.T) {
+	h := newHarness(t).terminal()
+	f := h.factory()
+	if err := f.Printer().Print(loginResult{Status: "ok"}, loginView); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.stdout.String(), "Signed in") {
+		t.Fatalf("text = %q", h.stdout)
+	}
+}

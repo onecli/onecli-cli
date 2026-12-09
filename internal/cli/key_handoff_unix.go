@@ -32,20 +32,22 @@ const maxHandedKeys = 8192
 //
 // When a key comes in a variable of config.KeyVars, onecli therefore
 // starts itself again, once, with those variables gone, and hands itself
-// the keys through a pipe. The new process puts them back in its own
-// memory only: a variable set after a process started is in no place
-// another process can read.
+// the keys through a pipe. The new process keeps them in its own memory
+// only (config.TakeKeysFromEnv), which no other process can read and no
+// process it starts inherits.
 //
 // It cannot hide a key from a shell further up that still holds the
 // variable: that is the caller's to keep (see help topic "environment").
 // When the re-start fails, onecli says so on stderr and goes on as it
-// was started.
+// was started. Either way the variables leave this process's environment
+// here, so nothing it starts inherits a key.
 func keepKeyOutOfProcessEnv() {
 	if fd := os.Getenv(keyFDVar); fd != "" {
 		_ = os.Unsetenv(keyFDVar)
-		takeHandedKeys(fd)
+		config.TakeKeysFromEnv(takeHandedKeys(fd))
 		return
 	}
+	defer config.TakeKeysFromEnv(nil)
 	keys := map[string]string{}
 	for _, name := range config.KeyVars {
 		if v := os.Getenv(name); v != "" {
@@ -101,23 +103,23 @@ func restartWithoutKeys(keys map[string]string) error {
 	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, r.Fd(), syscall.F_SETFD, 0); errno != 0 {
 		return errno
 	}
-	env := append(stripKeys(os.Environ()), keyFDVar+"="+strconv.Itoa(int(r.Fd())))
+	env := append(config.WithoutKeys(os.Environ()), keyFDVar+"="+strconv.Itoa(int(r.Fd())))
 	return syscall.Exec(self, os.Args, env)
 }
 
-// takeHandedKeys reads the keys from the descriptor fd names, closes it,
-// and sets them for this process. Keys that could not be read are said:
-// the command would otherwise only say nobody is signed in.
-func takeHandedKeys(fd string) {
+// takeHandedKeys reads the keys from the descriptor fd names and closes
+// it. Keys that could not be read are said, and the run then has no
+// sign-in at all (lostEnvKeys): the keys it was given are the whole
+// sign-in, and a stored one never stands in for them.
+func takeHandedKeys(fd string) map[string]string {
 	keys, err := readHandedKeys(fd)
 	if err != nil {
+		lostEnvKeys = err.Error()
 		fmt.Fprintln(os.Stderr, "onecli: warning: could not read the key back after taking it out of the environment ("+
-			err.Error()+"): this run has no key")
-		return
+			err.Error()+"): this run has no key, and uses no stored one")
+		return nil
 	}
-	for name, key := range keys {
-		_ = os.Setenv(name, key)
-	}
+	return keys
 }
 
 // readHandedKeys reads the keys from the descriptor fd names and closes

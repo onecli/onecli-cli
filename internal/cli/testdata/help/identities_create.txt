@@ -5,9 +5,9 @@ file in a repository or a command line. That place then runs:
 
   ONECLI_AUTH_KEY=<key> onecli run -- <agent>
 
-The key always ends: after --expires-in days (90 unless said). Before it does,
-make the next with 'onecli identities keys create', switch, and revoke the
-old one: an identity can hold several keys at once.
+The key always ends: after --for, in whole days (90d unless said). Before
+it does, make the next with 'onecli identities keys create', switch, and
+revoke the old one: an identity can hold several keys at once.
 
 You need to manage the vault. A computer is never made here: 'onecli login'
 makes it, on that computer.
@@ -20,15 +20,15 @@ Usage:
 Examples:
   onecli identities create --vault Production --name ci-runner
   onecli identities create --vault Production --name nightly \
-    --description "Runs the nightly agents" --expires-in 30
+    --description "Runs the nightly agents" --for 30d
   onecli identities create --vault Production --name ci-runner --dry-run
 
 Flags:
       --description words   What the identity is for, in a few words
       --dry-run             Show the request that would be sent, without
                             sending it
-      --expires-in days     How many days the auth key lasts, 1 to 365
-                            (default 90)
+      --for long            The auth key ends this long from now, in whole
+                            days: 30d, 180d (1d to 365d; unset: 90d)
       --name name           A name for the identity, like ci-runner
       --vault vault         The vault the identity starts agent sessions
                             on (id, name or slug)

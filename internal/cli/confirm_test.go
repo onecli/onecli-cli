@@ -22,7 +22,7 @@ func TestDestructiveCommandsAskFirst(t *testing.T) {
 		{[]string{"vaults", "delete", "Production"}, "DELETE /v2/vaults/vlt_2", `Delete vault "Production" with its 1 service`, "deleted"},
 		{[]string{"vaults", "services", "delete", "svc_2"}, "DELETE /v2/services/svc_2", `Delete "Stripe" (svc_2)? It leaves every agent session at once.`, "deleted"},
 		{[]string{"sessions", "end", "ses_1"}, "DELETE /v2/agent-sessions/ses_1", `End "laptop" (ses_1)? Its token stops working at once, for good.`, "ended"},
-		{[]string{"keys", "revoke", "key_1"}, "DELETE /v2/keys/key_1", `Revoke "CLI" (key_1)? Every call made with it fails from now on.`, "deleted"},
+		{[]string{"keys", "revoke", "key_1"}, "DELETE /v2/keys/key_1", `Revoke "CLI" (key_1)? Every call made with it fails from now on. The 2 auth keys it made are left on (--revoke-auth-keys revokes them too).`, "deleted"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {

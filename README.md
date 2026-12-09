@@ -109,8 +109,9 @@ onecli disconnect                End this agent session
 
 Signed in with `onecli login` and with no session connected here, `status`,
 `services`, `check` and `exec` use a short agent session this computer's
-identity starts on a vault it reaches (`--vault`, `ONECLI_VAULT`, or
-`onecli vaults use`). `onecli logout` ends it.
+identity starts (you do, with an API key alone) on a vault it reaches
+(`--vault`, `ONECLI_VAULT`, or `onecli vaults use`). `onecli logout` ends
+it.
 
 `onecli run` with your sign-in starts a session for that run alone, for
 all the vault's services or the ones `--services` names. The agent it
@@ -191,8 +192,8 @@ or store it, read from standard input (a key is never an argument):
 onecli login --auth-key - < key-file
 ```
 
-An auth key always ends (90 days unless `--expires-in` says otherwise, at
-most 365). An identity holds several at once, so a key is replaced with no
+An auth key always ends (90 days unless `--for` says otherwise, in whole
+days like `--for 30d`, at most `365d`). An identity holds several at once, so a key is replaced with no
 downtime: `onecli identities keys create`, switch, `keys revoke`.
 `onecli identities pause <identity>` stops an identity and its sessions at
 once, and `resume` brings the same keys and sessions back.

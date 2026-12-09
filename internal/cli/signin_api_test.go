@@ -97,7 +97,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := store.StoredAPIHost(); got != a.srv.URL {
+	if _, got, _ := store.Read(); got != a.srv.URL {
 		t.Fatalf("the sign-in recorded the API %q, want %q", got, a.srv.URL)
 	}
 	dir, _ := config.CredentialsDir()
@@ -144,7 +144,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 	if last != "DELETE /v2/me/key Bearer "+keyA {
 		t.Fatalf("the old key was not revoked at its own API: last call there was %q", last)
 	}
-	if got := store.StoredAPIHost(); got != b.srv.URL {
+	if _, got, _ := store.Read(); got != b.srv.URL {
 		t.Fatalf("after the second sign-in the API recorded is %q", got)
 	}
 
@@ -162,6 +162,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 // leaves the hosted default.
 func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	sessionHome(t)
+	// A run reads the stored sign-in once: each step is a run of its own.
 	real := NewFactory("test")
 	if got := real.APIHost(); got != hostedAPI {
 		t.Fatalf("nothing is stored and nothing is named, yet the API is %q", got)
@@ -173,6 +174,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if _, _, err := store.Replace(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
+	real = NewFactory("test")
 	if real.APIHost() != "http://127.0.0.1:1" {
 		t.Fatalf("host %q", real.APIHost())
 	}
@@ -181,6 +183,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "api-host")); err != nil {
 		t.Fatal(err)
 	}
+	real = NewFactory("test")
 	if got := real.APIHost(); got != hostedAPI {
 		t.Fatalf("a key with no API recorded names an API: %q", got)
 	}

@@ -40,7 +40,9 @@ type orgOut struct {
 }
 
 // selfIdentityOut is the identity of the auth key in use, and that key's
-// end. Owner is the email of a computer's person.
+// end. Owner is the email of a computer's person. Paused is true only
+// beside a person: a paused identity's own key is refused, so it is the
+// API key that read it, and AuthKeyExpiresAt is then "".
 type selfIdentityOut struct {
 	ID               string  `json:"id"`
 	Name             string  `json:"name"`
@@ -66,14 +68,22 @@ var whoamiPersonView = output.Detail(
 	output.Column{Title: "Role", Key: "organization.role"},
 	output.Column{Title: "Identity", Key: "identity.name"},
 	output.Column{Title: "API", Key: "api"},
-)
+).Footer(func(v any, st output.Style) string {
+	r, _ := v.(whoamiResult)
+	if r.Identity == nil || !r.Identity.Paused {
+		return ""
+	}
+	return st.Yellow("This computer's identity is paused: its auth key is refused, and it starts no agent session, until it is turned on: onecli identities resume "+
+		output.Clean(r.Identity.ID)) + "\n"
+})
 
-// whoamiIdentityView is a computer that holds an auth key alone.
+// whoamiIdentityView is a computer that holds an auth key alone. It has
+// no row for paused: the key of a paused identity is refused, so this
+// view is only ever of one that is on.
 var whoamiIdentityView = output.Detail(
 	output.Column{Title: "Identity", Key: "identity.name"},
 	output.Column{Title: "Kind", Key: "identity.kind"},
 	output.Column{Title: "Person", Key: "identity.owner"},
-	output.Column{Title: "Paused", Key: "identity.paused"},
 	output.Column{Title: "Auth key ends", Key: "identity.auth_key_expires_at", Time: true},
 	output.Column{Title: "Organization", Key: "organization.name"},
 	output.Column{Title: "API", Key: "api"},
@@ -96,7 +106,11 @@ func newWhoamiCmd(f *Factory) *cobra.Command {
 		Long: `Show what this computer is signed in as: you and your organization (its API
 key), and the identity it starts agent sessions as (its auth key). A
 computer that holds an auth key alone shows the identity, and the vaults
-it can start agent sessions on.`,
+it can start agent sessions on.
+
+A paused identity's auth key is refused. With your API key stored beside
+it, whoami still answers, with identity.paused true and how to turn the
+identity on. With the auth key alone it fails with FORBIDDEN.`,
 		Example: `  onecli whoami
   onecli whoami --fields email
   onecli whoami --fields identity`,
@@ -111,7 +125,7 @@ it can start agent sessions on.`,
 func (f *Factory) whoami(ctx context.Context) error {
 	in := f.SignIn()
 	if in.Empty() {
-		return notSignedIn()
+		return f.notSignedIn()
 	}
 	res := whoamiResult{API: f.APIHost()}
 	view := whoamiPersonView
@@ -138,10 +152,19 @@ func (f *Factory) whoami(ctx context.Context) error {
 		}
 		client := api.New(f.APIHost(), key)
 		self, err := client.Self(ctx)
-		if err != nil {
+		switch {
+		case err == nil:
+			res.Identity = toSelfIdentityOut(self)
+		case identityPaused(err) && in.APIKey != "" && in.IdentityID != "":
+			// The paused identity's key reads nothing. The person's does.
+			paused, perr := f.pausedIdentity(ctx, in.IdentityID)
+			if perr != nil {
+				return ownerFail(err)
+			}
+			res.Identity = paused
+		default:
 			return ownerFail(err)
 		}
-		res.Identity = toSelfIdentityOut(self)
 		if in.APIKey == "" {
 			view = whoamiIdentityView
 			org := self.Organization
@@ -154,6 +177,20 @@ func (f *Factory) whoami(ctx context.Context) error {
 		}
 	}
 	return f.Printer().Print(res, view)
+}
+
+// pausedIdentity reads this computer's identity with the person's API
+// key, for when its own key is refused because it is paused.
+func (f *Factory) pausedIdentity(ctx context.Context, id string) (*selfIdentityOut, error) {
+	client, err := f.ownerClient()
+	if err != nil {
+		return nil, err
+	}
+	identity, err := client.Identity(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return toSelfIdentityOut(api.Self{Identity: identity}), nil
 }
 
 func toSelfIdentityOut(self api.Self) *selfIdentityOut {

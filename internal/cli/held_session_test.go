@@ -14,7 +14,7 @@ import (
 // so its api is too.
 func TestSessionAPIHostPrefersTheEnvThenAgentEnv(t *testing.T) {
 	_, dir := sessionHome(t)
-	if got := sessionAPIHost(); got != "https://api.onecli.sh" {
+	if got := NewFactory("test").sessionAPIHost(); got != "https://api.onecli.sh" {
 		t.Fatalf("no agent.env: %q, want the default", got)
 	}
 
@@ -26,7 +26,7 @@ func TestSessionAPIHostPrefersTheEnvThenAgentEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := sessionAPIHost(); got != "http://10.0.0.5:10254" {
+	if got := NewFactory("test").sessionAPIHost(); got != "http://10.0.0.5:10254" {
 		t.Fatalf("agent.env names its api: got %q", got)
 	}
 
@@ -34,18 +34,18 @@ func TestSessionAPIHostPrefersTheEnvThenAgentEnv(t *testing.T) {
 	// by hand in this shell, is not that session's: it goes to the api the
 	// config names, never to the server of a leftover agent.env.
 	t.Setenv(sessionenv.TokenVar, testRunToken)
-	if got := sessionAPIHost(); got != "https://api.onecli.sh" {
+	if got := NewFactory("test").sessionAPIHost(); got != "https://api.onecli.sh" {
 		t.Fatalf("a token that is not the file's: got %q, want the config's api", got)
 	}
 	// The same token, as in a shell that read the file.
 	t.Setenv(sessionenv.TokenVar, testToken)
-	if got := sessionAPIHost(); got != "http://10.0.0.5:10254" {
+	if got := NewFactory("test").sessionAPIHost(); got != "http://10.0.0.5:10254" {
 		t.Fatalf("the file's token in the shell: got %q", got)
 	}
 	t.Setenv(sessionenv.TokenVar, "")
 
 	t.Setenv("ONECLI_API_HOST", "http://override.example:1")
-	if got := sessionAPIHost(); got != "http://override.example:1" {
+	if got := NewFactory("test").sessionAPIHost(); got != "http://override.example:1" {
 		t.Fatalf("ONECLI_API_HOST wins: got %q", got)
 	}
 
@@ -57,7 +57,7 @@ func TestSessionAPIHostPrefersTheEnvThenAgentEnv(t *testing.T) {
 	if err := os.WriteFile(envPath, []byte(bad), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := sessionAPIHost(); got != "https://api.onecli.sh" {
+	if got := NewFactory("test").sessionAPIHost(); got != "https://api.onecli.sh" {
 		t.Fatalf("an unsafe agent.env host must be ignored: got %q", got)
 	}
 }

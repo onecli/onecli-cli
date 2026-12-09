@@ -180,12 +180,11 @@ func TestAKeyOfTheWrongKindIsNeverSent(t *testing.T) {
 // signing in replaces a stored one, never one a variable holds.
 func TestADeadKeysNextStepIsByWhereItCameFrom(t *testing.T) {
 	h := ownerHarness(t)
-	f := h.factory()
 	t.Setenv(config.AuthKeyVar, testAuthKey)
-	if got := f.keyVarOf(testAuthKey); got != config.AuthKeyVar {
+	if got := keyVarOf(testAuthKey); got != config.AuthKeyVar {
 		t.Fatalf("keyVarOf = %q", got)
 	}
-	if got := f.keyVarOf(testKey); got != "" {
+	if got := keyVarOf(testKey); got != "" {
 		t.Fatalf("a stored key is said to come from %q", got)
 	}
 	for keyVar, want := range map[string]string{
@@ -202,5 +201,13 @@ func TestADeadKeysNextStepIsByWhereItCameFrom(t *testing.T) {
 	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "vaults", "list")
 	if !strings.Contains(e.Action, "make a new auth key") || strings.Contains(e.Action, "onecli login") {
 		t.Fatalf("action = %q", e.Action)
+	}
+	// The step is for the key that was refused. A stored API key beside
+	// the variable's auth key is replaced by signing in, and the variable
+	// of the other key is not blamed for it.
+	h.authKey, h.key = testAuthKey, "oc_key_unknown_KEY000"
+	e = h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "vaults", "list")
+	if !strings.Contains(e.Action, "onecli login") || strings.Contains(e.Action, config.AuthKeyVar) {
+		t.Fatalf("a refused API key beside %s: action = %q", config.AuthKeyVar, e.Action)
 	}
 }

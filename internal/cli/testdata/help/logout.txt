@@ -20,15 +20,22 @@ turned off: unset the variable.
 The keys are removed from this computer also when OneCLI cannot be
 reached. The answer then names what was not confirmed: keys_not_revoked
 (api_key, auth_key), keys that may still work, and sessions_not_ended.
-Both are empty when all went well. An API key left on is revoked in the
-dashboard, in Settings > API keys. This computer's auth key has no
-button of its own: remove the computer there, under Your computers.
+Both are empty when all went well. A key is also named there when its
+identity is paused (it works again when the identity is turned on), and
+when an older onecli stored it with no API beside it. An API key left on
+is revoked in the dashboard, in Settings > API keys. This computer's auth
+key has no button of its own: remove the computer there, under Your
+computers.
 
 Usage:
   onecli logout [flags]
 
 Examples:
   onecli logout
+  onecli logout --dry-run
+
+Flags:
+      --dry-run   Show the request that would be sent, without sending it
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

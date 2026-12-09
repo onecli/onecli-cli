@@ -318,12 +318,15 @@ func (s *Store) write(f file) error {
 	if err != nil {
 		return fmt.Errorf("encoding the stored sessions: %w", err)
 	}
-	return writeFile(s.dir, FileName, data)
+	if err := filelock.WriteFile(s.dir, FileName, data); err != nil {
+		return fmt.Errorf("writing the stored sessions: %w", err)
+	}
+	return nil
 }
 
 // lock takes the exclusive lock beside the sessions file, waiting for it.
 func (s *Store) lock() (func(), error) {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := filelock.PrivateDir(s.dir); err != nil {
 		return nil, fmt.Errorf("creating the credentials folder: %w", err)
 	}
 	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
@@ -334,28 +337,3 @@ func (s *Store) lock() (func(), error) {
 }
 
 func (s *Store) path() string { return filepath.Join(s.dir, FileName) }
-
-// writeFile writes name in dir whole, mode 0600, under a temporary name
-// then renamed, so it is never seen half written or with a looser mode.
-func writeFile(dir, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, name+".*")
-	if err != nil {
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	return nil
-}

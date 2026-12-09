@@ -64,12 +64,9 @@ func TestStoreSaveAndLoad(t *testing.T) {
 					t.Errorf("%s: mode %v, %v", name, info.Mode().Perm(), err)
 				}
 			}
-			got, err := store.Load()
-			if err != nil || got != tt.in {
-				t.Fatalf("Load = %v, %v", got, err)
-			}
-			if host := store.StoredAPIHost(); host != testAPI {
-				t.Fatalf("API = %q", host)
+			got, host, err := store.Read()
+			if err != nil || got != tt.in || host != testAPI {
+				t.Fatalf("Read = %v at %q, %v", got, host, err)
 			}
 		})
 	}
@@ -77,11 +74,16 @@ func TestStoreSaveAndLoad(t *testing.T) {
 
 func TestStoreNothingStored(t *testing.T) {
 	store := NewStore(t.TempDir())
-	if _, err := store.Load(); !errors.Is(err, ErrNotSignedIn) {
-		t.Errorf("Load: want ErrNotSignedIn, got %v", err)
+	if _, host, err := store.Read(); !errors.Is(err, ErrNotSignedIn) || host != "" {
+		t.Errorf("Read: want ErrNotSignedIn and no API, got %q, %v", host, err)
 	}
-	if got := store.StoredAPIHost(); got != "" {
-		t.Errorf("nothing stored, API %q", got)
+	// A folder that is not there holds nothing, and reading makes none.
+	missing := filepath.Join(t.TempDir(), "credentials")
+	if _, _, err := NewStore(missing).Read(); !errors.Is(err, ErrNotSignedIn) {
+		t.Errorf("Read of no folder: %v", err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading made the folder: %v", err)
 	}
 	if removed, err := store.Remove(SignIn{}); err != nil || !removed {
 		t.Errorf("Remove with nothing stored: %v, %v", removed, err)
@@ -93,7 +95,7 @@ func TestStoreEmptyFilesAreNoSignIn(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "api-key"), nil, 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "auth-key"), []byte("\n"), 0o600)
-	if _, err := NewStore(dir).Load(); !errors.Is(err, ErrNotSignedIn) {
+	if _, _, err := NewStore(dir).Read(); !errors.Is(err, ErrNotSignedIn) {
 		t.Errorf("want ErrNotSignedIn, got %v", err)
 	}
 }
@@ -110,37 +112,49 @@ func TestStoreSaveRemovesWhatTheNewSignInDoesNotHold(t *testing.T) {
 	if _, _, err := store.Replace(next, "https://two.example.test"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := store.Stored()
-	if err != nil || got != next {
-		t.Fatalf("Stored = %v, %v", got, err)
-	}
-	if host := store.StoredAPIHost(); host != "https://two.example.test" {
-		t.Fatalf("API = %q", host)
+	got, host, err := store.Read()
+	if err != nil || got != next || host != "https://two.example.test" {
+		t.Fatalf("Read = %v at %q, %v", got, host, err)
 	}
 	if got := strings.Join(files(t, dir), " "); got != "api-host auth-key" {
 		t.Fatalf("files = %q", got)
 	}
 }
 
-// A key is never there with another sign-in's API beside it: when the
-// write stops after the API, no key of the sign-in before is left.
+// A key is never there with another sign-in's API beside it. When the
+// write stops between two files, after the new API is written and before
+// its key is, no key of the sign-in before is left, and the caller is
+// handed that sign-in so it can still turn its keys off.
 func TestStoreNeverPairsAKeyWithAnotherAPI(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
 	if _, _, err := store.Replace(both, "https://one.example.test"); err != nil {
 		t.Fatal(err)
 	}
-	// A folder where the key file goes makes its rename fail, after the
-	// API was written.
-	_ = os.Remove(filepath.Join(dir, "api-key"))
-	if err := os.MkdirAll(filepath.Join(dir, "api-key", "in-the-way"), 0o700); err != nil {
-		t.Fatal(err)
+	stopped := errors.New("the disk is full")
+	write := store.writeFile
+	store.writeFile = func(dir, name string, data []byte) error {
+		if name == "api-key" {
+			return stopped
+		}
+		return write(dir, name, data)
 	}
-	if _, _, err := store.Replace(SignIn{APIKey: "oc_key_next12345678_SECRET"}, "https://two.example.test"); err == nil {
-		t.Fatal("Save over a folder succeeded")
+	old, oldHost, err := store.Replace(SignIn{APIKey: "oc_key_next12345678_SECRET"}, "https://two.example.test")
+	if !errors.Is(err, stopped) {
+		t.Fatalf("Replace = %v, want the write's error", err)
 	}
-	if data, err := os.ReadFile(filepath.Join(dir, "auth-key")); err == nil {
-		t.Fatalf("the auth key of the sign-in before is still stored (%d bytes) beside %q", len(data), store.StoredAPIHost())
+	if old != both || oldHost != "https://one.example.test" {
+		t.Fatalf("the sign-in before was not handed back: %v at %q", old, oldHost)
+	}
+	// The write did stop after the API: it is the new one.
+	if got := strings.Join(files(t, dir), " "); got != "api-host" {
+		t.Fatalf("files = %q, want the new API alone", got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "api-host")); string(data) != "https://two.example.test" {
+		t.Fatalf("api-host = %q", data)
+	}
+	if _, _, err := store.Read(); !errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("Read = %v, want no sign-in", err)
 	}
 }
 
@@ -158,37 +172,25 @@ func TestStoreRemoveLeavesNothing(t *testing.T) {
 	}
 }
 
-// A key in the environment is the whole sign-in of the run: nothing
-// stored is used with it, not even the kind it does not hold.
-func TestStoreEnvironmentIsTheWholeSignIn(t *testing.T) {
-	tests := []struct {
-		name            string
-		apiKey, authKey string
-		want            SignIn
-	}{
-		{name: "neither", want: both},
-		{name: "API key", apiKey: "oc_key_env123456789_SECRET", want: SignIn{APIKey: "oc_key_env123456789_SECRET"}},
-		{name: "auth key", authKey: "oc_auth_env123456789_SECRET", want: SignIn{AuthKey: "oc_auth_env123456789_SECRET"}},
-		{name: "both", apiKey: "oc_key_env123456789_SECRET", authKey: "oc_auth_env123456789_SECRET",
-			want: SignIn{APIKey: "oc_key_env123456789_SECRET", AuthKey: "oc_auth_env123456789_SECRET"}},
+// The sign-in of the environment is the keys of both variables, and
+// reading the store never reads the environment.
+func TestFromEnvAndReadAreApart(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, _, err := store.Replace(both, testAPI); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			store := NewStore(t.TempDir())
-			if _, _, err := store.Replace(both, testAPI); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("ONECLI_API_KEY", tt.apiKey)
-			t.Setenv("ONECLI_AUTH_KEY", tt.authKey)
-			got, err := store.Load()
-			if err != nil || got != tt.want {
-				t.Fatalf("Load = %v, %v; want %v", got, err, tt.want)
-			}
-			// Stored never reads the environment.
-			if stored, err := store.Stored(); err != nil || stored != both {
-				t.Fatalf("Stored = %v, %v", stored, err)
-			}
-		})
+	t.Setenv("ONECLI_API_KEY", "oc_key_env123456789_SECRET")
+	t.Setenv("ONECLI_AUTH_KEY", "oc_auth_env123456789_SECRET")
+	if got, want := FromEnv(), (SignIn{APIKey: "oc_key_env123456789_SECRET", AuthKey: "oc_auth_env123456789_SECRET"}); got != want {
+		t.Fatalf("FromEnv = %v", got)
+	}
+	if stored, _, err := store.Read(); err != nil || stored != both {
+		t.Fatalf("Read = %v, %v", stored, err)
+	}
+	t.Setenv("ONECLI_API_KEY", "")
+	t.Setenv("ONECLI_AUTH_KEY", "")
+	if !FromEnv().Empty() {
+		t.Fatal("FromEnv holds a key with neither variable set")
 	}
 }
 
@@ -196,9 +198,9 @@ func TestStoreEnvironmentIsTheWholeSignIn(t *testing.T) {
 func TestStoreLoadTrimsALineEnding(t *testing.T) {
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "auth-key"), []byte(testAuthKey+"\n"), 0o600)
-	got, err := NewStore(dir).Load()
+	got, _, err := NewStore(dir).Read()
 	if err != nil || got.AuthKey != testAuthKey {
-		t.Fatalf("Load = %v, %v", got, err)
+		t.Fatalf("Read = %v, %v", got, err)
 	}
 }
 
@@ -228,6 +230,20 @@ func TestStoreMakesTheFolderPrivate(t *testing.T) {
 	}
 	info, err := os.Stat(dir)
 	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
+	}
+}
+
+// A folder that was there with a looser mode is tightened.
+func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "credentials")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
 	}
 }

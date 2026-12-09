@@ -3,6 +3,10 @@ key), and the identity it starts agent sessions as (its auth key). A
 computer that holds an auth key alone shows the identity, and the vaults
 it can start agent sessions on.
 
+A paused identity's auth key is refused. With your API key stored beside
+it, whoami still answers, with identity.paused true and how to turn the
+identity on. With the auth key alone it fails with FORBIDDEN.
+
 Usage:
   onecli whoami [flags]
 

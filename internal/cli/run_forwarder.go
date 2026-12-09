@@ -36,6 +36,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
@@ -102,7 +103,7 @@ func readForwarderSettings(in io.Reader) (forwarderSettings, error) {
 // token (a proxy URL from agent.env carries one) or one of secrets. What
 // the helper needs of those it gets in its settings.
 func helperEnv(environ, secrets []string) []string {
-	environ = stripKeys(environ)
+	environ = config.WithoutKeys(environ)
 	out := make([]string, 0, len(environ))
 	for _, kv := range environ {
 		_, value, _ := strings.Cut(kv, "=")

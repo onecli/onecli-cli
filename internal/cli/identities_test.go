@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
@@ -77,7 +78,7 @@ func TestIdentitiesGet(t *testing.T) {
 // once with the API it is good at.
 func TestIdentitiesCreate(t *testing.T) {
 	h := ownerHarness(t)
-	h.ok("identities", "create", "--vault", "Team", "--name", "deploy", "--description", "Ships", "--expires-in", "30")
+	h.ok("identities", "create", "--vault", "Team", "--name", "deploy", "--description", "Ships", "--for", "30d")
 	got := h.object()
 	key, _ := got["auth_key"].(map[string]any)
 	if got["id"] != "idn_new" || got["kind"] != "vault" || got["name"] != "deploy" || got["vault_id"] != "vlt_1" ||
@@ -139,8 +140,11 @@ func TestIdentitiesCreateRefusals(t *testing.T) {
 		{"--vault", "Team", "--name", strings.Repeat("n", 65)},
 		{"--vault", "Team", "--name", "a\x1bb"},
 		{"--vault", "Team", "--name", "x", "--description", strings.Repeat("d", 201)},
-		{"--vault", "Team", "--name", "x", "--expires-in", "0"},
-		{"--vault", "Team", "--name", "x", "--expires-in", "366"},
+		{"--vault", "Team", "--name", "x", "--for", "0d"},
+		{"--vault", "Team", "--name", "x", "--for", "366d"},
+		{"--vault", "Team", "--name", "x", "--for", "30"},
+		{"--vault", "Team", "--name", "x", "--for", "12h"},
+		{"--vault", "Team", "--name", "x", "--for", "1.5d"},
 	} {
 		h.api.forget()
 		h.fails(exitcode.CodeValidation, exitcode.Error, append([]string{"identities", "create"}, args...)...)
@@ -165,6 +169,13 @@ func TestIdentitiesCreateSaysAnIdentityWithNoKey(t *testing.T) {
 	if !strings.Contains(e.Error, "idn_new") || !strings.Contains(e.Error, "was made") ||
 		!strings.Contains(e.Action, "onecli identities keys create idn_new") {
 		t.Fatalf("error = %+v", e)
+	}
+	// The call may have made the key and lost the answer: the name is
+	// then taken, so the step lists and revokes before it makes.
+	list, revoke, create := strings.Index(e.Action, "onecli identities keys list idn_new"), strings.Index(e.Action, "revoke one named"),
+		strings.Index(e.Action, "onecli identities keys create idn_new")
+	if list < 0 || revoke < list || create < revoke {
+		t.Fatalf("action = %q", e.Action)
 	}
 	// The key's call was made once: a retry could make a key nobody holds.
 	if c := h.api.callsTo("POST /v2/identities/idn_new/auth-keys"); len(c) != 1 {
@@ -261,7 +272,7 @@ func TestIdentityKeys(t *testing.T) {
 
 	// A computer's key is made by onecli login on it, never here.
 	h.fails(exitcode.CodeConflict, exitcode.Conflict, "identities", "keys", "create", "idn_2", "--name", "x")
-	h.fails(exitcode.CodeValidation, exitcode.Error, "identities", "keys", "create", "idn_1", "--name", "x", "--expires-in", "400")
+	h.fails(exitcode.CodeValidation, exitcode.Error, "identities", "keys", "create", "idn_1", "--name", "x", "--for", "400d")
 	h.fails(exitcode.CodeUsage, exitcode.Error, "identities", "keys", "create", "idn_1")
 	// The key is never an argument.
 	h.fails(exitcode.CodeUsage, exitcode.Error, "identities", "keys", "create", "idn_1", testVaultAuthKey, "--name", "x")
@@ -300,4 +311,50 @@ func (f *fakeAPI) forget() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = nil
+}
+
+// An empty list says how its rows are made. A computer is never made by
+// 'identities create': signing in on it makes it.
+func TestAnEmptyListOfComputersSaysHowOneIsMade(t *testing.T) {
+	h := ownerHarness(t).terminal()
+	none := func(w http.ResponseWriter, _ *http.Request) { page(w, []api.Identity{}) }
+	h.api.on("GET /v2/computers", none)
+	h.api.on("GET /v2/vaults/vlt_1/identities", none)
+	for _, args := range [][]string{{"--mine"}, {"--vault", "Team", "--computers"}} {
+		h.ok(append([]string{"identities", "list"}, args...)...)
+		if out := h.stdout.String(); !strings.Contains(out, "No computers. 'onecli login' on a computer makes one.") || strings.Contains(out, "identities create") {
+			t.Errorf("%v: %s", args, out)
+		}
+	}
+	h.ok("identities", "list", "--vault", "Team")
+	if out := h.stdout.String(); !strings.Contains(out, "onecli identities create --vault <vault> --name <name>") {
+		t.Errorf("a vault's identities: %s", out)
+	}
+}
+
+// --for is the flag a session's life is given with. An auth key lasts
+// whole days: minutes and hours are refused in words that say so, and a
+// bare number is not a length.
+func TestAnAuthKeysLifeIsWholeDays(t *testing.T) {
+	for in, want := range map[string]int{"": defaultAuthKeyDays, "1d": 1, "30d": 30, "180d": 180, "365d": 365} {
+		if got, err := parseKeyLife(in); err != nil || got != want {
+			t.Errorf("parseKeyLife(%q) = %d, %v, want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"30m", "12h", "24h", "90s"} {
+		_, err := parseKeyLife(in)
+		if err == nil || !strings.Contains(err.Error(), "whole days, not minutes or hours") {
+			t.Errorf("parseKeyLife(%q): %v", in, err)
+		}
+	}
+	for _, in := range []string{"0d", "366d", "30", "1.5d", "-1d", "d", "never", "1w"} {
+		_, err := parseKeyLife(in)
+		if err == nil || !strings.Contains(err.Error(), "from 1d to 365d") || strings.Contains(err.Error(), "not minutes or hours") {
+			t.Errorf("parseKeyLife(%q): %v", in, err)
+		}
+	}
+	// A session's --for keeps its own limit of 90 days.
+	if _, err := parseLife("91d"); err == nil {
+		t.Error("a session of 91 days was taken")
+	}
 }

@@ -169,7 +169,7 @@ func TestConnectRateLimitedSaysTheWaitAndTheOtherWay(t *testing.T) {
 		writeV2Error(w, 429, "rate_limited", serverWords)
 	})
 	e := h.fails(exitcode.CodeRateLimited, exitcode.Error, "connect")
-	want := "wait 59 minutes, then run 'onecli connect' again. With a token from your person, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"
+	want := "wait 59 minutes (3497 seconds), then run 'onecli connect' again. With a token from your person, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"
 	if e.Action != want || e.Error != serverWords {
 		t.Fatalf("error %q, action %q", e.Error, e.Action)
 	}

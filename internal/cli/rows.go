@@ -13,8 +13,10 @@ import (
 // one raw to a terminal.
 func quote(s string) string { return "\"" + output.Clean(s) + "\"" }
 
-// The JSON the owner commands print: snake_case, like every command, and
-// never a secret, but for the token of a session `sessions create` starts.
+// The JSON the commands of a person's API key print: snake_case, like
+// every command, and never a secret, but for the two that are printed
+// once: the token of a session `sessions create` starts, and a new auth
+// key from `identities create` and `identities keys create`.
 
 // vaultOut is a vault as the vaults commands print it.
 type vaultOut struct {
@@ -314,6 +316,16 @@ type keyOut struct {
 	CreatedAt   string   `json:"created_at"`
 	ExpiresAt   *string  `json:"expires_at"`
 	LastUsedAt  *string  `json:"last_used_at"`
+	// AuthKeyCount is how many live auth keys of identities the key made.
+	AuthKeyCount int `json:"auth_key_count"`
+}
+
+// revokedKeyOut is the answer of `keys revoke`: the auth keys the key
+// had made, and whether they were revoked with it or left on.
+type revokedKeyOut struct {
+	deletedOut
+	AuthKeysRevoked int `json:"auth_keys_revoked"`
+	AuthKeysLeftOn  int `json:"auth_keys_left_on"`
 }
 
 func toKeyOut(k api.Key) keyOut {
@@ -322,7 +334,7 @@ func toKeyOut(k api.Key) keyOut {
 		perms = []string{}
 	}
 	return keyOut{ID: k.ID, Name: k.Name, Permissions: perms, CreatedVia: k.CreatedVia,
-		CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt}
+		CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt, AuthKeyCount: k.AuthKeyCount}
 }
 
 // mapRows converts every element of a list.

@@ -58,11 +58,13 @@ func (s SignIn) GoString() string { return s.String() }
 // the person can read. A key in the environment is used instead.
 type Store struct {
 	dir string
+	// writeFile writes one file of the folder whole.
+	writeFile func(dir, name string, data []byte) error
 }
 
 // NewStore returns the store over the credentials folder dir.
 func NewStore(dir string) *Store {
-	return &Store{dir: dir}
+	return &Store{dir: dir, writeFile: filelock.WriteFile}
 }
 
 // Default returns the store over this machine's credentials folder,
@@ -83,41 +85,41 @@ func FromEnv() SignIn {
 	return SignIn{APIKey: config.APIKeyFromEnv(), AuthKey: config.AuthKeyFromEnv()}
 }
 
-// Load returns the sign-in of this run: the environment's, else the
-// stored one.
-func (s *Store) Load() (SignIn, error) {
-	if env := FromEnv(); !env.Empty() {
-		return env, nil
+// Read returns the stored sign-in with the API it was made at, never the
+// environment's. Both are read as one step, so a key is never paired with
+// the API of a sign-in stored a moment later. apiHost is "" when none is
+// recorded: an older onecli stored the sign-in. With no key stored the
+// error is ErrNotSignedIn.
+func (s *Store) Read() (in SignIn, apiHost string, err error) {
+	if _, err := os.Stat(s.dir); errors.Is(err, os.ErrNotExist) {
+		return SignIn{}, "", ErrNotSignedIn
 	}
-	return s.Stored()
+	// A folder that cannot be written to (a read-only mount) has no lock
+	// to take, and no writer to wait for.
+	if release, err := filelock.AcquireShared(filepath.Join(s.dir, lockName)); err == nil {
+		defer release()
+	}
+	return s.read()
 }
 
-// Stored returns the sign-in stored in the files, never the
-// environment's: the one a new sign-in replaces.
-func (s *Store) Stored() (SignIn, error) {
-	var in SignIn
-	for name, into := range map[string]*string{apiKeyFile: &in.APIKey, authKeyFile: &in.AuthKey, identityFile: &in.IdentityID} {
-		v, err := s.read(name)
-		if err != nil {
-			return SignIn{}, err
+// read is Read, for a caller that holds the lock.
+func (s *Store) read() (in SignIn, apiHost string, err error) {
+	for _, file := range []struct {
+		name string
+		into *string
+	}{{apiKeyFile, &in.APIKey}, {authKeyFile, &in.AuthKey}, {identityFile, &in.IdentityID}, {apiHostFile, &apiHost}} {
+		if *file.into, err = s.readFile(file.name); err != nil {
+			return SignIn{}, "", err
 		}
-		*into = v
 	}
 	if in.Empty() {
-		return SignIn{}, ErrNotSignedIn
+		return SignIn{}, "", ErrNotSignedIn
 	}
-	return in, nil
+	return in, apiHost, nil
 }
 
-// StoredAPIHost returns the API the stored keys were made at, or "" when
-// none is recorded: nothing is stored, or an older onecli stored it.
-func (s *Store) StoredAPIHost() string {
-	host, _ := s.read(apiHostFile)
-	return host
-}
-
-// read is the content of the file name, or "" when there is none.
-func (s *Store) read(name string) (string, error) {
+// readFile is the content of the file name, or "" when there is none.
+func (s *Store) readFile(name string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(s.dir, name))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -133,7 +135,7 @@ func (s *Store) read(name string) (string, error) {
 // It is held for file work only: never across a call to a server or the
 // wait for a browser sign-in.
 func (s *Store) lock() (func(), error) {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := filelock.PrivateDir(s.dir); err != nil {
 		return nil, fmt.Errorf("creating the credentials folder: %w", err)
 	}
 	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
@@ -150,34 +152,39 @@ func (s *Store) lock() (func(), error) {
 // earlier and is handed it, so each sign-in replaced is seen by exactly
 // one caller, which turns its keys off. A stored sign-in that cannot be
 // read is replaced, and returned as empty.
+//
+// When storing fails the sign-in before may be gone already: it is
+// returned with the error, so its keys can still be turned off.
 func (s *Store) Replace(in SignIn, apiHost string) (old SignIn, oldHost string, err error) {
 	release, err := s.lock()
 	if err != nil {
 		return SignIn{}, "", err
 	}
 	defer release()
-	if old, err = s.Stored(); err != nil {
-		old = SignIn{}
+	if old, oldHost, err = s.read(); err != nil {
+		old, oldHost = SignIn{}, ""
 	}
-	oldHost = s.StoredAPIHost()
-	if err := s.save(in, apiHost); err != nil {
-		return SignIn{}, "", err
-	}
-	return old, oldHost, nil
+	return old, oldHost, s.save(in, apiHost)
 }
 
 // Remove deletes the stored sign-in and the API recorded beside it, when
 // what is stored is still was: the sign-in the caller read, and has
-// turned off since. It reports false, and removes nothing, when another
-// sign-in was stored meanwhile: that one is live, and nothing turned it
-// off.
+// turned off since. With no sign-in stored any more there is nothing left
+// to remove, and that is the same end. It reports false, and removes
+// nothing, when another sign-in was stored meanwhile: that one is live,
+// and nothing turned it off.
 func (s *Store) Remove(was SignIn) (removed bool, err error) {
 	release, err := s.lock()
 	if err != nil {
 		return false, err
 	}
 	defer release()
-	if now, _ := s.Stored(); now != was {
+	now, _, err := s.read()
+	switch {
+	case errors.Is(err, ErrNotSignedIn):
+	case err != nil:
+		return false, err
+	case now != was:
 		return false, nil
 	}
 	// The keys go first, for the reason save gives.
@@ -185,51 +192,22 @@ func (s *Store) Remove(was SignIn) (removed bool, err error) {
 }
 
 // save stores in, made at apiHost, over any sign-in stored before. Called
-// with the lock held. Each file is written whole under a temporary name,
-// then renamed, so it is never seen half written or with a looser mode.
+// with the lock held. Each file is written whole (filelock.WriteFile).
 // Every key of the sign-in before goes first and the API is written
 // next: a key is never there with another sign-in's API beside it.
 func (s *Store) save(in SignIn, apiHost string) error {
 	if err := s.remove(apiKeyFile, authKeyFile, identityFile); err != nil {
 		return err
 	}
-	if err := s.write(apiHostFile, apiHost); err != nil {
-		return err
-	}
 	for _, file := range []struct{ name, content string }{
-		{apiKeyFile, in.APIKey}, {authKeyFile, in.AuthKey}, {identityFile, in.IdentityID},
+		{apiHostFile, apiHost}, {apiKeyFile, in.APIKey}, {authKeyFile, in.AuthKey}, {identityFile, in.IdentityID},
 	} {
-		if file.content == "" {
+		if file.content == "" && file.name != apiHostFile {
 			continue
 		}
-		if err := s.write(file.name, file.content); err != nil {
-			return err
+		if err := s.writeFile(s.dir, file.name, []byte(file.content)); err != nil {
+			return fmt.Errorf("writing the %s file: %w", file.name, err)
 		}
-	}
-	return nil
-}
-
-// write puts content in the file name of the folder, mode 0600.
-func (s *Store) write(name, content string) error {
-	fail := func(err error) error { return fmt.Errorf("writing the %s file: %w", name, err) }
-	tmp, err := os.CreateTemp(s.dir, name+".*")
-	if err != nil {
-		return fail(err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fail(err)
-	}
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fail(err)
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(s.dir, name)); err != nil {
-		return fail(err)
 	}
 	return nil
 }

@@ -14,6 +14,8 @@ type Key struct {
 	CreatedAt   string   `json:"createdAt"`
 	ExpiresAt   *string  `json:"expiresAt"`
 	LastUsedAt  *string  `json:"lastUsedAt"`
+	// AuthKeyCount is how many live auth keys of identities the key made.
+	AuthKeyCount int `json:"authKeyCount"`
 }
 
 // Keys lists the person's own live keys.
@@ -28,9 +30,19 @@ func (c *Client) Key(ctx context.Context, id string) (Key, error) {
 	return k, err
 }
 
-// RevokeKey turns one of the person's keys off for good.
-func (c *Client) RevokeKey(ctx context.Context, id string) error {
-	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/keys/" + esc(id)}, nil)
+// RevokeKey turns one of the person's keys off for good. The auth keys
+// it made keep working, unless revokeAuthKeys.
+func (c *Client) RevokeKey(ctx context.Context, id string, revokeAuthKeys bool) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: RevokeKeyPath(id, revokeAuthKeys)}, nil)
+}
+
+// RevokeKeyPath is the path RevokeKey calls.
+func RevokeKeyPath(id string, revokeAuthKeys bool) string {
+	path := "/v2/keys/" + esc(id)
+	if revokeAuthKeys {
+		path += "?revokeAuthKeys=true"
+	}
+	return path
 }
 
 // RevokeOwnKey turns off the key the client calls with, when onecli login

@@ -54,8 +54,8 @@ func runForwarderConfig(sess sessionstore.Session, proxyURL, handle string, with
 // session token or ids from this shell, since the command must not hold
 // one and they would name another session. A vault or a run's handle is
 // passed on only when cfg sets it.
-func sessionChildEnv(cfg *api.GatewayConfig, caPath string) []string {
-	env := childEnv(cfg, caPath, true)
+func (f *Factory) sessionChildEnv(cfg *api.GatewayConfig, caPath string) []string {
+	env := f.childEnv(cfg, caPath, true)
 	for _, k := range []string{sessionenv.TokenVar, sessionenv.SessionIDVar, sessionenv.VaultIDVar} {
 		env = stripKey(env, k)
 	}
