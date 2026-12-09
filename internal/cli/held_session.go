@@ -11,16 +11,17 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 )
 
-// sessionAPIHost is where an agent's calls go: ONECLI_API_HOST, then the api
-// agent.env names (the one that started its session), then the config
-// file and the hosted default, as a key's calls do (personAPIHost). The token is read from agent.env even in a
-// shell that never read the file (cron, a service, docker exec), so its
-// api is read from there too: a self-hosted session's token is never sent
-// to the hosted api. The file's api goes with the file's token only: a
-// token set by hand in ONECLI_AGENT_TOKEN that is not the file's is
-// another session's, and goes to the config's api, never to the server
-// of a leftover agent.env. To connect this place somewhere else, run
-// disconnect first or set ONECLI_API_HOST.
+// sessionAPIHost is where an agent's calls go: ONECLI_API_HOST, then the
+// api agent.env names (the one that started its session), then the config
+// file, a stored sign-in's api and the hosted default, as a key's calls do
+// (personAPIHost). The token is read from agent.env even in a shell that
+// never read the file (cron, a service, docker exec), so its api is read
+// from there too: a self-hosted session's token is never sent to the
+// hosted api. The file's api goes with the file's token only: a token set
+// by hand in ONECLI_AGENT_TOKEN that is not the file's is another
+// session's, and goes where a key goes, never to the server of a leftover
+// agent.env. To connect this place somewhere else, run disconnect first or
+// set ONECLI_API_HOST.
 func sessionAPIHost() string {
 	if os.Getenv(sessionenv.APIHostVar) == "" {
 		if dir, err := sessionenv.Dir(); err == nil {
