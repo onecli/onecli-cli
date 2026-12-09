@@ -468,6 +468,14 @@ First classify the gateway error code, not just its HTTP status:
   out or is paused, usually within 10 seconds and at the latest 70 seconds
   after: close code 1008, with `session_over` or `session_paused` as
   the reason. Treat it as that error. Do not reconnect in a loop.
+- `service_no_longer_allowed` ends an open WebSocket (close code 1008)
+  when a new one would no longer be let through with the service it uses:
+  your person took the service out of your session, deleted it, turned it
+  off or set it to never, or a rule now blocks it or asks for approval,
+  which a WebSocket cannot wait for. It closes usually within seconds of
+  the change, and within about two minutes if the gateway was not told. Do
+  not reconnect in a loop: run `onecli check` to see what a new
+  connection would do now, and tell your person.
 - A database connection opened through OneCLI is closed when your session
   ends, runs out or is paused, between two statements or during one (a
   running statement is stopped): a FATAL error, code 28000, that says
