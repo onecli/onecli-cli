@@ -101,12 +101,14 @@ builds and signs a snapshot with a throwaway key on every PR.
 
 - **No secret value is ever printed, logged or put in an error.** A
   service's value is read from stdin or a hidden prompt only, never a flag
-  or an argument; dry runs show `[hidden]` and do not read it. Two secrets
-  are ever printed: a new agent session's token, once, from
-  `sessions create`, and a demo sandbox's desktop link from `demo open`,
-  only when no browser opened it. A session token is taken from stdin or
-  `ONECLI_AGENT_TOKEN`, never an argument. Errors never repeat an argument that may be a secret
-  (`shownWord`).
+  or an argument; dry runs show `[hidden]` and do not read it. Three
+  secrets are ever printed: a new agent session's token, once, from
+  `sessions create`; a new auth key, once, from `identities create` and
+  `identities keys create`; and a demo sandbox's desktop link from
+  `demo open`, only when no browser opened it. A session token is taken
+  from stdin or `ONECLI_AGENT_TOKEN`, never an argument. An auth key is
+  taken from stdin or `ONECLI_AUTH_KEY`, never an argument. Errors never
+  repeat an argument that may be a secret (`shownWord`).
 - Every write takes `--dry-run`. Anything that cannot be undone asks first
   (`f.confirm`), and needs `--yes` when no person can answer (a pipe, CI,
   an agent, `--json`).
