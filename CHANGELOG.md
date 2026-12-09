@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.11.0](https://github.com/onecli/onecli-cli/compare/v3.10.0...v3.11.0) (2026-12-09)
+
+
+### Features
+
+* a session token with no API named goes to the hosted API, like a key ([#170](https://github.com/onecli/onecli-cli/issues/170)) ([7c784e1](https://github.com/onecli/onecli-cli/commit/7c784e1b1fb1e2be976508f772005f733b757a6f))
+
 ## [3.10.0](https://github.com/onecli/onecli-cli/compare/v3.9.0...v3.10.0) (2026-12-09)
 
 
