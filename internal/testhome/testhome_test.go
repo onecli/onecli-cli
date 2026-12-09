@@ -2,6 +2,7 @@ package testhome
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,6 +83,15 @@ func TestMoveAndClose(t *testing.T) {
 	t.Setenv("GOMODCACHE", modCache)
 	t.Setenv("HOME", fakeReal)
 	t.Setenv("USERPROFILE", fakeReal)
+	// Move runs the go command, which in a home it has not seen starts a
+	// process that goes on writing its telemetry counters there after it
+	// returns, while this test's folders are removed. With telemetry off
+	// in this home it collects nothing (go.dev/doc/telemetry).
+	if goBin, err := exec.LookPath("go"); err == nil {
+		if out, err := exec.Command(goBin, "telemetry", "off").CombinedOutput(); err != nil {
+			t.Fatalf("go telemetry off: %v: %s", err, out)
+		}
+	}
 
 	g, err := Move()
 	if err != nil {
