@@ -27,6 +27,9 @@ func TestMarksSeeAChange(t *testing.T) {
 		".gitconfig",
 	} {
 		before := Marks(home)
+		// A folder's time has a coarse clock on some systems: a write in the
+		// same tick as the one before leaves it unchanged.
+		time.Sleep(20 * time.Millisecond)
 		if err := os.WriteFile(filepath.Join(home, f), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
