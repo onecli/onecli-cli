@@ -374,7 +374,8 @@ func (f *Factory) storeVerified(ctx context.Context, host string, in auth.SignIn
 		f.Printer().Warn("what this computer held before was stored by an older onecli, which did not record its API, so it was not revoked. " +
 			"Revoke it in the dashboard (Settings > API keys).")
 	default:
-		res.PreviousKeyRevoked = f.retireKeys(ctx, oldHost, replaced) > 0
+		revoked, _ := f.retireKeys(ctx, oldHost, replaced)
+		res.PreviousKeyRevoked = revoked > 0
 	}
 	res.PreviousKeyRevoked = res.PreviousKeyRevoked || (kept && old.AuthKey != in.AuthKey)
 	return res, nil
@@ -416,7 +417,7 @@ func (f *Factory) identify(ctx context.Context, host string, in auth.SignIn, res
 func (f *Factory) refuseSignIn(ctx context.Context, host string, got auth.SignIn, why, action string) error {
 	e := &cliError{code: exitcode.CodeError, exit: exitcode.Error,
 		msg: why + ", so nothing was saved and what it gave was revoked", action: action}
-	if _, failed := f.revokeKeys(ctx, host, got, func(error) bool { return false }); failed > 0 {
+	if _, notRevoked := f.revokeKeys(ctx, host, got, func(error) bool { return false }); len(notRevoked) > 0 {
 		e.msg = why + ", so nothing was saved"
 		e.action = "what it gave could not be revoked: revoke it in the dashboard (Settings > API keys)"
 	}
@@ -428,26 +429,33 @@ func (f *Factory) refuseSignIn(ctx context.Context, host string, got auth.SignIn
 // or the ones a sign-out leaves. The server turns a key off only when
 // onecli login made it. Any other key may be in use somewhere else: the
 // server refuses (409), and it is left as it is, like a key it no longer
-// takes (401, 403). It reports how many keys it turned off. Any other
-// failure is a warning: the sign-in, or the sign-out, itself worked.
-func (f *Factory) retireKeys(ctx context.Context, host string, old auth.SignIn) (revoked int) {
-	revoked, _ = f.revokeKeys(ctx, host, old, func(err error) bool {
+// takes (401, 403). It reports how many keys it turned off, and which
+// it could not for any other reason: those may still work, and each is a
+// warning. The sign-in, or the sign-out, itself worked.
+func (f *Factory) retireKeys(ctx context.Context, host string, old auth.SignIn) (revoked int, notRevoked []string) {
+	return f.revokeKeys(ctx, host, old, func(err error) bool {
 		return api.IsStatus(err, http.StatusConflict) || api.IsStatus(err, http.StatusUnauthorized) ||
 			api.IsStatus(err, http.StatusForbidden)
 	})
-	return revoked
 }
 
+// The names of a sign-in's keys in an answer.
+const (
+	apiKeyName  = "api_key"
+	authKeyName = "auth_key"
+)
+
 // revokeKeys asks the API host to turn off each key of in, with that
-// key. It reports how many it turned off and how many it could not. A
-// failure that expected does not answer for is said as a warning.
-func (f *Factory) revokeKeys(ctx context.Context, host string, in auth.SignIn, expected func(error) bool) (revoked, failed int) {
+// key. It reports how many it turned off, and the names of the ones it
+// could not for a reason expected does not answer for: each of those is
+// said as a warning too.
+func (f *Factory) revokeKeys(ctx context.Context, host string, in auth.SignIn, expected func(error) bool) (revoked int, notRevoked []string) {
 	for _, k := range []struct {
-		key, words string
-		revoke     func(*api.Client, context.Context) error
+		key, name, words string
+		revoke           func(*api.Client, context.Context) error
 	}{
-		{in.APIKey, "the API key", (*api.Client).RevokeOwnKey},
-		{in.AuthKey, "the auth key", (*api.Client).RevokeOwnAuthKey},
+		{in.APIKey, apiKeyName, "the API key", (*api.Client).RevokeOwnKey},
+		{in.AuthKey, authKeyName, "the auth key", (*api.Client).RevokeOwnAuthKey},
 	} {
 		if k.key == "" {
 			continue
@@ -457,13 +465,13 @@ func (f *Factory) revokeKeys(ctx context.Context, host string, in auth.SignIn, e
 			revoked++
 			continue
 		}
-		failed++
 		if !expected(err) {
+			notRevoked = append(notRevoked, k.name)
 			f.Printer().Warn("could not revoke " + k.words + " this computer held (" + err.Error() +
 				"). Revoke it in the dashboard (Settings > API keys).")
 		}
 	}
-	return revoked, failed
+	return revoked, notRevoked
 }
 
 // cliAuthClient is the part of the API client the browser sign-in uses.

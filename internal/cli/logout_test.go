@@ -8,6 +8,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
 // signedOut fails the test when anything of a sign-in is still stored.
@@ -33,6 +34,8 @@ func TestLogoutTurnsOffTheKeysLoginMade(t *testing.T) {
 		// status is what both revoke routes answer.
 		status int
 		warned bool
+		// notRevoked is keys_not_revoked: the keys that may still work.
+		notRevoked string
 	}{
 		{name: "both keys of a plain sign-in", in: auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"}, status: 204},
 		{name: "the auth key of a use-only sign-in", in: auth.SignIn{AuthKey: testAuthKey, IdentityID: "idn_2"}, status: 204},
@@ -40,7 +43,8 @@ func TestLogoutTurnsOffTheKeysLoginMade(t *testing.T) {
 		{name: "keys stored by hand are refused", in: auth.SignIn{APIKey: testKey, AuthKey: testVaultAuthKey}, status: 409},
 		{name: "keys the server no longer takes", in: auth.SignIn{APIKey: testKey, AuthKey: testAuthKey}, status: 401},
 		{name: "keys of a paused identity", in: auth.SignIn{AuthKey: testAuthKey}, status: 403},
-		{name: "a server error warns", in: auth.SignIn{APIKey: testKey, AuthKey: testAuthKey}, status: 500, warned: true},
+		{name: "a server error warns", in: auth.SignIn{APIKey: testKey, AuthKey: testAuthKey}, status: 500, warned: true, notRevoked: "api_key,auth_key"},
+		{name: "a server error for an auth key alone", in: auth.SignIn{AuthKey: testAuthKey}, status: 503, warned: true, notRevoked: "auth_key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := ownerHarness(t)
@@ -59,9 +63,25 @@ func TestLogoutTurnsOffTheKeysLoginMade(t *testing.T) {
 			if warned := strings.Contains(h.stderr.String(), warning); warned != tc.warned {
 				t.Fatalf("warned = %v, want %v\nstderr: %s", warned, tc.warned, h.stderr)
 			}
-			if got := h.object(); got["status"] != "ok" {
+			// Read by an agent: what was not turned off is in the answer,
+			// as a list that is empty, never absent, when all went well.
+			got := h.object()
+			notRevoked, isList := got["keys_not_revoked"].([]any)
+			names := make([]string, len(notRevoked))
+			for i, n := range notRevoked {
+				names[i], _ = n.(string)
+			}
+			if got["status"] != "ok" || !isList || strings.Join(names, ",") != tc.notRevoked {
 				t.Fatalf("logout = %s", h.stdout)
 			}
+			// And said to a person in one line.
+			h.terminal()
+			storeSignIn(t, h, tc.in)
+			h.ok("logout")
+			if said := strings.Contains(h.stdout.String(), "Not revoked: "+strings.ReplaceAll(tc.notRevoked, ",", ", ")+"."); said != (tc.notRevoked != "") {
+				t.Fatalf("text = %s", h.stdout)
+			}
+			h.inTTY, h.outTTY, h.errTTY = false, false, false
 			signedOut(t)
 			h.mustNotContain(testKey, testAuthKey, testVaultAuthKey)
 		})
@@ -111,8 +131,8 @@ func TestLogoutSendsNoKeyWithNoAPIRecorded(t *testing.T) {
 
 // A sign-in that lands while logout is turning the old keys off (another
 // terminal finished 'onecli login') is live, and nothing turned it off:
-// logout removes only the sign-in it read, leaves the new one whole, and
-// says so.
+// logout removes only the sign-in it read and leaves the new one whole.
+// The computer is still signed in, so that is an error, with what to do.
 func TestLogoutLeavesASignInStoredMeanwhile(t *testing.T) {
 	h := ownerHarness(t)
 	old := auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"}
@@ -123,14 +143,18 @@ func TestLogoutLeavesASignInStoredMeanwhile(t *testing.T) {
 		storeSignIn(t, h, fresh)
 		w.WriteHeader(204)
 	})
-	h.ok("logout")
+	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "logout")
+	if !strings.Contains(e.Error, "signed in again while it signed out") || !strings.Contains(e.Error, "still signed in") ||
+		!strings.Contains(e.Error, "The sign-in before it was turned off") || e.Action != "run 'onecli logout' again" {
+		t.Fatalf("error = %+v", e)
+	}
+	if h.stdout.Len() != 0 {
+		t.Fatalf("a sign-out was printed: %s", h.stdout)
+	}
 	for name, want := range map[string]string{"api-key": fresh.APIKey, "auth-key": fresh.AuthKey, "identity": fresh.IdentityID, "api-host": h.api.srv.URL} {
 		if stored(t, name) != want {
 			t.Errorf("%s is not the new sign-in's", name)
 		}
-	}
-	if !strings.Contains(h.stderr.String(), "signed in again while it signed out") {
-		t.Fatalf("stderr = %s", h.stderr)
 	}
 	// The keys logout read were turned off, and no other.
 	for route, key := range map[string]string{"DELETE /v2/me/key": old.APIKey, "DELETE /v2/identity/auth-key": old.AuthKey} {
@@ -139,4 +163,22 @@ func TestLogoutLeavesASignInStoredMeanwhile(t *testing.T) {
 		}
 	}
 	h.mustNotContain(fresh.APIKey, fresh.AuthKey, testKey, testAuthKey)
+}
+
+// When the sign-in that landed meanwhile stays and the old keys could not
+// be turned off either, the error says both: nothing is called off that
+// is not.
+func TestLogoutMeanwhileSaysKeysItCouldNotTurnOff(t *testing.T) {
+	h := ownerHarness(t)
+	old := auth.SignIn{AuthKey: testAuthKey, IdentityID: "idn_2"}
+	h.key, h.authKey = "", old.AuthKey
+	storeSignIn(t, h, old)
+	h.api.on("DELETE /v2/identity/auth-key", func(w http.ResponseWriter, _ *http.Request) {
+		storeSignIn(t, h, auth.SignIn{AuthKey: "oc_auth_fresh_KEY222", IdentityID: "idn_9"})
+		w.WriteHeader(500)
+	})
+	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "logout")
+	if strings.Contains(e.Error, "was turned off") || !strings.Contains(e.Error, "did not confirm that its keys are off (auth_key)") {
+		t.Fatalf("error = %+v", e)
+	}
 }

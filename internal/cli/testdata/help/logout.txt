@@ -16,6 +16,11 @@ key that is turned off end with that key.
 A key in ONECLI_AUTH_KEY or ONECLI_API_KEY is not stored, so it is not
 turned off: unset the variable.
 
+The keys are removed from this computer also when OneCLI cannot be
+reached. The answer then names what was not confirmed: keys_not_revoked
+(api_key, auth_key), keys that may still work and are revoked in the
+dashboard, and sessions_not_ended. Both are empty when all went well.
+
 Usage:
   onecli logout [flags]
 

@@ -206,7 +206,8 @@ Error codes, the "code" of a JSON error:
                           person and connect nothing. It works again by itself
   NOT_FOUND               no such vault, service, session, identity, request
                           or key, or none this key reaches
-  CONFLICT                it exists already, or the name is taken
+  CONFLICT                it exists already, or the name is taken, or it
+                          changed while the command ran: run it again
   FORBIDDEN               the key cannot do this. An identity's auth key only
                           starts agent sessions: managing needs a person's
                           API key ('onecli login'). A paused identity can do
