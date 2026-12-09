@@ -10,8 +10,7 @@ A service added to the vault later is not in the session until you add it
 with 'onecli sessions add-service'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
-Running the command twice starts two sessions. 'onecli start' is the
-quick way: the same command, on the vault you use when --vault is unset.
+Running the command twice starts two sessions.
 A <vault> is its id, or its exact name or slug.
 A <service> is its id or its exact name, or an app (github) or a host
 (api.stripe.com) when the vault has exactly one service for it.

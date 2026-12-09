@@ -7,6 +7,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 func TestSessionsListAndGet(t *testing.T) {
@@ -150,12 +151,24 @@ func TestSessionsCreatePrintsTheTokenOnce(t *testing.T) {
 			}
 		})
 	}
+	// A person reads the token once with the next steps: the CLI's connect,
+	// the variables, and the setup command for a place with no onecli.
 	t.Run("a person reads it once with what to do next", func(t *testing.T) {
 		h := ownerHarness(t).terminal()
 		h.ok("sessions", "create", "--vault", "Team", "--services", "all")
 		out := h.stdout.String()
-		if !strings.Contains(out, sessionCanary) || !strings.Contains(out, "onecli connect --token -") {
-			t.Fatalf("stdout = %s", out)
+		for _, want := range []string{
+			"onecli connect --token -",
+			sessionenv.TokenVar + "=<token>",
+			"With no onecli there, set both in its environment, then run this there once:",
+			sessionenv.SetupCommand,
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("stdout lacks %q:\n%s", want, out)
+			}
+		}
+		if strings.Count(out, sessionCanary) != 1 {
+			t.Fatalf("the token is not printed exactly once:\n%s", out)
 		}
 	})
 	t.Run("only the token, for a script", func(t *testing.T) {
