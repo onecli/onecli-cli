@@ -31,20 +31,9 @@ func checkID(id string) error {
 	return nil
 }
 
-// checkIDs checks every id given.
-func checkIDs(ids ...string) error {
-	for _, id := range ids {
-		if err := checkID(id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// checkAgentName checks an agent's name, or the name a connect token gives
-// the agent it makes: optional, at most 64 characters, no quote, backslash
-// or control character.
-func checkAgentName(name string) error {
+// checkSessionName checks an agent session's name with the server's rule:
+// optional, at most 64 characters, no control character.
+func checkSessionName(name string) error {
 	if name == "" {
 		return nil
 	}
@@ -54,18 +43,15 @@ func checkAgentName(name string) error {
 	if len([]rune(name)) > 64 {
 		return validationErr("invalid name: at most 64 characters")
 	}
-	if strings.ContainsAny(name, "\"\\\t\n\r") {
-		return validationErr("invalid name: it cannot hold a quote, a backslash or a control character")
-	}
 	for _, r := range name {
 		if unicode.IsControl(r) {
-			return validationErr("invalid name: no control characters")
+			return validationErr("invalid name: at most 64 characters, and no control character")
 		}
 	}
 	return nil
 }
 
-// checkName checks a vault's or an item's name early, with the server's
+// checkName checks a vault's or a service's name early, with the server's
 // rule: 1 to 255 characters and no control character.
 func checkName(name string) error {
 	if name == "" || len([]rune(name)) > 255 {
@@ -73,7 +59,7 @@ func checkName(name string) error {
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) {
-			return validationErr("invalid name: no control characters")
+			return validationErr("invalid name: use 1 to 255 characters, and no control character")
 		}
 	}
 	return nil

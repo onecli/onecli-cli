@@ -60,19 +60,18 @@ Examples:
 EOF
 }
 
-# find_onecli prints the first onecli of 3.4 or newer on the PATH or where
-# the installer puts it, or nothing. One from before 3.4 does not have the
-# commands the quickstart uses (nor --version), so it is passed over.
+# find_onecli prints the first onecli on the PATH or where the installer
+# puts it that has the commands the quickstart uses, or nothing. The test
+# is `onecli help sessions`: it fails on an onecli with no sessions command.
+# (`onecli sessions --help` does not: an onecli that does not know the
+# command prints its own help and succeeds.)
 find_onecli() {
   for _bin in "$(command -v onecli)" /usr/local/bin/onecli "$HOME/.local/bin/onecli"; do
     [ -x "$_bin" ] || continue
-    case "$("$_bin" --version 2>/dev/null | awk '{print $2}')" in
-      "" | 0.* | 1.* | 2.* | 3.0.* | 3.1.* | 3.2.* | 3.3.*) ;;
-      *)
-        echo "$_bin"
-        return
-        ;;
-    esac
+    if "$_bin" help sessions >/dev/null 2>&1; then
+      echo "$_bin"
+      return
+    fi
   done
 }
 
@@ -230,8 +229,15 @@ main() {
     sh -c "$INSTALLER" >/dev/null ||
       fail "could not install onecli. Try: curl -fsSL $CLI_INSTALL_URL | sh"
     ONECLI=$(find_onecli)
-    [ -n "$ONECLI" ] ||
-      fail "the onecli just installed does not run on this machine, or is older than 3.4. See https://github.com/onecli/onecli-cli#install"
+    if [ -z "$ONECLI" ]; then
+      # It runs, and it has no sessions command: the installer took the
+      # newest release, and the one this setup needs is not out yet.
+      for _bin in /usr/local/bin/onecli "$HOME/.local/bin/onecli"; do
+        _found=$("$_bin" --version 2>/dev/null) || continue
+        fail "the newest release is $_found, and this setup needs a newer one that is still being published. Run this again in a few minutes."
+      done
+      fail "the onecli just installed does not run on this machine. See https://github.com/onecli/onecli-cli#install"
+    fi
     say "     $("$ONECLI" --version) installed to $ONECLI"
   fi
 
@@ -260,7 +266,7 @@ main() {
     "$ONECLI" config set api-host "$API" >/dev/null || fail "could not point onecli at $API"
   fi
 
-  # 3. Your agent, which runs this onecli: one older on the PATH, or none,
+  # 3. Your agent, which runs this onecli: another one on the PATH, or none,
   # would not do. A new terminal finds it once the installer's PATH line
   # is read; an agent started here finds it now.
   NEW_TERMINAL=""
@@ -279,8 +285,8 @@ My OneCLI API is at $API"
 This terminal is already signed in to OneCLI as me: $ME" ;;
   esac
   echo ""
-  say "3/3  Your agent does the rest: it acts as you in OneCLI and connects"
-  say "     your other agents to vaults."
+  say "3/3  Your agent does the rest: it acts as you in OneCLI and starts"
+  say "     agent sessions for your other agents."
   echo ""
   AGENT=""
   if [ -z "$NO_AGENT" ] && can_ask; then

@@ -1,0 +1,45 @@
+package output
+
+import (
+	"testing"
+)
+
+func TestEmptyListSaysWhatToDo(t *testing.T) {
+	p, out, _ := printer(ModeAuto, nil, true, true)
+	if err := p.Print([]row{}, rowsTable); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "Nothing yet.\n" {
+		t.Errorf("got %q", out)
+	}
+	p, out, _ = printer(ModeAuto, nil, false, false)
+	_ = p.Print([]row{}, rowsTable)
+	if out.String() != "[]\n" {
+		t.Errorf("an empty list is not [] in JSON: %q", out)
+	}
+}
+
+func TestDetailView(t *testing.T) {
+	p, out, _ := printer(ModeAuto, nil, true, true)
+	view := Detail(
+		Column{Title: "Name", Key: "name"},
+		Column{Title: "Last used", Key: "last_used", Time: true},
+		Column{Title: "Nested", Key: "inner.value"},
+	).Footer(func(_ any, _ Style) string { return "Next: onecli go\n" })
+	v := map[string]any{"name": "Prod", "last_used": "2026-11-28T12:00:00Z", "inner": map[string]any{"value": 7}}
+	if err := p.Print(v, view); err != nil {
+		t.Fatal(err)
+	}
+	want := "Name       Prod\nLast used  3d ago\nNested     7\n\nNext: onecli go\n"
+	if out.String() != want {
+		t.Errorf("got\n%q\nwant\n%q", out.String(), want)
+	}
+}
+
+func TestMessageViewTypeMismatchIsAnError(t *testing.T) {
+	p, _, _ := printer(ModeText, nil, true, true)
+	view := Message(func(r row, _ Style) string { return r.Name })
+	if err := p.Print("not a row", view); err == nil {
+		t.Fatal("a message view printed a value of another type")
+	}
+}

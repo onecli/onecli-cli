@@ -6,10 +6,14 @@
 // only, can require a per-run password in Proxy-Authorization, and asks
 // for the upstream (address, TLS, credential) on each new connection, so a
 // long run picks up a renewed credential without a restart.
+//
+// A request sent to the forwarder itself ("GET /path", not through it) is
+// never passed to the gateway. Server.Local answers it, when set.
 package localproxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
@@ -19,6 +23,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +48,17 @@ type Upstream struct {
 	TLS *tls.Config
 	// Auth is the Proxy-Authorization value the gateway gets.
 	Auth string
+	// password is the gateway credential's password, for a request that
+	// names another user (see Server.Users).
+	password string
+}
+
+// authAs is the Proxy-Authorization value for user, or Auth for "".
+func (u Upstream) authAs(user string) string {
+	if user == "" {
+		return u.Auth
+	}
+	return BasicAuth(user, u.password)
 }
 
 // Gateway is the upstream for a gateway reached with scheme ("http" or
@@ -53,7 +69,7 @@ func Gateway(scheme, address, user, password string) (Upstream, error) {
 	if err != nil {
 		return Upstream{}, fmt.Errorf("the gateway address is not host:port: %w", err)
 	}
-	u := Upstream{Address: address, Auth: BasicAuth(user, password)}
+	u := Upstream{Address: address, Auth: BasicAuth(user, password), password: password}
 	switch scheme {
 	case "http":
 	case "https":
@@ -79,10 +95,35 @@ type Server struct {
 	// new upstream: true after it got another credential. A request with a
 	// body is not tried again; the next one is.
 	Refused func(u Upstream) bool
+	// Accepted, when set, hears that the gateway took u's credential: an
+	// answer came back that was not a 407.
+	Accepted func(u Upstream)
+	// Throttled, when set, hears that the gateway refuses every call from
+	// this address for a while (429 with its decision "throttled"), and
+	// for how long when it said: 0 when it did not. The answer still goes
+	// to the command as it came.
+	Throttled func(wait time.Duration)
 	// Password, when set, must come with each request as the Basic
 	// Proxy-Authorization of Username. Empty: no password is asked.
 	Password string
+	// Users, when set, reports whether a request may come with user in
+	// place of Username (the password is the same). The gateway then gets
+	// that user name with the upstream's password: it is how one command
+	// names the service its calls are for. Not set: only Username.
+	Users func(user string) bool
+	// Local, when set, answers a request sent to the forwarder itself. It
+	// is asked only when the request names this listener's own loopback
+	// address and port as its Host, so a web page cannot reach it under a
+	// name that resolves here. It asks for no password: what it serves
+	// guards itself. Not set: such a request is answered 404.
+	Local http.Handler
 }
+
+// maxLocalBody bounds the body of a request to Local.
+const maxLocalBody = 1 << 20
+
+// localTimeout bounds one whole exchange with Local.
+const localTimeout = 2 * time.Minute
 
 // Listen opens a listener on a free loopback port.
 func Listen() (*net.TCPListener, error) {
@@ -120,9 +161,14 @@ func (s *Server) handle(conn net.Conn) {
 	if err != nil {
 		return
 	}
+	if req.Method != http.MethodConnect && !req.URL.IsAbs() {
+		s.local(conn, req)
+		return
+	}
 	// The tunnel that follows may idle as long as the command likes.
 	_ = conn.SetReadDeadline(time.Time{})
-	if !s.authorized(req) {
+	user, ok := s.authorized(req)
+	if !ok {
 		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\n"+
 			"Proxy-Authenticate: Basic realm=\"onecli\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return
@@ -136,7 +182,7 @@ func (s *Server) handle(conn net.Conn) {
 
 	// A request with no body can be sent again as it was.
 	retryable := req.Method == http.MethodConnect || req.ContentLength == 0
-	head, ubr, err := upstream.send(req)
+	head, ubr, err := upstream.send(req, user)
 	if err == nil && statusOf(head) == http.StatusProxyAuthRequired && s.Refused != nil &&
 		s.Refused(upstream.u) && retryable {
 		_ = upstream.conn.Close()
@@ -144,13 +190,21 @@ func (s *Server) handle(conn net.Conn) {
 			_, _ = io.WriteString(conn, badGateway)
 			return
 		}
-		head, ubr, err = upstream.send(req)
+		head, ubr, err = upstream.send(req, user)
 	}
 	if err != nil {
 		if req.Method == http.MethodConnect {
 			_, _ = io.WriteString(conn, badGateway)
 		}
 		return
+	}
+	if s.Throttled != nil && statusOf(head) == http.StatusTooManyRequests {
+		if wait, ok := throttled(head); ok {
+			s.Throttled(wait)
+		}
+	}
+	if s.Accepted != nil && statusOf(head) != http.StatusProxyAuthRequired {
+		s.Accepted(upstream.u)
 	}
 	if _, err := conn.Write(head); err != nil {
 		return
@@ -168,21 +222,63 @@ func (s *Server) handle(conn net.Conn) {
 	_, _ = io.Copy(conn, ubr)
 }
 
+// local answers a request sent to the forwarder itself: one request, one
+// answer, then the connection closes. Nothing of it reaches the gateway.
+func (s *Server) local(conn net.Conn, req *http.Request) {
+	_ = conn.SetDeadline(time.Now().Add(localTimeout))
+	w := &localAnswer{header: http.Header{}, status: http.StatusOK}
+	switch {
+	case s.Local == nil:
+		w.WriteHeader(http.StatusNotFound)
+	case req.Host != conn.LocalAddr().String():
+		w.WriteHeader(http.StatusForbidden)
+	default:
+		req.Body = http.MaxBytesReader(w, req.Body, maxLocalBody)
+		req.RemoteAddr = conn.RemoteAddr().String()
+		s.Local.ServeHTTP(w, req)
+	}
+	// What Local left of the request is read before the answer goes out
+	// and the connection closes: closing over bytes nobody read resets the
+	// connection, and the caller can lose the answer to that.
+	_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, maxLocalBody))
+	w.header.Set("Content-Length", strconv.Itoa(w.body.Len()))
+	w.header.Set("Connection", "close")
+	var out bytes.Buffer
+	fmt.Fprintf(&out, "HTTP/1.1 %d %s\r\n", w.status, http.StatusText(w.status))
+	_ = w.header.Write(&out)
+	out.WriteString("\r\n")
+	out.Write(w.body.Bytes())
+	_, _ = conn.Write(out.Bytes())
+}
+
+// localAnswer collects what Local answers, so it goes out whole.
+type localAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *localAnswer) Header() http.Header         { return w.header }
+func (w *localAnswer) WriteHeader(status int)      { w.status = status }
+func (w *localAnswer) Write(p []byte) (int, error) { return w.body.Write(p) }
+
 const badGateway = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 
 // maxHead bounds the gateway's answer head the forwarder reads.
 const maxHead = 64 << 10
 
-// send writes req to the gateway with the credential and reads the head of
-// the answer: the status line and headers, raw. The rest (a body, or the
-// tunnel) is read from the returned reader.
-func (u upstreamConn) send(req *http.Request) ([]byte, *bufio.Reader, error) {
+// send writes req to the gateway with the credential (for user, when the
+// request named one) and reads the head of the answer: the status line
+// and headers, raw. The rest (a body, or the tunnel) is read from the
+// returned reader.
+func (u upstreamConn) send(req *http.Request, user string) ([]byte, *bufio.Reader, error) {
 	var err error
+	auth := u.u.authAs(user)
 	if req.Method == http.MethodConnect {
 		_, err = fmt.Fprintf(u.conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: %s\r\n\r\n",
-			req.Host, req.Host, u.u.Auth)
+			req.Host, req.Host, auth)
 	} else {
-		req.Header.Set("Proxy-Authorization", u.u.Auth)
+		req.Header.Set("Proxy-Authorization", auth)
 		// One request per connection: a keep-alive follow-up would ride
 		// the raw pipe without the credential.
 		req.Header.Set("Connection", "close")
@@ -228,14 +324,45 @@ func statusOf(head []byte) int {
 	return code
 }
 
-// authorized reports whether req carries the password, when one is set.
-func (s *Server) authorized(req *http.Request) bool {
-	if s.Password == "" {
-		return true
+// decisionHeader is where the gateway names what it decided for a call.
+const decisionHeader = "X-Onecli-Decision"
+
+// throttled reports whether an answer head is the gateway's own block of
+// this address, and the wait its Retry-After gives. A 429 of a rule's
+// rate limit, or of the upstream, is not one.
+func throttled(head []byte) (time.Duration, bool) {
+	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(head)))
+	if _, err := tp.ReadLine(); err != nil {
+		return 0, false
 	}
-	got := req.Header.Get("Proxy-Authorization")
-	want := BasicAuth(Username, s.Password)
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+	h, err := tp.ReadMIMEHeader()
+	if err != nil || h.Get(decisionHeader) != "throttled" {
+		return 0, false
+	}
+	secs, _ := strconv.Atoi(h.Get("Retry-After"))
+	return time.Duration(max(secs, 0)) * time.Second, true
+}
+
+// authorized reports whether req carries the password, when one is set,
+// and the user name the gateway gets in place of the upstream's: "" for
+// Username, else one Users accepts.
+func (s *Server) authorized(req *http.Request) (string, bool) {
+	if s.Password == "" {
+		return "", true
+	}
+	raw, isBasic := strings.CutPrefix(req.Header.Get("Proxy-Authorization"), "Basic ")
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	user, password, hasColon := strings.Cut(string(decoded), ":")
+	if subtle.ConstantTimeCompare([]byte(password), []byte(s.Password)) != 1 || !isBasic || err != nil || !hasColon {
+		return "", false
+	}
+	switch {
+	case user == Username:
+		return "", true
+	case s.Users != nil && s.Users(user):
+		return user, true
+	}
+	return "", false
 }
 
 type upstreamConn struct {

@@ -1,9 +1,11 @@
 # OneCLI CLI
 
 The command line for [OneCLI](https://onecli.sh): give AI agents your apps
-and keys without handing them the secrets. An agent connects to a vault and
-calls APIs through the OneCLI gateway, which adds the credential on the way
-out. You manage the vaults, keys and agents from the same command.
+and keys without handing them the secrets. An agent gets an agent session:
+a token for chosen services of one vault, with an end date. Its calls go
+through the OneCLI gateway, which adds the real key on the way out. You
+manage the vaults, their services and the agent sessions from the same
+command.
 
 ## Install
 
@@ -11,10 +13,13 @@ out. You manage the vaults, keys and agents from the same command.
 curl -fsSL https://onecli.sh/cli/install | sh
 ```
 
-Pin a version with `ONECLI_VERSION`, for example to stay on 3.2:
+Pin a version with `ONECLI_VERSION`:
 
 ```bash
-curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.2.0 sh
+curl -fsSL https://onecli.sh/cli/install | ONECLI_VERSION=3.9.0 sh
+
+# Into a folder you name (it must exist), not /usr/local/bin or ~/.local/bin
+curl -fsSL https://onecli.sh/cli/install | ONECLI_INSTALL_DIR=~/bin sh
 ```
 
 On Windows, in PowerShell (no administrator rights needed):
@@ -23,8 +28,9 @@ On Windows, in PowerShell (no administrator rights needed):
 irm https://onecli.sh/cli/install.ps1 | iex
 ```
 
-There, onecli signs you in and manages your vaults and agents. It cannot
-yet connect an agent that runs on Windows itself: run that agent in WSL.
+There, onecli signs you in and manages your vaults and agent sessions. It
+cannot yet connect an agent that runs on Windows itself: run that agent in
+WSL.
 
 Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli/releases),
 or build it:
@@ -38,69 +44,155 @@ source does not.
 
 ## Quick start
 
-On the agent's machine:
+You, starting an agent on your own machine:
 
 ```bash
 onecli login                         # sign in once, in your browser
 onecli vaults list                   # your vaults
-onecli connect --vault Production    # connect this machine's agent to one
-onecli items                         # what the agent can use (never a value)
-onecli exec -- curl https://api.github.com/user
+onecli run --vault Production -- claude
 ```
 
-Or connect an agent without signing in: make a token with
-`onecli tokens create --vault Production`, and on the agent's machine run
-`onecli connect oc_connect_...`. With no token, `onecli connect` prints a
-link and a code for you to approve, then waits.
+`run` starts an agent session for that run, for all the vault's services
+(`--services github,Stripe` picks some), keeps it alive while the agent
+runs, and ends it when the agent exits. A password manager paired with the
+vault is never one of "all": `--sources bitwarden` lets the session read
+from it (`onecli vaults get <vault>` lists them, and says which a session
+can be given: one that works for every agent session that has a key
+pointing at it, such as 1Password, cannot be listed).
+
+An agent, where it runs:
+
+```bash
+onecli connect                       # prints a link and a code, then waits
+onecli services                      # what this session can use (never a value)
+onecli exec -- curl https://api.github.com/user
+onecli request github                # ask your person for a service it lacks
+```
+
+You open the link, pick the vault, the services and the end date, and the
+agent is connected. Or start the session yourself and hand over its token,
+which is shown once:
+
+```bash
+onecli sessions create --vault Production --services github --for 7d
+# on the agent's machine, with the API that sessions create printed
+printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
+```
+
+With the token, `sessions create` prints the lines to run where the agent
+runs, among them a setup command for a place with no onecli: put
+`ONECLI_API_HOST` and `ONECLI_AGENT_TOKEN` in its environment, run that
+command there once, and it writes the agent's settings.
 
 ## Commands
 
 Run `onecli --help`, or `onecli <command> --help` for flags and examples.
 
-**Agent commands**, run where the agent runs. They use the agent's own
-credential, from agent.env, never your key:
+**Agent commands**, run where the agent runs. They use the agent session's
+own token, from agent.env or `ONECLI_AGENT_TOKEN`, never your key:
 
 ```
-onecli connect [<token>]         Connect this agent to a vault
-onecli status                    Show this agent's connection
-onecli items                     List what this agent can use
+onecli connect                   Start an agent session here
+onecli status                    Show this agent session
+onecli services                  List the services this session can use
 onecli check <method> <url>      Ask what a call would do, without sending it
-onecli request <service>         Ask your person for an item this agent lacks
+onecli request <service>         Ask your person for a service, or for more time
 onecli exec -- <command>         Run one command through the gateway (an agent runs this)
 onecli run -- <command>          Start an agent through the gateway (a person runs this)
 onecli attach [<agent>]          Add the OneCLI skill and proxy settings to an agent
-onecli disconnect                Disconnect this agent
+onecli disconnect                End this agent session
 ```
+
+Signed in with `onecli login` and with no session connected here, `status`,
+`services`, `check` and `exec` use a short agent session your sign-in
+starts on a vault you can use (`--vault`, `ONECLI_VAULT`, or
+`onecli vaults use`). `onecli logout` ends it.
+
+`onecli run` with your sign-in starts a session for that run alone, for
+all the vault's services or the ones `--services` names. The agent it
+starts gets a local proxy and a local address for its own `onecli`
+commands (`ONECLI_RUN_SESSION`): never the session's token, and never
+your key. Inside the run, `onecli status`, `services`, `check`, `request`
+and `exec` speak for that run's session. `onecli connect` is refused
+there: the run has its own agent session, and `onecli request` asks your
+person for another service.
+
+Inside `onecli run` the agent holds no token, so the session part of a
+OneCLI SDK cannot be used there: use the onecli commands. Under
+`--enforce` nothing but the gateway is reachable, so an SDK cannot call
+the OneCLI API at all.
+
+With `--enforce`, the agent runs in an OS sandbox whose only way out is
+the gateway, and where your OneCLI key cannot be read. Without
+`--enforce`, the agent runs as you and can read your files, your OneCLI
+key among them.
+
+The sandbox walls the agent in. It does not wall others out: with
+`--enforce` the agent's way out is a local port with no password, so
+while the run lives, other programs on this machine can use the session
+through that port.
+
+With `--enforce` over an agent session this place already holds (after
+`onecli connect`), the agent's own `onecli` commands (`status`,
+`services`, `check`, `request`) cannot reach a OneCLI API at this
+machine's own address. Its calls through the gateway work.
 
 **Owner commands**, after `onecli login`:
 
 ```
 onecli login | logout | whoami
-onecli vaults list | get | create | rename | delete
-onecli vaults items list | get | add | rename | move | delete
-onecli agents list | get | rename | disconnect
-onecli tokens create | list | revoke
+onecli vaults list | get | create | rename | delete | use
+onecli vaults services list | get | add | rename | move | delete
+onecli sessions list | get | create | rename | extend | end
+onecli sessions services add <session> <service> | remove <session> <service>
+onecli requests list | allow | deny
 onecli keys list | get | revoke
 ```
 
 A `<vault>` is its id, or its exact name or slug. A name in another case
-is offered as a hint, never used.
+is offered as a hint, never used. A `<service>` is its id, or its exact
+name, or an app or a host only one service of the vault has. A word two
+services share is a `CONFLICT` that lists them.
 
 **Other:** `onecli update`, `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
 `onecli completion bash|zsh|fish|powershell`, and the help topics
 `onecli help output`, `onecli help exit-codes`, `onecli help environment`.
 
+## Agent sessions
+
+An agent session is what an agent holds: one token, for the services you
+picked in one vault, until its end date. It ends at that date, when you end
+it (`onecli sessions end`), or when the agent ends it itself
+(`onecli disconnect`). An ended session never comes back.
+
+```bash
+onecli sessions list                               # the live ones
+onecli sessions extend <session> --for 7d            # move its end date
+onecli sessions services add <session> Stripe        # from its next call on
+onecli sessions services remove <session> github
+onecli sessions end <session>
+```
+
+An agent that needs a service its session lacks, or more time, asks with
+`onecli request`. It waits for your answer:
+
+```bash
+onecli requests list
+onecli requests allow <request>
+onecli requests deny <request>
+```
+
 ## Adding a key
 
 A key's value is never taken on the command line, where `ps` and your shell
-history would show it. `vaults items add` asks for it without echo, or
+history would show it. `vaults services add` asks for it without echo, or
 reads it from standard input. It is sent once and no command shows it again.
 
 ```bash
-onecli vaults items add --vault Production --name Stripe --host api.stripe.com
-op read op://dev/stripe/key | onecli vaults items add --vault Production \
+onecli vaults services add --vault Production --name Stripe --host api.stripe.com
+op read op://dev/stripe/key | onecli vaults services add --vault Production \
   --name Stripe --host api.stripe.com
-onecli vaults items add --vault Production --provider anthropic < claude.key
+onecli vaults services add --vault Production --provider anthropic < claude.key
 ```
 
 An API key is sent as `Authorization: Bearer <key>`, as in the dashboard.
@@ -111,21 +203,21 @@ as it is), `--param key` (a URL parameter) or `--path-template /bot{value}`
 Apps (GitHub, Gmail and the rest) are connected on the vault's page in the
 dashboard.
 
-## Two items for one call
+## Two services for one call
 
-When more than one item could serve a call (two Gmail accounts, or two keys
-for one host), the gateway refuses it with `multiple_connections` (409) and
-lists their ids. A call names the one to use with the
-`x-onecli-connection-id` header. For a tool that cannot send a header, name
-it for every call the command makes:
+When more than one service could serve a call (two Gmail accounts, or two
+keys for one host), the gateway refuses it with `multiple_services` (409)
+and lists their ids. A call names the one to use with the
+`x-onecli-service-id` header. For a tool that cannot send a header, name it
+for every call the command makes:
 
 ```bash
-onecli items                                   # each item's id
-onecli exec --item itm_123 -- gh pr list
+onecli services                                # each service's id
+onecli exec --service-id <service> -- gh pr list
 ```
 
-The item counts only where it could serve the call: a call to another host
-is unchanged. An id that is not one of your items fails with `NOT_FOUND`
+The service counts only where it could serve the call: a call to another
+host is unchanged. An id this session cannot use fails with `NOT_FOUND`
 before the command runs.
 
 ## Output
@@ -143,20 +235,23 @@ onecli whoami --json                        # JSON at a terminal too
 
 Errors go to stderr: `✗ message` and the next step at a terminal,
 `{"error": "...", "code": "...", "action": "..."}` otherwise. Exit codes:
-0 ok, 1 error, 2 sign-in needed, 3 not found, 4 conflict, 5 forbidden,
-130 interrupted. `exec` and `run` exit with the command's own code.
+0 ok, 1 error, 2 sign-in or session needed, 3 not found, 4 conflict,
+5 forbidden or denied, 130 interrupted. Exit 2 has two codes:
+`AUTH_REQUIRED` (sign in, or connect: a session that is over never comes
+back) and `SESSION_PAUSED` (the agent session is paused and works again by
+itself: connect nothing, tell your person). `exec` and `run` exit with the command's own code.
 
 Every command that changes something takes `--dry-run`. Deleting a vault
-or an item, disconnecting an agent and revoking an API key ask first;
+or a service, ending an agent session and revoking an API key ask first;
 where no one can answer (a script, CI, an agent, `--json`) they need
 `--yes`.
 
 ## Demo sandbox (preview)
 
 `onecli demo` is a free hosted demo sandbox, where the OneCLI offers one: a
-box already connected as an agent to your Personal vault, to try OneCLI in.
-Each person gets one, once. It is a preview: it may change or be removed,
-and it is not in the command list. It uses the key `onecli login` saved.
+box that already holds an agent session on a vault of yours, to try OneCLI
+in. Each person gets one, once. It is a preview: it may change or be
+removed. It uses the key `onecli login` saved.
 
 ```bash
 onecli demo start
@@ -187,44 +282,24 @@ sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
 minutes, 10 `open` links and 30 `run` calls a minute). `demo end` ends the
 sandbox at once; `start`, `open` and `end` take `--dry-run`.
 
-## What changed in 3.4
-
-3.4 works with OneCLI 3.0 servers, as 3.0 to 3.3 do. What changed:
-
-- At a terminal, answers are text, not JSON. Piped, they are JSON as
-  before, compact instead of indented. Use `--json` for JSON at a terminal.
-- `onecli vaults list` now lists your OneCLI vaults. Before 3.4 it listed
-  external vault connections, such as 1Password.
-- `manager …` is now `vaults`, `agents` and `tokens`; `auth login|logout|status|api-key`
-  is now `login`, `logout`, `whoami` and `keys`. The old names still work,
-  print the JSON they printed before, and warn on stderr. They go in 4.0.
-- The 2.x commands (`secrets`, `apps`, `projects`, `rules`, `policy`, `org`,
-  `counts`, `migrate`, and the 2.x `agents` subcommands) are gone: each
-  says what replaced it. For a 2.x server, install CLI 3.2 with
-  `ONECLI_VERSION=3.2.0`.
-- `--quiet <key>` still works; `--fields <key>` is the JSON way.
-- The Go module is `github.com/onecli/onecli-cli/v3`, so `go install` gets
-  the latest 3.x.
-
-The agent commands (`connect`, `status`, `items`, `check`, `request`,
-`exec`, `run`, `attach`, `disconnect`) keep their names, flags and JSON.
-
 ## Configuration
 
 | Setting | Variable | `onecli config` key |
 |---------|----------|---------------------|
 | The OneCLI API (default `https://api.onecli.sh`) | `ONECLI_API_HOST` | `api-host` |
 | An API key to use instead of the stored one | `ONECLI_API_KEY` | |
-| This agent's credential, instead of agent.env | `ONECLI_AGENT_CREDENTIAL` | |
+| This agent session's token, instead of agent.env | `ONECLI_AGENT_TOKEN` | |
+| The vault your sign-in uses (id, name or slug) | `ONECLI_VAULT` | `vault` |
+| Set by `onecli run` for the agent it starts: a local address its own `onecli` commands use. Not a token | `ONECLI_RUN_SESSION` | |
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
 | The shell profile that reads agent.env | `ONECLI_PROFILE` | |
-| The agent `onecli run` starts as (setups before 3.0) | `ONECLI_AGENT` | `agent` |
 | `dev`: keep a second key and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 
 The variable wins over the setting. Your key is stored in
-`~/.onecli/credentials/api-key` (mode 0600), settings in
-`~/.onecli/config.json`.
+`~/.onecli/credentials/api-key` (mode 0600), the sessions your sign-in's
+commands share in `~/.onecli/credentials/sessions.json` (mode 0600), and
+settings in `~/.onecli/config.json`.
 
 ## Updates
 

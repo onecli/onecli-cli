@@ -33,16 +33,15 @@ func newKeysCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("keys", "See and revoke your API keys")
 	cmd.Long = keysLong
 	cmd.Example = `  onecli keys list
-  onecli keys revoke key_123`
+  onecli keys revoke <key>`
 	cmd.AddCommand(newKeysListCmd(f), newKeysGetCmd(f), newKeysRevokeCmd(f))
 	return cmd
 }
 
 func newKeysListCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
-		Use:     "list",
-		Aliases: []string{"ls"},
-		Short:   "List your API keys",
+		Use:   "list",
+		Short: "List your API keys",
 		Example: `  onecli keys list
   onecli keys list --fields id,name,last_used_at`,
 		Args: exactArgs(),
@@ -64,7 +63,7 @@ func newKeysGetCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
 		Use:     "get <key>",
 		Short:   "Show one API key",
-		Example: `  onecli keys get key_123`,
+		Example: `  onecli keys get <key>`,
 		Args:    exactArgs("<key>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := checkID(args[0]); err != nil {
@@ -93,8 +92,8 @@ Use it to cut off a leaked key. Revoking the key this terminal uses signs
 you out.
 
 It asks first. Where no one can be asked, it needs --yes.`,
-		Example: `  onecli keys revoke key_123
-  onecli keys revoke key_123 --yes`,
+		Example: `  onecli keys revoke <key>
+  onecli keys revoke <key> --yes`,
 		Args: exactArgs("<key>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]

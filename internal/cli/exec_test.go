@@ -1,0 +1,173 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+)
+
+// ---- attach ----
+
+// ---- exec ----
+
+func TestExecSetsTheProxyForTheCommandOnly(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, sessionenv.CAFileName), []byte(testPEM), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	t.Setenv("HTTPS_PROXY", "http://corp-proxy:3128")
+	t.Setenv(config.APIKeyVar, testKey)
+	h.ok("exec", "--", "env")
+	env := h.stdout.String()
+	if strings.Contains(env, config.APIKeyVar) || strings.Contains(env, testKey) {
+		t.Error("the command got the person's key")
+	}
+	for _, want := range []string{
+		"HTTPS_PROXY=http://x:" + testToken + "@gw.example.com:10255",
+		"SSL_CERT_FILE=", "NODE_EXTRA_CA_CERTS=", "ONECLI_AGENT_TOKEN=" + testToken,
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("child env lacks %q", want)
+		}
+	}
+	if strings.Contains(env, "corp-proxy") {
+		t.Error("the inherited proxy shadows the gateway")
+	}
+	if os.Getenv("HTTPS_PROXY") != "http://corp-proxy:3128" {
+		t.Error("exec changed its own environment")
+	}
+}
+
+// Flags after the command belong to the command.
+func TestExecPassesFlagsAndTheExitCode(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	if code := h.run("exec", "--no-ca", "sh", "-c", "echo $0 $1; exit 7", "--json", "x"); code != 7 {
+		t.Fatalf("exit %d, want the command's 7: %s", code, h.stderr)
+	}
+	if h.stdout.String() != "--json x\n" {
+		t.Fatalf("the command's flags were taken by onecli: %q", h.stdout)
+	}
+	if h.stderr.Len() != 0 {
+		t.Fatalf("onecli wrote over the command's exit: %q", h.stderr)
+	}
+}
+
+func TestExecRefusals(t *testing.T) {
+	t.Run("no command", func(t *testing.T) {
+		sessionHome(t)
+		newHarness(t).fails(exitcode.CodeValidation, exitcode.Error, "exec", "--")
+	})
+	t.Run("unknown command", func(t *testing.T) {
+		sessionHome(t)
+		newHarness(t).fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "no-such-binary-onecli")
+	})
+	t.Run("not connected", func(t *testing.T) {
+		sessionHome(t)
+		newHarness(t).fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "exec", "true")
+	})
+	t.Run("dry run runs nothing and prints no secret", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		marker := filepath.Join(t.TempDir(), "ran")
+		h.ok("exec", "--dry-run", "touch", marker)
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("dry run ran the command")
+		}
+		if strings.Contains(h.stdout.String(), testToken) {
+			t.Fatal("dry run printed the token")
+		}
+	})
+}
+
+// ---- exec --service-id ----
+
+// The proxy variables of a command run with --service-id: every one
+// carries the service's proxy user name, so every call the command makes
+// names the service.
+func TestExecServiceIDNamesTheServiceForEveryCall(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	h.ok("exec", "--no-ca", "--service-id", "svc_2", "--", "env")
+	env := strings.Split(h.stdout.String(), "\n")
+	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		want := k + "=http://service-svc_2:" + testToken + "@gw.example.com:10255"
+		if !slices.Contains(env, want) {
+			t.Errorf("child env lacks %q", want)
+		}
+	}
+	if len(h.api.callsTo("GET /v2/agent-sessions/me/services")) == 0 {
+		t.Fatal("the service was not looked for among the session's services")
+	}
+}
+
+func TestExecServiceIDRefusals(t *testing.T) {
+	t.Run("an id the gateway could not read is never sent", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		for _, id := range []string{"svc.1", "../svc_1", "svc 1", strings.Repeat("a", 129)} {
+			h := newHarness(t)
+			h.fails(exitcode.CodeValidation, exitcode.Error, "exec", "--service-id", id, "--", "true")
+			if calls := h.api.allCalls(); len(calls) != 0 {
+				t.Fatalf("%q: calls were made: %v", id, calls)
+			}
+			if strings.Contains(h.stderr.String(), id) {
+				t.Fatalf("%q: the error repeats what was typed", id)
+			}
+		}
+	})
+	t.Run("a service the session cannot use runs nothing", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		marker := filepath.Join(t.TempDir(), "ran")
+		res := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--no-ca", "--service-id", "svc_9", "--", "touch", marker)
+		if !strings.Contains(res.Action, "onecli services") {
+			t.Fatalf("action %q does not point at the list", res.Action)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("the command ran")
+		}
+	})
+	t.Run("a dry run names the service and looks for nothing", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		h.ok("exec", "--dry-run", "--service-id", "svc_9", "--", "true")
+		payload, _ := h.object()["payload"].(map[string]any)
+		if payload["service_id"] != "svc_9" {
+			t.Fatalf("payload %v", payload)
+		}
+		if n := len(h.api.callsTo("GET /v2/agent-sessions/me/services")); n != 0 {
+			t.Fatalf("a dry run listed the services %d times", n)
+		}
+		if strings.Contains(h.stdout.String(), testToken) {
+			t.Fatal("dry run printed the token")
+		}
+	})
+	t.Run("without --service-id a dry run names none", func(t *testing.T) {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		h.ok("exec", "--dry-run", "--", "true")
+		payload, _ := h.object()["payload"].(map[string]any)
+		if _, ok := payload["service_id"]; ok {
+			t.Fatalf("payload %v has a service", payload)
+		}
+	})
+}
+
+// ---- the gateway certificate's folder ----
+
+// ---- the certificate bundle ----

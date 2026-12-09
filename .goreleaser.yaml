@@ -12,6 +12,12 @@ before:
 builds:
   - main: ./cmd/onecli
     binary: onecli
+    # Static binaries: the Linux build runs on musl (Alpine) as on glibc.
+    env:
+      - CGO_ENABLED=0
+    # No build machine paths in the binary.
+    flags:
+      - -trimpath
     ldflags:
       - -s -w
       - -X main.version={{.Version}}

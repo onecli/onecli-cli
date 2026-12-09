@@ -1,22 +1,22 @@
-Manage the vaults you can use, and the apps and keys in them.
+Manage the vaults you can use, and the services in them: apps and keys.
 A <vault> is its id, or its exact name or slug.
 
 Usage:
   onecli vaults <command> [flags]
 
 Commands:
-  list    List every vault you can use
-  get     Show one vault
-  use     Pick the vault your sign-in uses by default
-  create  Make a vault
-  rename  Rename a vault
-  delete  Delete a vault, its items and its agents
-  items   Manage the apps and keys in a vault
+  list      List every vault you can use
+  get       Show one vault
+  use       Pick the vault your sign-in uses by default
+  create    Make a vault
+  rename    Rename a vault
+  delete    Delete a vault, its services and its agent sessions
+  services  Manage the services in a vault
 
 Examples:
   onecli vaults list
   onecli vaults create --name Production
-  onecli vaults items list --vault Production
+  onecli vaults services list --vault Production
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

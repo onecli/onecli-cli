@@ -15,7 +15,7 @@ import (
 )
 
 func TestProfileShape(t *testing.T) {
-	// The profile is the enforcement layer — pin its structural
+	// The profile is the enforcement layer: pin its structural
 	// invariants so a refactor can't silently weaken it. These assertions
 	// pin SYNTAX only; behavioural proof lives in TestLiveEnforceWrapBypasses
 	// and `onecli sandbox audit`. The distinction is not academic: the
@@ -34,7 +34,7 @@ func TestProfileShape(t *testing.T) {
 		// A REGEX on the socket name, not a path-literal: Seatbelt matches
 		// the RESOLVED path and Docker Desktop symlinks /var/run/docker.sock
 		// into ~/.docker/run, so the literal form loaded fine and never
-		// matched. Text assertions can only pin syntax — the behavioural
+		// matched. Text assertions can only pin syntax: the behavioural
 		// proof is TestLiveEnforceWrapBypasses/docker-socket.
 		`(deny network-outbound (regex #"docker\.sock$"))`,
 		"(deny lsopen)",
@@ -52,6 +52,9 @@ func TestProfileShape(t *testing.T) {
 		`(deny file-write* (literal "/Users/probe/.onecli/enforce-wrap.sb"))`,
 		`(deny file-write* (literal "/Users/probe/.onecli/enforce-sandbox-settings.json"))`,
 		`(deny file-read* (subpath "/Users/probe/.ssh"))`,
+		// The person's key and their sign-in's session tokens.
+		`(deny file-read* (subpath "/Users/probe/.onecli/credentials"))`,
+		`(deny file-read* (subpath "/Users/probe/.onecli/credentials-dev"))`,
 	} {
 		if !strings.Contains(profile, want) {
 			t.Errorf("profile missing %q", want)
@@ -67,15 +70,15 @@ func TestProfileShape(t *testing.T) {
 	// Index returns -1 when absent, which would make the ordering check
 	// pass vacuously against a renamed rule. Require both to exist first.
 	if deny < 0 || allow < 0 {
-		t.Fatalf("network rules not found (deny=%d allow=%d) — update this test", deny, allow)
+		t.Fatalf("network rules not found (deny=%d allow=%d): update this test", deny, allow)
 	}
 	if deny > allow {
 		t.Error("(deny network-outbound) must precede the loopback allow")
 	}
 }
 
-// The profile is a Go raw string literal, so a backtick anywhere in it —
-// including inside a comment, e.g. quoting a shell command — silently
+// The profile is a Go raw string literal, so a backtick anywhere in it:
+// including inside a comment, e.g. quoting a shell command: silently
 // terminates the literal and produces a confusing parse error far from
 // the real cause. It cost three build breaks while writing these rules,
 // so it gets a test with a message that names the fix.
@@ -86,13 +89,13 @@ func TestProfileHasNoWildcardLocalAllow(t *testing.T) {
 	if strings.Contains(seatbeltProfileTemplate, `(remote ip "localhost:*")`) {
 		t.Error(`profile allows "localhost:*", which includes the host's LAN ` +
 			`interfaces and lets an agent relay out through any host-bound ` +
-			`listener — scope the allow to the forwarder port instead`)
+			`listener: scope the allow to the forwarder port instead`)
 	}
 }
 
 func TestProfileHasNoBackticks(t *testing.T) {
 	if strings.Contains(seatbeltProfileTemplate, "`") {
-		t.Error("profile contains a backtick, which terminates the raw string literal early — " +
+		t.Error("profile contains a backtick, which terminates the raw string literal early: " +
 			"use single quotes when quoting commands in profile comments")
 	}
 }
@@ -129,7 +132,7 @@ func TestMaterializeWritesRenderedProfile(t *testing.T) {
 		t.Error("written profile differs from the rendered template")
 	}
 	// The template must be MATERIALIZED: Seatbelt does no $HOME expansion,
-	// so a leaked placeholder would load cleanly and match nothing — the
+	// so a leaked placeholder would load cleanly and match nothing: the
 	// same silent-no-op shape as the docker.sock bug.
 	if strings.Contains(string(data), "{{HOME}}") {
 		t.Error("profile still contains an unexpanded {{HOME}} placeholder")
@@ -146,5 +149,27 @@ func TestMaterializeWritesRenderedProfile(t *testing.T) {
 	again, err := materialize(4242)
 	if err != nil || again != path {
 		t.Errorf("second write: path=%s err=%v, want %s nil", again, err, path)
+	}
+}
+
+// A home reached through a symlink is written into the profile as the
+// folder it points to: Seatbelt matches real paths, so the link's own path
+// would make every home rule match nothing.
+func TestProfileUsesTheRealPathOfASymlinkedHome(t *testing.T) {
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(real, "link")
+	target := filepath.Join(real, "home")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	got := profileFor(link, 1)
+	if !strings.Contains(got, `(subpath "`+target+`/.onecli/credentials")`) || strings.Contains(got, link+"/") {
+		t.Fatalf("the profile names the link, not the folder:\n%s", got)
 	}
 }

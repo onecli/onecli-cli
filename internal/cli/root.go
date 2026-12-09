@@ -25,6 +25,10 @@ const (
 func Main(version string, args []string) int {
 	clientid.SetVersion(version)
 
+	// Before anything reads it: the person's key leaves this process's
+	// first environment, which other processes can read.
+	keepKeyOutOfProcessEnv()
+
 	// Hidden helper mode: the loopback forwarders `onecli run` forks run
 	// this binary again (run_forwarder.go). Handled before the command
 	// tree, so they never show in help or completion.
@@ -103,16 +107,14 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		&cobra.Group{ID: groupOther, Title: "Other commands:"},
 	)
 	inGroup(groupAgent, root,
-		newConnectCmd(f), newStatusCmd(f), newItemsCmd(f), newCheckCmd(f), newRequestCmd(f),
+		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f), newRequestCmd(f),
 		newExecCmd(f), newRunCmd(f), newAttachCmd(f), newDisconnectCmd(f),
 	)
 	inGroup(groupOwner, root,
 		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f),
-		newVaultsCmd(f), newAgentsCmd(f), newTokensCmd(f), newKeysCmd(f), newDemoCmd(f),
+		newVaultsCmd(f), newSessionsCmd(f), newRequestsCmd(f), newKeysCmd(f), newDemoCmd(f),
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
-	root.AddCommand(newSignupCmd(f))
-	addCompatCmds(f, root)
 
 	root.InitDefaultCompletionCmd()
 	for _, c := range root.Commands() {
@@ -258,7 +260,7 @@ func hideArgs(msg string, args []string) string {
 		return "(not shown)"
 	})
 	for _, arg := range args {
-		if len(arg) < 2 || plainWordRE.MatchString(arg) || flagNameRE.MatchString(arg) {
+		if len(arg) < 2 || arg == "--" || plainWordRE.MatchString(arg) || flagNameRE.MatchString(arg) {
 			continue
 		}
 		if name, _, ok := strings.Cut(arg, "="); ok && flagNameRE.MatchString(name) {

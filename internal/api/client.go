@@ -1,7 +1,7 @@
 // Package api is the client for a person's calls to the OneCLI API: sign-in,
-// the /v2 owner routes (vaults, items, agents, connect tokens, keys) and
-// the few /v1 routes `onecli run` still reads. An agent's own calls go
-// through package agentapi.
+// the /v2 owner routes (vaults, services, agent sessions, access requests,
+// keys) and the few /v1 routes `onecli run` still reads. An agent's own calls go
+// through package sessionapi.
 package api
 
 import (
@@ -25,9 +25,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 // Client calls the OneCLI API with a person's API key, or none.
@@ -86,7 +86,7 @@ var envProxy = http.ProxyFromEnvironment
 // apiProxy is the proxy for calls to the OneCLI API: the one the
 // environment names (a corporate proxy keeps working), except the OneCLI
 // gateway. A shell that read agent.env, or a command run by `onecli run`,
-// has HTTPS_PROXY at the gateway with an agent credential inside; the
+// has HTTPS_PROXY at the gateway with a session token inside; the
 // person's API key must never ride through it. Such a proxy is skipped and
 // the call goes straight to the API, whichever transport is in use.
 func apiProxy(req *http.Request) (*url.URL, error) {
@@ -103,14 +103,14 @@ func apiProxy(req *http.Request) (*url.URL, error) {
 // gatewayAddress is the gateway's host:port as this place's agent.env
 // names it, or "" with none. Read on each call (agent.env can change under
 // a long-running command); it is one small local file. Matching by address
-// as well as by credential shape keeps the gateway skipped even if the
-// credential's format changes.
+// as well as by token shape keeps the gateway skipped even if the
+// token's format changes.
 var gatewayAddress = func() string {
-	dir, err := agentenv.Dir()
+	dir, err := sessionenv.Dir()
 	if err != nil {
 		return ""
 	}
-	vals, err := agentenv.Read(filepath.Join(dir, agentenv.FileName))
+	vals, err := sessionenv.Read(filepath.Join(dir, sessionenv.FileName))
 	if err != nil {
 		return ""
 	}
@@ -121,21 +121,23 @@ var gatewayAddress = func() string {
 	return u.Host
 }
 
-// isGatewayProxy reports whether a proxy URL carries a OneCLI agent
-// credential (oc_agent_..., or aoc_... from older setups) as its user or
-// password, which is how the gateway's proxy URL is built.
+// isGatewayProxy reports whether a proxy URL leads to the gateway: it
+// carries an agent session token (oc_agent_...) as its user or password,
+// which is how the gateway's proxy URL is built, or it is a signed-in
+// command's loopback forwarder.
 func isGatewayProxy(u *url.URL) bool {
 	if u.User == nil {
 		return false
 	}
-	// The loopback forwarder of a vault session (internal/localproxy)
-	// leads to the gateway too.
-	if u.User.Username() == localproxy.Username && isLoopback(u.Hostname()) {
+	// The loopback forwarder of a signed-in command (internal/localproxy)
+	// leads to the gateway too. Inside `exec --service-id` its user is the
+	// service's name, not onecli.
+	if user := u.User.Username(); (user == localproxy.Username || sessionenv.IsServiceProxyUser(user)) && isLoopback(u.Hostname()) {
 		return true
 	}
 	pass, _ := u.User.Password()
 	for _, s := range []string{u.User.Username(), pass} {
-		if strings.HasPrefix(s, "oc_agent_") || strings.HasPrefix(s, "aoc_") {
+		if strings.HasPrefix(s, "oc_agent_") {
 			return true
 		}
 	}
@@ -155,13 +157,9 @@ func isLoopback(host string) bool {
 type APIError struct {
 	StatusCode int
 	Message    string
-	// Code is the /v2 error code (not_found, conflict, ...), when present.
-	Code string
 	// Issues are the /v2 details' issues (demo_sandbox_limit, ...), which
 	// say why when one code has several reasons.
 	Issues []string
-	// Type is the /v1 error type (authentication_error, ...), when present.
-	Type string
 	// RetryAfter is the Retry-After header in seconds, 0 when absent.
 	RetryAfter int
 }
@@ -173,8 +171,8 @@ func (e *APIError) HasIssue(issue string) bool { return slices.Contains(e.Issues
 
 // IsStatus reports whether err carries an API answer with this status.
 func IsStatus(err error, status int) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode == status
+	apiErr, ok := errors.AsType[*APIError](err)
+	return ok && apiErr.StatusCode == status
 }
 
 // parseAPIError reads the server's message from any of its error shapes:
@@ -184,9 +182,7 @@ func IsStatus(err error, status int) bool {
 func parseAPIError(status int, body []byte) *APIError {
 	var envelope struct {
 		Error struct {
-			Code    string `json:"code"`
 			Message string `json:"message"`
-			Type    string `json:"type"`
 			Details []struct {
 				Issue string `json:"issue"`
 			} `json:"details"`
@@ -196,8 +192,6 @@ func parseAPIError(status int, body []byte) *APIError {
 		e := &APIError{
 			StatusCode: status,
 			Message:    envelope.Error.Message,
-			Code:       envelope.Error.Code,
-			Type:       envelope.Error.Type,
 		}
 		for _, d := range envelope.Error.Details {
 			if d.Issue != "" {
@@ -282,13 +276,12 @@ func (c *Client) send(ctx context.Context, r request, accept string) ([]byte, er
 		key = rand.Text()
 	}
 	data, err := c.sendOnce(ctx, r, accept, payload, key)
-	var netErr *networkFailure
-	if key != "" && errors.As(err, &netErr) && ctx.Err() == nil {
+	if _, failed := errors.AsType[*networkFailure](err); key != "" && failed && ctx.Err() == nil {
 		// The first try may have reached the server: the same key makes
 		// the second one answer as the first did, never a second create.
 		data, err = c.sendOnce(ctx, r, accept, payload, key)
 	}
-	if errors.As(err, &netErr) {
+	if netErr, failed := errors.AsType[*networkFailure](err); failed {
 		return nil, netErr.err
 	}
 	return data, err

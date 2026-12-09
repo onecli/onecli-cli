@@ -2,19 +2,19 @@ package cli
 
 // Enforce mode (`onecli run --enforce`): make gateway governance
 // unbypassable for agents whose runtime has an OS-level sandbox with a
-// custom-proxy setting. The env-var proxy (HTTPS_PROXY) is cooperative —
+// custom-proxy setting. The env-var proxy (HTTPS_PROXY) is cooperative:
 // an agent can unset it or pass --noproxy and dial hosts directly. In
 // enforce mode the agent's own sandbox (Seatbelt on macOS, bubblewrap on
 // Linux) becomes the enforcement layer: sandboxed Bash egress has exactly
 // one network path, a loopback forwarder that injects the gateway
-// credentials (see run_enforce_forwarder.go). Direct dials fail at the OS.
+// credentials (see run_forwarder.go). Direct dials fail at the OS.
 //
 // This file is the NATIVE enforce path, used for agents whose runtime has
 // an OS-level sandbox with a custom-proxy setting (currently Claude Code).
 // Its sandbox honors --settings for the
 // sandbox.* keys, denies writes to every settings.json scope from inside
 // the sandbox, and (with allowUnsandboxedCommands=false) ignores the
-// dangerouslyDisableSandbox escape hatch — the exact three properties
+// dangerouslyDisableSandbox escape hatch: the exact three properties
 // enforcement needs.
 
 import (
@@ -41,7 +41,7 @@ type claudeSandbox struct {
 	// silently degrading to unsandboxed (= ungoverned) execution.
 	FailIfUnavailable bool `json:"failIfUnavailable"`
 	// AllowUnsandboxedCommands=false disables the dangerouslyDisableSandbox
-	// retry path — the documented escape hatch agents reach for when a
+	// retry path: the documented escape hatch agents reach for when a
 	// command fails inside the sandbox.
 	AllowUnsandboxedCommands bool                 `json:"allowUnsandboxedCommands"`
 	Network                  claudeSandboxNetwork `json:"network"`

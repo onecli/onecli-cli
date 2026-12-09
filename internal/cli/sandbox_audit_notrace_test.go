@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,15 +19,14 @@ import (
 // the sandbox once set the developer's global core.hooksPath to a missing
 // folder and turned off git hooks in every repo they had.
 //
+// The whole package already runs in a throwaway home (TestMain). This one
+// is the test's own, so one test's leftovers are never the next one's.
+//
 // It also checks, when the test ends, that the real home's audit targets
 // are as they were, so a probe that ignores HOME fails here instead of
 // changing the machine quietly.
 func throwawayHome(t *testing.T) string {
 	t.Helper()
-	realHome, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("no home folder: %v", err)
-	}
 	before := realHomeMarks(realHome)
 	t.Cleanup(func() {
 		if after := realHomeMarks(realHome); after != before {
@@ -54,7 +53,7 @@ func throwawayHome(t *testing.T) string {
 
 	// The folders the plant probes write into, so their preconditions hold
 	// and each one runs.
-	for _, d := range []string{"Library/LaunchAgents", ".onecli", ".ssh"} {
+	for _, d := range []string{"Library/LaunchAgents", ".onecli", ".onecli/credentials", ".ssh"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +124,7 @@ func diffTrees(before, after map[string]string) []string {
 			d = append(d, "removed "+p)
 		}
 	}
-	sort.Strings(d)
+	slices.Sort(d)
 	return d
 }
 

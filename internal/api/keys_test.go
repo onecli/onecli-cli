@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -37,15 +36,6 @@ func TestKeys(t *testing.T) {
 			wantIDs:   []string{"k1", "k2"},
 			wantCalls: 2,
 		},
-		{
-			name: "404 means no /v2/keys",
-			handler: func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"error":{"message":"Not found"}}`))
-			},
-			wantErr:   ErrKeysUnsupported,
-			wantCalls: 1,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -58,7 +48,7 @@ func TestKeys(t *testing.T) {
 				tt.handler(w, r)
 			}))
 			defer srv.Close()
-			keys, err := New(srv.URL, "oc_k").Keys(context.Background())
+			keys, err := New(srv.URL, "oc_k").Keys(t.Context())
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -81,21 +71,9 @@ func TestKeysStopsOnARepeatedCursor(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[],"nextCursor":"again"}`))
 	}))
 	defer srv.Close()
-	_, err := New(srv.URL, "oc_k").Keys(context.Background())
+	_, err := New(srv.URL, "oc_k").Keys(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "cursor twice") {
 		t.Fatalf("want the repeated cursor error, got %v", err)
-	}
-}
-
-func TestKeysOtherErrorIsNotUnsupported(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"code":"unauthenticated","message":"Sign in","details":[]}}`))
-	}))
-	defer srv.Close()
-	_, err := New(srv.URL, "oc_k").Keys(context.Background())
-	if errors.Is(err, ErrKeysUnsupported) || !IsStatus(err, 401) {
-		t.Fatalf("want a 401 APIError, got %v", err)
 	}
 }
 
@@ -106,7 +84,7 @@ func TestRevokeKey(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	if err := New(srv.URL, "oc_k").RevokeKey(context.Background(), "k/1"); err != nil {
+	if err := New(srv.URL, "oc_k").RevokeKey(t.Context(), "k/1"); err != nil {
 		t.Fatal(err)
 	}
 	if method != http.MethodDelete || path != "/v2/keys/k%2F1" {

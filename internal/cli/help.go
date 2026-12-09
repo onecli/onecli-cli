@@ -14,7 +14,7 @@ import (
 const docsURL = "https://onecli.sh/docs/cli/onecli-cli"
 
 // agentsURL is the index an agent reads first, and authURL the page that
-// says how an agent with no credential gets one.
+// says how an agent with no token gets one.
 const (
 	agentsURL = "https://onecli.sh/llms.txt"
 	authURL   = "https://onecli.sh/auth.md"
@@ -63,7 +63,7 @@ func renderHelp(cmd *cobra.Command, st output.Style) string {
 			{"onecli help exit-codes", "What each exit code and error code means"},
 			{"onecli help environment", "The environment variables onecli reads"},
 			{agentsURL, "Where an agent starts reading about OneCLI"},
-			{authURL, "How an agent with no credential gets one"},
+			{authURL, "How an agent with no token gets one"},
 		}, st)
 		b.WriteString("  " + docsURL + "\n")
 	case group:
@@ -179,14 +179,15 @@ which shows what it would send and changes nothing.
 
 Secret values are never printed. A key's value is read from standard
 input or typed without echo, never taken as an argument. The only
-credential onecli prints is a new one-use connect token, once, when
-'onecli tokens create' makes it.
+secret onecli prints is the token of a new agent session, once, when
+'onecli sessions create' starts it.
 `,
 	"exit-codes": `Exit codes and error codes
 
   0    success
   1    error (see the error code)
-  2    not signed in or not connected (AUTH_REQUIRED)
+  2    not signed in or not connected (AUTH_REQUIRED), or the agent
+       session is paused (SESSION_PAUSED)
   3    not found (NOT_FOUND)
   4    conflict (CONFLICT)
   5    forbidden (FORBIDDEN)
@@ -198,38 +199,68 @@ they ran.
 Error codes, the "code" of a JSON error:
 
   AUTH_REQUIRED           sign in ('onecli login') or connect ('onecli connect')
-  NOT_FOUND               no such vault, item, agent, token or key
+  SESSION_PAUSED          the agent session is paused, not over: tell your
+                          person and connect nothing. It works again by itself
+  NOT_FOUND               no such vault, service, session, request or key
   CONFLICT                it exists already, or the name is taken
   FORBIDDEN               the key cannot do this
   VALIDATION_ERROR        a value onecli or the server refused
   USAGE_ERROR             an unknown command or flag, or a missing argument
   CONFIRMATION_REQUIRED   it cannot be undone: run it again with --yes
   CANCELLED               a person said no at the prompt
-  REMOVED                 this command is gone; the action names its replacement
-  GONE                    the server no longer has this
   RATE_LIMITED            too many calls: wait, then try again
   UNAVAILABLE             the server could not answer: try again later
-  EXPIRED                 a sign-up or sign-in ran out of time
-  ACCESS_DENIED           your person did not approve the sign-up
+  EXPIRED                 a request ran out of time before a person answered
+  ACCESS_DENIED           your person did not allow what was asked
   INTERRUPTED             stopped with Ctrl+C
   ERROR                   anything else
 `,
 	"environment": `Environment variables
 
-  ONECLI_API_HOST            the OneCLI API to call (default https://api.onecli.sh)
-  ONECLI_API_KEY             an API key to use instead of the stored one
-  ONECLI_AGENT_CREDENTIAL    this agent's own credential, instead of agent.env
+  ONECLI_API_HOST            the OneCLI API to call. Unset: api-host in the
+                             config file, else the API your sign-in was made
+                             at, else https://api.onecli.sh. A stored key is
+                             sent only to the API of its sign-in.
+                             An agent session's token is good only at the API
+                             that issued it: with a token and no API named
+                             (here, in the config file, by your sign-in, or in
+                             the agent.env that holds the token) onecli sends
+                             it nowhere
+  ONECLI_API_KEY             an API key to use instead of the stored one. It
+                             goes to ONECLI_API_HOST, else to api-host in the
+                             config file. With neither, a key from
+                             ONECLI_API_KEY goes to https://api.onecli.sh. On
+                             macOS and Linux onecli takes it out of its own
+                             environment as it starts, so a command it runs
+                             cannot read it from onecli. A shell above that
+                             still holds the variable can be read: set it
+                             for the onecli command alone
+  ONECLI_KEY_FD              set by onecli for itself when it takes the key out
+                             of its environment. Never set it yourself
+  ONECLI_AGENT_TOKEN         an agent session's token, instead of agent.env
   ONECLI_VAULT               the vault your sign-in uses (id, name or slug)
+  ONECLI_RUN_SESSION         set by 'onecli run' for the agent it starts: a local
+                             address its own onecli commands use. Not a token
   ONECLI_HOME                the folder for agent.env (default ~/.config/onecli)
   ONECLI_PROFILE             the shell profile that reads agent.env
-  ONECLI_AGENT               the agent 'onecli run' starts as (before 3.0)
   ONECLI_ENV                 dev: keep the key and settings apart (~/.onecli/*-dev)
   ONECLI_UPDATE              auto (default), notify or off: updates on their own
   NO_COLOR                   any value: no color
   CI                         any value: never ask, never update on its own
 
-Settings saved with 'onecli config set' (api-host, agent, update, vault)
-are read when the variable is not set.
+Settings saved with 'onecli config set' (api-host, update, vault) are
+read when the variable is not set.
+
+Which agent session 'status', 'services', 'check' and 'exec' use, first
+match wins ('request' never uses the last one):
+
+  1. ONECLI_AGENT_TOKEN    the session whose token it is
+  2. ONECLI_RUN_SESSION    the session of the 'onecli run' the command is inside
+  3. agent.env             the session connected here ('onecli connect')
+  4. your sign-in          a session it starts on the vault it picks
+
+--vault or ONECLI_VAULT asks for your sign-in outright. 'onecli run' and
+'onecli exec' never pass your key on to the command they start.
 `,
 }
 

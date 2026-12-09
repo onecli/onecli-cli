@@ -12,7 +12,7 @@ func TestStoreFileRoundTrip(t *testing.T) {
 	store := NewStore(dir)
 
 	// Save
-	if err := store.Save("oc_test123"); err != nil {
+	if err := store.Save("oc_test123", "https://api.example.test"); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
 
@@ -49,7 +49,7 @@ func TestStoreDeleteRemovesFile(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
 
-	_ = store.Save("oc_test123")
+	_ = store.Save("oc_test123", "https://api.example.test")
 	if err := store.Delete(); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
@@ -74,8 +74,8 @@ func TestStoreSaveOverwrites(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
 
-	_ = store.Save("oc_first")
-	_ = store.Save("oc_second")
+	_ = store.Save("oc_first", "https://api.example.test")
+	_ = store.Save("oc_second", "https://api.example.test")
 
 	key, err := store.Load()
 	if err != nil {
@@ -102,7 +102,7 @@ func TestStoreEnvVarTakesPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
 
-	_ = store.Save("oc_fromfile")
+	_ = store.Save("oc_fromfile", "https://api.example.test")
 	t.Setenv("ONECLI_API_KEY", "oc_fromenv")
 
 	key, err := store.Load()
@@ -130,15 +130,59 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "api-key")
 	_ = os.WriteFile(path, []byte("oc_old"), 0o644)
-	if err := NewStore(dir).Save("oc_new"); err != nil {
+	if err := NewStore(dir).Save("oc_new", "https://api.example.test"); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
 	}
+	// The key and the API it was made at, and nothing else.
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
+	if len(entries) != 2 {
 		t.Fatalf("files left: %v", entries)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "api-host")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("api-host: %v, %v", info, err)
+	}
+}
+
+// The API a key was made at is stored beside it, replaced with it, and
+// removed with it.
+func TestStoreKeepsTheAPIBesideTheKey(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if got := store.StoredAPIHost(); got != "" {
+		t.Fatalf("no key stored, API %q", got)
+	}
+	if err := store.Save("oc_first", "https://one.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.StoredAPIHost(); got != "https://one.example.test" {
+		t.Fatalf("API = %q", got)
+	}
+	if err := store.Save("oc_second", "https://two.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := store.Stored()
+	if got := store.StoredAPIHost(); key != "oc_second" || got != "https://two.example.test" {
+		t.Fatalf("key %q, API %q", key, got)
+	}
+	if err := store.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.StoredAPIHost(); got != "" {
+		t.Fatalf("after Delete the API is still %q", got)
+	}
+}
+
+// The credentials folder is made for its owner alone.
+func TestStoreMakesTheFolderPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "credentials")
+	if err := NewStore(dir).Save("oc_new", "https://api.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
 	}
 }

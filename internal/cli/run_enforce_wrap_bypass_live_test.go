@@ -13,7 +13,7 @@ package cli
 // suite can never drift apart.
 //
 // Every mustBlock vector here is an escape that env-var-only
-// "enforcement" would miss — none of them read HTTPS_PROXY.
+// "enforcement" would miss: none of them read HTTPS_PROXY.
 
 import (
 	"os"
@@ -52,8 +52,8 @@ func TestLiveEnforceWrapBypasses(t *testing.T) {
 }
 
 // TestLiveSandboxAuditDetectsAHole is the audit's own regression test:
-// it re-introduces the exact bug we shipped — denying the docker socket
-// by its well-known path instead of its resolved one — and asserts the
+// it re-introduces the exact bug we shipped, denying the docker socket
+// by its well-known path instead of its resolved one, and asserts the
 // audit reports a hole.
 //
 // Without this, the audit could silently degrade into a test that always
@@ -65,7 +65,7 @@ func TestLiveSandboxAuditDetectsAHole(t *testing.T) {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
 	if _, err := os.Stat("/var/run/docker.sock"); err != nil {
-		t.Skip("docker socket not present — this host cannot exercise the vector")
+		t.Skip("docker socket not present: this host cannot exercise the vector")
 	}
 	// Docker installed but stopped: the socket refuses every call, holed
 	// profile or not, so there is no hole here to detect.
@@ -84,7 +84,7 @@ func TestLiveSandboxAuditDetectsAHole(t *testing.T) {
 		`(deny network-outbound (remote unix-socket (path-literal "/var/run/docker.sock")))`,
 		1)
 	if holed == base {
-		t.Fatal("profile no longer contains the docker regex deny — update this test to match the current rule")
+		t.Fatal("profile no longer contains the docker regex deny: update this test to match the current rule")
 	}
 
 	path := t.TempDir() + "/holed.sb"
@@ -103,6 +103,6 @@ func TestLiveSandboxAuditDetectsAHole(t *testing.T) {
 	}
 
 	if res := runSandboxProbe(path, docker); res.held {
-		t.Fatalf("audit did NOT detect a known hole — the harness is not actually testing anything: %s", res.detail)
+		t.Fatalf("audit did NOT detect a known hole, so the harness is not testing anything: %s", res.detail)
 	}
 }

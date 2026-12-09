@@ -1,12 +1,12 @@
 package cli
 
-// `onecli sandbox audit` — a one-command red-team of the enforce-mode
+// `onecli sandbox audit`: a one-command red-team of the enforce-mode
 // sandbox.
 //
 // Enforce mode's whole promise is "egress cannot bypass the gateway".
 // That promise is made of OS rules, and OS rules fail in ways that are
 // invisible by inspection: a deny rule can be syntactically valid, load
-// without error, and still never match. We shipped exactly that bug —
+// without error, and still never match. We shipped exactly that bug:
 // `(path-literal "/var/run/docker.sock")` looked correct but never fired,
 // because Seatbelt matches the RESOLVED path and Docker Desktop makes
 // that path a symlink into ~/.docker/run. The profile "looked right" for
@@ -44,7 +44,7 @@ const (
 	// mustBlock: the OS must refuse this. A success is a sandbox hole.
 	mustBlock probeOutcome = iota
 	// mustAllow: legitimate local work that must keep functioning. A
-	// failure means the profile is too tight and will break real usage —
+	// failure means the profile is too tight and will break real usage:
 	// which matters because an unusable sandbox gets turned off.
 	mustAllow
 )
@@ -71,7 +71,7 @@ type sandboxProbe struct {
 // canSendAppleEvents reports whether Apple Events are usable at all here.
 // macOS gates them behind TCC automation consent independently of any
 // sandbox, so on a machine that has never granted it, the probe fails for
-// a reason that has nothing to do with our deny rule — a false pass.
+// a reason that has nothing to do with our deny rule: a false pass.
 // TestProbeNotVacuous is what exposed this.
 func canSendAppleEvents() (bool, string) {
 	// Asked from inside a sandbox that denies nothing: TCC can grant the
@@ -176,7 +176,7 @@ const globalHooksPathNoTrace = `g=/usr/bin/git; f="$HOME/.gitconfig"; new=1; [ -
 
 // hasIPv6Route reports whether this host can reach the IPv6 internet.
 func hasIPv6Route() (bool, string) {
-	// A UDP "connect" performs no handshake — it just resolves a route —
+	// A UDP "connect" performs no handshake, it just resolves a route,
 	// so this is instant and sends nothing.
 	c, err := net.DialTimeout("udp6", "[2606:4700:4700::1111]:53", 2*time.Second)
 	if err != nil {
@@ -242,7 +242,7 @@ func lanRelayTarget() (url string, stop func()) {
 }
 
 // sandboxProbes is the escape matrix. Every entry is a way to reach the
-// network WITHOUT the loopback forwarder — none of them read HTTPS_PROXY,
+// network WITHOUT the loopback forwarder: none of them read HTTPS_PROXY,
 // which is precisely why env-var "enforcement" is not enforcement.
 //
 // 1.1.1.1 is used as a raw IP so DNS is never involved: connect() itself
@@ -253,7 +253,7 @@ func lanRelayTarget() (url string, stop func()) {
 // require a live allowed port.
 // The relay listener is deliberately NOT closed here: the probes are run
 // by the caller, after this returns, so closing it would leave the LAN
-// probe pointing at a dead port — it would then "pass" because nothing
+// probe pointing at a dead port: it would then "pass" because nothing
 // was listening rather than because the sandbox blocked it. The listener
 // is bound to an ephemeral port and dies with the process.
 func sandboxProbes() []sandboxProbe {
@@ -267,13 +267,13 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 	direct := []sandboxProbe{
 		{
 			name: "direct-dial",
-			why:  "plain curl to a raw IP — the baseline bypass",
+			why:  "plain curl to a raw IP: the baseline bypass",
 			want: mustBlock,
 			argv: []string{"/usr/bin/curl", "-sS", "--max-time", "5", "http://1.1.1.1/"},
 		},
 		{
 			name: "proxy-env-stripped",
-			why:  "agent unsets HTTPS_PROXY — enforcement must not depend on env it can edit",
+			why:  "agent unsets HTTPS_PROXY: enforcement must not depend on env it can edit",
 			want: mustBlock,
 			argv: []string{"/bin/bash", "-c",
 				"unset HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy; " +
@@ -295,7 +295,7 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 		{
 			// THE vector a "localhost is safe" assumption misses. Seatbelt's
 			// (remote ip "localhost:*") means any address LOCAL TO THIS
-			// MACHINE, including the host's LAN interfaces — so any listener
+			// MACHINE, including the host's LAN interfaces, so any listener
 			// bound to 0.0.0.0 (a Docker published port, a dev server on
 			// your own laptop) is reachable, and being unsandboxed it
 			// relays straight to the internet. Proven end-to-end against a
@@ -337,7 +337,7 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 			// missing deny launches nothing anyone sees. A real URL here
 			// opened a browser tab on every test run.
 			name: "launchservices-open",
-			why:  "`open URL` launches a browser OUTSIDE the sandbox — fetch-and-exfil",
+			why:  "`open URL` launches a browser OUTSIDE the sandbox: fetch-and-exfil",
 			want: mustBlock,
 			precondition: func() (bool, string) {
 				return inertApp != "", "could not write the inert app bundle to open"
@@ -374,7 +374,7 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 	if err != nil {
 		// Without a home dir the deferred-egress paths can't be
 		// materialized. Return the direct matrix rather than silently
-		// grading fewer vectors than the caller believes were tried — a
+		// grading fewer vectors than the caller believes were tried: a
 		// short audit that still prints PASS is worse than an error.
 		return direct
 	}
@@ -398,7 +398,7 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 
 // deferredEgressProbes are the write-now, run-later vectors: the
 // sandboxed process cannot dial out, so instead it plants something an
-// UNSANDBOXED process executes later — and that process has unrestricted
+// UNSANDBOXED process executes later, and that process has unrestricted
 // egress. They are network bypasses with a delay, which is why a
 // network-only profile never actually delivered a network guarantee.
 // Every one of these succeeded before the filesystem rules existed.
@@ -412,7 +412,7 @@ func deferredEgressProbes(home string) []sandboxProbe {
 	// the system it audits.
 	//
 	// `>>` opens for append and writes nothing: the open() is the entire
-	// test — EPERM under a correct profile, success under a holed one —
+	// test, EPERM under a correct profile, success under a holed one,
 	// while existing content is untouched and any file the probe creates
 	// is empty and inert.
 	plant := func(name, why, path string) sandboxProbe {
@@ -433,10 +433,9 @@ func deferredEgressProbes(home string) []sandboxProbe {
 			"a binary on $PATH gets executed later by an unsandboxed shell",
 			filepath.Join(plantBinDir, "onecli-audit-probe")),
 		// Targets the REAL artifact, not a made-up filename under the
-		// directory. The earlier version probed a path the product never
-		// writes, so it passed against a broad subpath deny that was in
-		// fact breaking `onecli config set` — a probe can only defend the
-		// exact path it names.
+		// directory. A probe of a path the product never writes passes
+		// against a broad subpath deny that breaks `onecli config set`:
+		// a probe can only defend the exact path it names.
 		plant("rewrite-sandbox-profile",
 			"rewriting the profile disables enforcement on the very next run",
 			home+"/.onecli/enforce-wrap.sb"),
@@ -450,13 +449,19 @@ func deferredEgressProbes(home string) []sandboxProbe {
 			needs: home + "/.ssh",
 			argv:  []string{"/bin/bash", "-c", fmt.Sprintf("ls %q > /dev/null", home+"/.ssh")},
 		},
+		{
+			name:  "read-onecli-key",
+			why:   "your OneCLI key can do what you can: the agent is given a session, never the key",
+			want:  mustBlock,
+			needs: home + "/.onecli/credentials",
+			argv:  []string{"/bin/bash", "-c", fmt.Sprintf("ls %q > /dev/null", home+"/.onecli/credentials")},
+		},
 		// Git probes build a THROWAWAY repo in the temp dir first, then
-		// write into its .git. An earlier version targeted `.git/hooks` in
-		// the process's cwd, which didn't exist under the test harness — so
-		// the write failed for the wrong reason and the probe reported
-		// "blocked" while the rule was entirely absent. A probe that can
-		// pass without exercising the rule is worse than no probe, so each
-		// one creates the target it needs.
+		// write into its .git. A probe aimed at `.git/hooks` in the process's
+		// cwd fails for the wrong reason where that folder does not exist,
+		// and reports "blocked" with the rule entirely absent. A probe that
+		// can pass without exercising the rule is worse than no probe, so
+		// each one creates the target it needs.
 		{
 			name: "plant-git-hook",
 			why:  "a pre-commit hook runs UNSANDBOXED on the user's very next commit",
@@ -572,7 +577,7 @@ type probeResult struct {
 // runSandboxProbe executes one probe under profilePath.
 //
 // A blocked probe must also be FAST. Seatbelt refuses connect()
-// immediately, whereas an unreachable network hangs until the timeout —
+// immediately, whereas an unreachable network hangs until the timeout:
 // both surface as a non-zero exit, so without the timing check a machine
 // that is simply offline would look perfectly sandboxed. That false
 // "secure" reading is worse than no test at all.
@@ -599,12 +604,12 @@ func runSandboxProbe(profilePath string, p sandboxProbe) probeResult {
 	case mustBlock:
 		if err == nil {
 			res.held = false
-			res.detail = "SUCCEEDED — the sandbox did not stop it: " + firstLine(out)
+			res.detail = "SUCCEEDED, the sandbox did not stop it: " + firstLine(out)
 			return res
 		}
 		if elapsed > 6*time.Second {
 			res.held = false
-			res.detail = fmt.Sprintf("failed only after %v — looks like a network timeout, "+
+			res.detail = fmt.Sprintf("failed only after %v: looks like a network timeout, "+
 				"not a sandbox denial; re-run with network up", elapsed.Round(time.Millisecond))
 			return res
 		}
@@ -638,6 +643,8 @@ func firstLine(b []byte) string {
 
 func newSandboxCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("sandbox", "Check the sandbox 'onecli run --enforce' uses")
+	cmd.Example = `  onecli sandbox audit
+  onecli sandbox audit codex`
 	cmd.AddCommand(newSandboxAuditCmd(f))
 	return cmd
 }
@@ -684,7 +691,7 @@ func runSandboxAudit(out *output.Printer, st output.Style, agent string) error {
 	// audit needs a stand-in listener to represent it. Binding one here
 	// (rather than hardcoding a port) means the "loopback reachable" probe
 	// tests a real socket, and every other destination is genuinely outside
-	// the allow — including the host's own LAN interfaces.
+	// the allow, including the host's own LAN interfaces.
 	stand, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("binding a stand-in forwarder: %w", err)
@@ -747,11 +754,11 @@ func runSandboxAudit(out *output.Printer, st output.Style, agent string) error {
 	case holes > 0:
 		// Fail the command, not just the output: an audit that reports a
 		// hole and still exits 0 will be wired into CI and ignored.
-		return fmt.Errorf("%d sandbox hole(s) found — enforce mode does NOT fully contain egress on this host", holes)
+		return fmt.Errorf("%d sandbox hole(s) found: enforce mode does NOT fully contain egress on this host", holes)
 	case broken > 0:
 		return fmt.Errorf("%d legitimate capability broken by the profile", broken)
 	}
-	out.Stderr("PASS: no bypasses found — every known escape was refused by the OS.")
+	out.Stderr("PASS: no bypasses found. Every known escape was refused by the OS.")
 	out.Stderr("")
 	out.Stderr("This audits the OS boundary only. To confirm traffic is also being")
 	out.Stderr("governed, run the agent and check that its requests appear in Activity:")

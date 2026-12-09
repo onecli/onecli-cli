@@ -1,0 +1,68 @@
+Add a key to a vault. The gateway adds it to the calls agents make to its
+host, so no agent ever holds it. An agent session that is already
+running does not get it: its agent asks for it, or you add it with
+'onecli sessions services add'.
+
+The value is never taken on the command line, where ps and your shell
+history would show it. It is read from standard input, or asked for
+without echo in a terminal. It is sent once and never shown again.
+
+  An API key:   --host (the host it is for) and --name
+  An LLM key:   --provider anthropic or openai (--name is optional)
+
+An API key is sent as "Authorization: Bearer <key>" unless you say:
+  --header X-Api-Key        in this header, as it is
+  --param key               as this URL parameter
+  --path-template /bot{value}  in the URL path, where {value} is
+
+Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.
+
+Usage:
+  onecli vaults services add --vault <vault> (--host <host> --name <name> | --provider <provider>) [flags]
+
+Examples:
+  # Asks for the value without echo
+  onecli vaults services add --vault Production --name Stripe \
+    --host api.stripe.com
+
+  # Reads the value from a file, or from a password manager
+  onecli vaults services add --vault Production --name Stripe \
+    --host api.stripe.com < stripe.key
+  op read op://dev/stripe/key | onecli vaults services add --vault Production \
+    --name Stripe --host api.stripe.com
+
+  # A key sent in its own header, or as a URL parameter
+  onecli vaults services add --vault Production --name Resend \
+    --host api.resend.com --header X-Api-Key < resend.key
+  onecli vaults services add --vault Production --name Maps \
+    --host maps.googleapis.com --param key < maps.key
+
+  # An Anthropic key for coding agents
+  onecli vaults services add --vault Production --provider anthropic \
+    < claude.key
+
+Flags:
+      --dry-run              Show the request that would be sent, without
+                             sending it
+      --header header        Send the key in this header, as it is, not as
+                             a bearer token
+      --host host            The host the key is for, for example
+                             api.stripe.com (an API key)
+      --name name            The key's name
+      --param parameter      Send the key as this URL parameter
+      --path path            Only calls under this path, for example /v1/*
+                             (an API key)
+      --path-template path   Send the key in the URL path, where {value}
+                             is: /bot{value}
+      --provider provider    The LLM provider: anthropic or openai (an LLM key)
+      --vault vault          The vault to add the key to (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -11,9 +12,9 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
-const demoWire = `{"id":"dsb_1","state":"connected","agentId":"agt_1","agentName":"demo-sandbox","vaultId":"vlt_1","provider":"boat","createdAt":"created","endsAt":"ends","futureField":"drop"}`
+const demoWire = `{"id":"dsb_1","state":"connected","sessionId":"ses_1","sessionName":"demo-sandbox","vaultId":"vlt_1","provider":"boat","createdAt":"created","endsAt":"ends","futureField":"drop"}`
 
-var demoWant = map[string]any{"sandbox_id": "dsb_1", "state": "connected", "agent_id": "agt_1", "agent_name": "demo-sandbox",
+var demoWant = map[string]any{"sandbox_id": "dsb_1", "state": "connected", "session_id": "ses_1", "session_name": "demo-sandbox",
 	"vault_id": "vlt_1", "provider": "boat", "created_at": "created", "ends_at": "ends"}
 
 func TestDemoStartAndStatus(t *testing.T) {
@@ -26,25 +27,27 @@ func TestDemoStartAndStatus(t *testing.T) {
 		{[]string{"demo", "start"}, "POST /v2/demo-sandbox", 200},
 		{[]string{"demo", "status"}, "GET /v2/demo-sandbox", 200},
 	} {
-		h := ownerHarness(t)
-		h.api.on(tc.route, bearer(testKey, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(tc.status)
-			_, _ = w.Write([]byte(demoWire))
-		}))
-		h.ok(tc.args...)
-		if got := h.object(); !reflect.DeepEqual(got, demoWant) || len(h.api.callsTo(tc.route)) != 1 {
-			t.Fatalf("%v %d: got %v", tc.args, tc.status, got)
-		}
-		// Waiting is said to a person only: a program reads one answer.
-		if h.stderr.Len() != 0 {
-			t.Fatalf("stderr = %s", h.stderr)
-		}
-		h.mustNotContain(testKey)
-		h.ok(append(tc.args, "--fields", "sandbox_id,ends_at")...)
-		if got := h.object(); !reflect.DeepEqual(got, map[string]any{"sandbox_id": "dsb_1", "ends_at": "ends"}) {
-			t.Fatalf("fields: %v", got)
-		}
+		t.Run(fmt.Sprint(strings.Join(tc.args, " "), " ", tc.status), func(t *testing.T) {
+			h := ownerHarness(t)
+			h.api.on(tc.route, bearer(testKey, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(demoWire))
+			}))
+			h.ok(tc.args...)
+			if got := h.object(); !reflect.DeepEqual(got, demoWant) || len(h.api.callsTo(tc.route)) != 1 {
+				t.Fatalf("%v %d: got %v", tc.args, tc.status, got)
+			}
+			// Waiting is said to a person only: a program reads one answer.
+			if h.stderr.Len() != 0 {
+				t.Fatalf("stderr = %s", h.stderr)
+			}
+			h.mustNotContain(testKey)
+			h.ok(append(tc.args, "--fields", "sandbox_id,ends_at")...)
+			if got := h.object(); !reflect.DeepEqual(got, map[string]any{"sandbox_id": "dsb_1", "ends_at": "ends"}) {
+				t.Fatalf("fields: %v", got)
+			}
+		})
 	}
 }
 
@@ -79,24 +82,26 @@ func TestDemoRun(t *testing.T) {
 		{[]string{"--", "sleep 99"}, "sleep 99", 124},
 		{[]string{"--", strings.Repeat("é", 4000)}, strings.Repeat("é", 4000), 0},
 	} {
-		h := ownerHarness(t)
-		h.api.on("POST /v2/demo-sandbox/exec", bearer(testKey, func(w http.ResponseWriter, r *http.Request) {
-			// A command is never sent twice, so it carries no key to replay.
-			if r.Header.Get("Idempotency-Key") != "" || r.Header.Get("Content-Type") != "application/json" {
-				t.Errorf("headers %v", r.Header)
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			h := ownerHarness(t)
+			h.api.on("POST /v2/demo-sandbox/exec", bearer(testKey, func(w http.ResponseWriter, r *http.Request) {
+				// A command is never sent twice, so it carries no key to replay.
+				if r.Header.Get("Idempotency-Key") != "" || r.Header.Get("Content-Type") != "application/json" {
+					t.Errorf("headers %v", r.Header)
+				}
+				writeJSON(w, 200, map[string]any{"exitCode": tc.exit, "stdout": "out\n", "stderr": "err\n", "truncated": true, "futureField": "drop"})
+			}))
+			code := h.run(append([]string{"demo", "run"}, tc.args...)...)
+			calls := h.api.callsTo("POST /v2/demo-sandbox/exec")
+			if code != tc.exit || len(calls) != 1 || len(calls[0].Body) != 1 || calls[0].Body["command"] != tc.want {
+				t.Fatalf("%.40v: exit %d, calls %+v", tc.args, code, calls)
 			}
-			writeJSON(w, 200, map[string]any{"exitCode": tc.exit, "stdout": "out\n", "stderr": "err\n", "truncated": true, "futureField": "drop"})
-		}))
-		code := h.run(append([]string{"demo", "run"}, tc.args...)...)
-		calls := h.api.callsTo("POST /v2/demo-sandbox/exec")
-		if code != tc.exit || len(calls) != 1 || len(calls[0].Body) != 1 || calls[0].Body["command"] != tc.want {
-			t.Fatalf("%.40v: exit %d, calls %+v", tc.args, code, calls)
-		}
-		// The result is on stdout whatever the exit code; stderr is empty.
-		want := map[string]any{"exit_code": float64(tc.exit), "stdout": "out\n", "stderr": "err\n", "truncated": true}
-		if got := h.object(); !reflect.DeepEqual(got, want) || h.stderr.Len() != 0 {
-			t.Fatalf("%.40v: got %v, stderr %s", tc.args, got, h.stderr)
-		}
+			// The result is on stdout whatever the exit code; stderr is empty.
+			want := map[string]any{"exit_code": float64(tc.exit), "stdout": "out\n", "stderr": "err\n", "truncated": true}
+			if got := h.object(); !reflect.DeepEqual(got, want) || h.stderr.Len() != 0 {
+				t.Fatalf("%.40v: got %v, stderr %s", tc.args, got, h.stderr)
+			}
+		})
 	}
 }
 
@@ -228,12 +233,14 @@ func TestDemoDryRunAndCommandChecks(t *testing.T) {
 		{"open", "POST", "/v2/demo-sandbox/desktop"},
 		{"end", "DELETE", "/v2/demo-sandbox"},
 	} {
-		h.ok("demo", tc.cmd, "--dry-run")
-		res := h.object()
-		payload, _ := res["payload"].(map[string]any)
-		if res["dry_run"] != true || payload["method"] != tc.method || payload["path"] != tc.path {
-			t.Fatalf("%s: %v", tc.cmd, res)
-		}
+		t.Run(tc.cmd, func(t *testing.T) {
+			h.ok("demo", tc.cmd, "--dry-run")
+			res := h.object()
+			payload, _ := res["payload"].(map[string]any)
+			if res["dry_run"] != true || payload["method"] != tc.method || payload["path"] != tc.path {
+				t.Fatalf("%s: %v", tc.cmd, res)
+			}
+		})
 	}
 	if len(h.opened) != 0 {
 		t.Fatalf("a dry run opened %v", h.opened)
@@ -261,7 +268,7 @@ func TestDemoDryRunAndCommandChecks(t *testing.T) {
 }
 
 func TestDemoRefusals(t *testing.T) {
-	ownTokens := "'onecli tokens create --vault <vault>'"
+	ownTokens := "'onecli sessions create --vault <vault> --services all'"
 	for _, tc := range []struct {
 		name, cmd  string
 		status     int
@@ -275,7 +282,7 @@ func TestDemoRefusals(t *testing.T) {
 		{"not offered", "start", 404, "not_found", "", codeDemoNotOffered, exitcode.NotFound, "this OneCLI does not offer a demo sandbox", []string{ownTokens, "inside that sandbox"}},
 		{"limit", "start", 409, "conflict", "demo_sandbox_limit", codeDemoLimit, exitcode.Conflict, "Server words.", []string{"free demo sandbox was used up", ownTokens}},
 		{"starting", "start", 409, "conflict", "demo_sandbox_starting", codeDemoStarting, exitcode.Conflict, "Server words.", []string{"wait 10 seconds", "onecli demo start"}},
-		{"no vault", "start", 409, "conflict", "demo_sandbox_no_vault", codeDemoNoVault, exitcode.Conflict, "Server words.", []string{"no Personal vault", ownTokens}},
+		{"no vault", "start", 409, "conflict", "demo_sandbox_no_vault", codeDemoNoVault, exitcode.Conflict, "Server words.", []string{"no vault that only they use", ownTokens}},
 		{"other conflict", "start", 409, "conflict", "", exitcode.CodeConflict, exitcode.Conflict, "Server words.", []string{"demo status"}},
 		{"full", "start", 503, "unavailable", "demo_sandbox_full", codeDemoFull, exitcode.Error, "Server words.", []string{"try again in a few minutes", ownTokens}},
 		{"not configured", "start", 503, "unavailable", "demo_sandbox_not_configured", codeDemoNotConfigured, exitcode.Error, "Server words.", []string{"retrying will not help", ownTokens}},
@@ -375,7 +382,7 @@ func TestDemoIsAListedPreview(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(actionOwnSandbox, "inside that sandbox") || strings.Contains(actionOwnSandbox, "onecli connect") {
+	if !strings.Contains(actionOwnSandbox, "inside that sandbox") || !strings.Contains(actionOwnSandbox, "'ONECLI_API_HOST=<api> onecli connect --token -'") {
 		t.Fatalf("the way on must be the person's own sandbox, not this machine: %s", actionOwnSandbox)
 	}
 }

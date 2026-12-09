@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,52 +9,103 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/agentapi"
-	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
 const (
-	testCred  = "oc_agent_test_CRED123"
-	testToken = "oc_connect_test_TOKEN123"
-	testKey   = "oc_key_person_KEY123"
-	testPEM   = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	// testToken is the token of the session this place holds.
+	testToken = "oc_agent_test_TOKEN123"
+	// testRunToken is the token of a session a sign-in started. It is
+	// another value so a test can tell which session a call was made as,
+	// and which server it went to (see checkDoors).
+	testRunToken = "oc_agent_test_RUN456"
+	testKey      = "oc_key_person_KEY123"
+	testPEM      = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 )
 
-// fakeAPI is an httptest server for the OneCLI API. Each route's handler
-// may be replaced per test; every call is recorded.
+// The two doors of the fake API. A person's calls and an agent's own calls
+// may go to different servers (agent.env names the API that started its
+// session, the config file names the person's), so each has its own
+// address here and every call records the door it came in by.
+const (
+	doorPerson  = "person"
+	doorSession = "session"
+)
+
+// fakeAPI is the OneCLI API behind two httptest servers, one per door.
+// Each route's handler may be replaced per test; every call is recorded.
 type fakeAPI struct {
-	srv      *httptest.Server
-	mu       sync.Mutex
-	calls    []recorded
-	handlers map[string]http.HandlerFunc
+	// srv is the person's door: what APIHost names.
+	srv *httptest.Server
+	// sessionSrv is the door of an agent's own calls: what SessionAPI
+	// names. Same routes, another address.
+	sessionSrv *httptest.Server
+	mu         sync.Mutex
+	calls      []recorded
+	handlers   map[string]http.HandlerFunc
 	// owner serves the owner routes by pattern, after handlers and the
 	// agent defaults.
 	owner *http.ServeMux
 }
 
 type recorded struct {
-	Method, Path, Query, Auth, Held, Raw string
-	Body                                 map[string]any
+	Method, Path, Query, Auth, Raw string
+	// Door is the server the call came to: doorPerson or doorSession.
+	Door string
+	// Idempotency is the Idempotency-Key the call carried, or "".
+	Idempotency string
+	Body        map[string]any
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
 	f := &fakeAPI{handlers: map[string]http.HandlerFunc{}}
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv = httptest.NewServer(f.door(doorPerson))
+	f.sessionSrv = httptest.NewServer(f.door(doorSession))
+	t.Cleanup(f.srv.Close)
+	t.Cleanup(f.sessionSrv.Close)
+	t.Cleanup(func() { f.checkDoors(t) })
+	return f
+}
+
+// checkDoors fails a test in which a credential reached the wrong server:
+// the token of the session held here at the person's door, or the
+// person's key at the session's.
+func (f *fakeAPI) checkDoors(t *testing.T) {
+	t.Helper()
+	for _, c := range f.allCalls() {
+		if c.Door == doorPerson && strings.Contains(c.Auth, testToken) {
+			t.Errorf("the held session's token went to the person's API: %s %s", c.Method, c.Path)
+		}
+		if c.Door == doorSession && strings.Contains(c.Auth, testKey) {
+			t.Errorf("the person's key went to the session's API: %s %s", c.Method, c.Path)
+		}
+		if c.Door == doorSession && strings.Contains(c.Auth, testRunToken) {
+			t.Errorf("the token of a sign-in's session went to the held session's API: %s %s", c.Method, c.Path)
+		}
+	}
+}
+
+// door is the handler of one of the two servers.
+func (f *fakeAPI) door(name string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
 		route := r.Method + " " + r.URL.EscapedPath()
 		f.mu.Lock()
-		f.calls = append(f.calls, recorded{r.Method, r.URL.EscapedPath(), r.URL.RawQuery,
-			r.Header.Get("Authorization"), r.Header.Get(agentapi.CredentialHeader), string(raw), body})
+		f.calls = append(f.calls, recorded{Method: r.Method, Path: r.URL.EscapedPath(), Query: r.URL.RawQuery,
+			Auth: r.Header.Get("Authorization"), Raw: string(raw), Door: name,
+			Idempotency: r.Header.Get("Idempotency-Key"), Body: body})
 		h, owner := f.handlers[route], f.owner
 		f.mu.Unlock()
 		if h == nil {
@@ -71,9 +121,14 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 			return
 		}
 		h(w, r)
-	}))
-	t.Cleanup(f.srv.Close)
-	return f
+	})
+}
+
+// setOwner sets the mux of the owner routes.
+func (f *fakeAPI) setOwner(mux *http.ServeMux) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.owner = mux
 }
 
 func (f *fakeAPI) on(route string, h http.HandlerFunc) {
@@ -115,13 +170,24 @@ func writeV2Error(w http.ResponseWriter, status int, code, msg string, details .
 
 // bearer refuses a call that does not carry want.
 func bearer(want string, next http.HandlerFunc) http.HandlerFunc {
+	return bearerOf([]string{want}, next)
+}
+
+// bearerOf refuses a call that carries none of want.
+func bearerOf(want []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+want {
+		if !slices.Contains(want, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) {
 			writeV2Error(w, 401, "unauthenticated", "Not signed in.")
 			return
 		}
 		next(w, r)
 	}
+}
+
+// session serves a route of an agent's own calls: it takes the token of
+// the session held here or of one a sign-in started.
+func session(next http.HandlerFunc) http.HandlerFunc {
+	return bearerOf([]string{testToken, testRunToken}, next)
 }
 
 func (f *fakeAPI) defaults(route string) http.HandlerFunc {
@@ -136,42 +202,36 @@ func (f *fakeAPI) defaults(route string) http.HandlerFunc {
 		}
 	case "GET /v2/skill":
 		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "# OneCLI for agents\n") }
-	case "POST /v2/agents":
-		return func(w http.ResponseWriter, r *http.Request) {
-			auth := r.Header.Get("Authorization")
-			if auth != "Bearer "+testToken && auth != "Bearer "+testKey {
-				writeV2Error(w, 401, "unauthenticated", "Not signed in.")
-				return
-			}
-			writeJSON(w, 201, map[string]any{
-				"id": "agt_1", "name": "linux-ab12", "vaultId": "vlt_1", "runtime": "linux",
-				"createdAt": "2026-11-27T00:00:00Z", "expiresAt": nil,
-				"gateway":    map[string]any{"address": "gw.example.com:10255", "scheme": "http"},
-				"credential": testCred,
-			})
-		}
-	case "GET /v2/agents/me":
-		return bearer(testCred, func(w http.ResponseWriter, _ *http.Request) {
+	case "GET /v2/agent-sessions/me":
+		return session(func(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, 200, map[string]any{
-				"id": "agt_1", "name": "linux-ab12", "vault": map[string]any{"id": "vlt_1", "name": "Personal"},
-				"runtime": "linux", "expiresAt": nil,
-				"gateway": map[string]any{"address": "gw.example.com:10255", "scheme": "http"},
+				"id": "ses_1", "name": "linux-ab12", "vault": map[string]any{"id": "vlt_1", "name": "Team"},
+				"expiresAt": nil,
+				"gateway":   map[string]any{"address": "gw.example.com:10255", "scheme": "http"},
 			})
 		})
-	case "GET /v2/agents/me/items":
-		return bearer(testCred, func(w http.ResponseWriter, r *http.Request) {
+	case "DELETE /v2/agent-sessions/me":
+		return session(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	case "GET /v2/agent-sessions/me/services":
+		return session(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("cursor") == "" {
-				writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "itm_1", "kind": "app", "name": "GitHub", "service": "github", "hosts": []string{"api.github.com"}, "allows": []string{"read"}, "needsApproval": false, "state": "working", "example": nil}}, "nextCursor": "c2"})
+				writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "svc_1", "kind": "app", "name": "GitHub", "app": "github", "hosts": []string{"api.github.com"}, "allows": []string{"read"}, "needsApproval": false, "state": "working", "example": nil}}, "nextCursor": "c2"})
 				return
 			}
-			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "itm_2", "kind": "api_key", "name": "Key", "service": nil, "hosts": []string{"api.example.com"}, "allows": []string{}, "needsApproval": true, "state": "working", "example": nil}}, "nextCursor": nil})
+			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "svc_2", "kind": "api_key", "name": "Key", "app": nil, "hosts": []string{"api.example.com"}, "allows": []string{}, "needsApproval": true, "state": "working", "example": nil}}, "nextCursor": nil})
 		})
-	case "POST /v2/agents/me/check":
-		return bearer(testCred, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, 200, map[string]any{"decision": "allowed", "item": map[string]any{"id": "itm_1"}, "rule": nil, "reason": "Your item GitHub serves it."})
+	case "POST /v2/agent-sessions/me/check":
+		return session(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, map[string]any{"decision": "allowed", "service": map[string]any{"id": "svc_1"}, "rule": nil, "reason": "Your service GitHub serves it."})
 		})
 	}
 	return nil
+}
+
+// execed is one command `onecli run` handed to the system.
+type execed struct {
+	Binary    string
+	Args, Env []string
 }
 
 // harness runs the real command tree in memory, against the fake API,
@@ -182,6 +242,13 @@ type harness struct {
 
 	// key is the person's stored API key ("" for none).
 	key string
+	// apiAs is the name the run reaches the stand-in API by, in place of
+	// 127.0.0.1 ("" for 127.0.0.1): localhost, which no name server is
+	// asked for.
+	apiAs string
+	// noAPINamed makes the run one with no API named: no ONECLI_API_HOST
+	// and no api-host in the config file.
+	noAPINamed bool
 	// in is what the next run reads on stdin.
 	in string
 	// tty says which streams act as a terminal; secret is what a hidden
@@ -194,6 +261,12 @@ type harness struct {
 
 	slept  []time.Duration
 	opened []string
+	// detached holds the background runs a command started, instead of
+	// starting them.
+	detached [][]string
+	// execed holds the commands `onecli run` would have become, with
+	// their environments, instead of replacing the test's process.
+	execed []execed
 	// openErr, when set, is what the browser opener answers: nothing opens.
 	openErr error
 	// updater is the run's updater; nil acts as a build from source.
@@ -217,12 +290,19 @@ func (h *harness) terminal() *harness {
 // run runs one command line and returns its exit code.
 func (h *harness) run(args ...string) int {
 	h.t.Helper()
-	return Run(context.Background(), h.factory(), args)
+	return Run(h.t.Context(), h.factory(), args)
+}
+
+// bufferStreams returns streams over in-memory buffers, none a terminal.
+// in is what standard input holds.
+func bufferStreams(in string) (s *output.Streams, stdout, stderr *bytes.Buffer) {
+	stdout, stderr = &bytes.Buffer{}, &bytes.Buffer{}
+	return &output.Streams{In: strings.NewReader(in), Out: stdout, Err: stderr}, stdout, stderr
 }
 
 // factory is the factory of one run, over fresh buffers.
 func (h *harness) factory() *Factory {
-	streams, stdout, stderr := output.Buffers(h.in)
+	streams, stdout, stderr := bufferStreams(h.in)
 	streams.SetTerminal(h.inTTY, h.outTTY, h.errTTY)
 	streams.SetColor(h.colour)
 	if h.secret != "" {
@@ -236,11 +316,29 @@ func (h *harness) factory() *Factory {
 		GOOS:        h.goos,
 		Sleep:       func(d time.Duration) { h.slept = append(h.slept, d) },
 		OpenBrowser: h.openBrowser,
-		APIHost:     func() string { return h.api.srv.URL },
-		AgentAPI:    func() *agentapi.Client { return agentapi.New(h.api.srv.URL) },
+		APIHost:     func() string { return h.reachedAs(h.api.srv.URL) },
+		APINamed:    func() bool { return !h.noAPINamed },
+		SessionAPI:  func() *sessionapi.Client { return sessionapi.New(h.reachedAs(h.api.sessionSrv.URL)) },
 		PersonKey:   func() string { return h.key },
 		Updater:     h.newUpdater,
+		Exec: func(binary string, args, env []string) error {
+			h.execed = append(h.execed, execed{binary, args, env})
+			return nil
+		},
+		StartDetached: func(args ...string) error {
+			h.detached = append(h.detached, args)
+			return nil
+		},
 	}
+}
+
+// reachedAs is the stand-in's address as this run names it: with apiAs
+// set, by that name in place of 127.0.0.1.
+func (h *harness) reachedAs(u string) string {
+	if h.apiAs == "" {
+		return u
+	}
+	return strings.Replace(u, "127.0.0.1", h.apiAs, 1)
 }
 
 // newUpdater stands in for the binary's updater: h.updater, or a build
@@ -318,17 +416,19 @@ func (h *harness) failsText(exit int, args ...string) string {
 	return strings.TrimPrefix(line, "✗ ")
 }
 
-// agentEnv points every agent path at temp folders and clears the
-// credential variable and the agent signs, so no test depends on the agent
+// sessionHome points every agent path at temp folders and clears the
+// token variable and the agent signs, so no test depends on the agent
 // that runs it.
-func agentEnv(t *testing.T) (home, dir string) {
+func sessionHome(t *testing.T) (home, dir string) {
 	t.Helper()
 	home = t.TempDir()
 	dir = filepath.Join(t.TempDir(), "onecli")
 	t.Setenv("HOME", home)
-	t.Setenv(agentenv.HomeVar, dir)
-	t.Setenv(agentenv.ProfileVar, filepath.Join(home, ".profile"))
-	t.Setenv(agentenv.CredentialVar, "")
+	// Where Windows keeps an editor's settings: in the test's home too.
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv(sessionenv.HomeVar, dir)
+	t.Setenv(sessionenv.ProfileVar, filepath.Join(home, ".profile"))
+	t.Setenv(sessionenv.TokenVar, "")
 	t.Setenv(vaultEnvVar, "")
 	t.Setenv("SSL_CERT_FILE", "")
 	t.Setenv("ONECLI_API_HOST", "")
@@ -355,18 +455,18 @@ func fakeSystemRoots(t *testing.T) string {
 	if err := os.WriteFile(p, []byte(testRootPEM), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	orig := agentenv.SystemCAPaths
-	agentenv.SystemCAPaths = []string{p}
-	t.Cleanup(func() { agentenv.SystemCAPaths = orig })
+	orig := sessionenv.SystemCAPaths
+	sessionenv.SystemCAPaths = []string{p}
+	t.Cleanup(func() { sessionenv.SystemCAPaths = orig })
 	return p
 }
 
 func writeEnvFile(t *testing.T, dir string) {
 	t.Helper()
-	_, err := agentenv.Write(dir, agentenv.Settings{
-		AgentID: "agt_1", VaultID: "vlt_1", Credential: testCred,
-		Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, agentenv.CAFileName),
-		BundleFile: filepath.Join(dir, agentenv.CABundleFileName),
+	_, err := sessionenv.Write(dir, sessionenv.Settings{
+		SessionID: "ses_1", VaultID: "vlt_1", Token: testToken,
+		Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, sessionenv.CAFileName),
+		BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -16,8 +16,8 @@ import (
 )
 
 // `onecli demo` is the signed-in person's free hosted demo sandbox, over
-// /v2/demo-sandbox: a box already connected as one agent to their Personal
-// vault. It is a showcase for a first run, not a way to manage sandboxes:
+// /v2/demo-sandbox: a box that already holds an agent session on a vault of
+// theirs. It is a showcase for a first run, not a way to manage sandboxes:
 // a preview that may change or be removed, listed as one.
 
 // demoCommandMax is the longest command `demo run` sends, in characters.
@@ -36,25 +36,25 @@ const (
 )
 
 // actionOwnSandbox is the way on when no demo sandbox can be had: a
-// sandbox of the person's own, connected with a connect token run inside
-// it. Never this machine: the one running the demo holds the person's key.
-const actionOwnSandbox = "connect a sandbox of their own instead: 'onecli vaults list', then " +
-	"'onecli tokens create --vault <vault>' and run the install command it prints inside that sandbox"
+// sandbox of the person's own, given the token of an agent session. Never
+// this machine: the one running the demo holds the person's key.
+const actionOwnSandbox = "use a sandbox of their own instead: 'onecli vaults list', then " +
+	"'onecli sessions create --vault <vault> --services all' and run 'ONECLI_API_HOST=<api> onecli connect --token -' inside that sandbox with the token and the API it prints"
 
 // demoOut is a demo sandbox as the CLI prints it.
 type demoOut struct {
-	SandboxID string `json:"sandbox_id"`
-	State     string `json:"state"`
-	AgentID   string `json:"agent_id"`
-	AgentName string `json:"agent_name"`
-	VaultID   string `json:"vault_id"`
-	Provider  string `json:"provider"`
-	CreatedAt string `json:"created_at"`
-	EndsAt    string `json:"ends_at"`
+	SandboxID   string `json:"sandbox_id"`
+	State       string `json:"state"`
+	SessionID   string `json:"session_id"`
+	SessionName string `json:"session_name"`
+	VaultID     string `json:"vault_id"`
+	Provider    string `json:"provider"`
+	CreatedAt   string `json:"created_at"`
+	EndsAt      string `json:"ends_at"`
 }
 
 func toDemoOut(s api.DemoSandbox) demoOut {
-	return demoOut{SandboxID: s.ID, State: s.State, AgentID: s.AgentID, AgentName: s.AgentName,
+	return demoOut{SandboxID: s.ID, State: s.State, SessionID: s.SessionID, SessionName: s.SessionName,
 		VaultID: s.VaultID, Provider: s.Provider, CreatedAt: s.CreatedAt, EndsAt: s.EndsAt}
 }
 
@@ -83,8 +83,8 @@ type demoEndedOut struct {
 var demoView = output.Detail(
 	output.Column{Title: "Sandbox", Key: "sandbox_id"},
 	output.Column{Title: "State", Key: "state"},
-	output.Column{Title: "Agent", Key: "agent_name"},
-	output.Column{Title: "Agent id", Key: "agent_id"},
+	output.Column{Title: "Session", Key: "session_name"},
+	output.Column{Title: "Session id", Key: "session_id"},
 	output.Column{Title: "Vault id", Key: "vault_id"},
 	output.Column{Title: "Provider", Key: "provider"},
 	output.Column{Title: "Started", Key: "created_at", Time: true},
@@ -112,7 +112,7 @@ func newDemoCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("demo", "Try OneCLI in a free hosted demo sandbox (preview)",
 		newDemoStartCmd(f), newDemoStatusCmd(f), newDemoOpenCmd(f), newDemoRunCmd(f), newDemoEndCmd(f))
 	cmd.Long = `Your free hosted demo sandbox, where this OneCLI offers one: a box that is
-already connected as an agent to your Personal vault, to try OneCLI in.
+already holds an agent session on a vault of yours, to try OneCLI in.
 Each person gets one, once. It uses the key 'onecli login' saved.
 
 This is a preview: it may change or be removed.`
@@ -161,7 +161,7 @@ func newDemoStatusCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show your running demo sandbox",
-		Long:  "Show your running demo sandbox: its agent, and when it ends.",
+		Long:  "Show your running demo sandbox: its agent session, and when it ends.",
 		Example: `  onecli demo status
   onecli demo status --fields state,ends_at`,
 		Args: exactArgs(),
@@ -314,7 +314,7 @@ func newDemoEndCmd(f *Factory) *cobra.Command {
 		Use:   "end",
 		Short: "End your demo sandbox",
 		Long: `End your demo sandbox at once: the box is deleted and its agent
-disconnected. You cannot start another one.`,
+session ended. You cannot start another one.`,
 		Example: `  onecli demo end
   onecli demo end --dry-run`,
 		Args: exactArgs(),
@@ -377,7 +377,7 @@ func demoFail(err error, call demoCall) error {
 				"wait 10 seconds, then run 'onecli demo start' again: it shows the sandbox once it is connected")
 		case e.HasIssue("demo_sandbox_no_vault"):
 			return fail(codeDemoNoVault, exitcode.Conflict, e.Message,
-				"tell the person they have no Personal vault here, so no demo sandbox can connect; offer to "+actionOwnSandbox)
+				"tell the person they have no vault that only they use, so no demo sandbox can connect; offer to "+actionOwnSandbox)
 		}
 		return fail(exitcode.CodeConflict, exitcode.Conflict, e.Message, "check 'onecli demo status', then try again")
 	case http.StatusUnprocessableEntity:

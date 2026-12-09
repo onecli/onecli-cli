@@ -27,5 +27,5 @@ which shows what it would send and changes nothing.
 
 Secret values are never printed. A key's value is read from standard
 input or typed without echo, never taken as an argument. The only
-credential onecli prints is a new one-use connect token, once, when
-'onecli tokens create' makes it.
+secret onecli prints is the token of a new agent session, once, when
+'onecli sessions create' starts it.

@@ -17,6 +17,10 @@ var ErrAPIKeyNotFound = errors.New("API key not found")
 // fileName is the key's file in the credentials folder.
 const fileName = "api-key"
 
+// apiFileName is the file, beside the key's, that holds the API the
+// stored key was made at: the only API it is ever sent to.
+const apiFileName = "api-host"
+
 // Store keeps the API key in one file, mode 0600, in a folder only the
 // person can read. ONECLI_API_KEY, when set, is used instead.
 type Store struct {
@@ -64,14 +68,37 @@ func (s *Store) Stored() (string, error) {
 	return key, nil
 }
 
-// Save stores key, replacing any key stored before. The file is written
-// whole under a temporary name, then renamed, so it is never seen half
-// written or with a looser mode.
-func (s *Store) Save(key string) error {
+// StoredAPIHost returns the API the stored key was made at, or "" when
+// none is recorded: no key is stored, or an older onecli stored it.
+func (s *Store) StoredAPIHost() string {
+	data, err := os.ReadFile(filepath.Join(s.dir, apiFileName))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// Save stores key, made at apiHost, replacing any key stored before. Each
+// file is written whole under a temporary name, then renamed, so it is
+// never seen half written or with a looser mode. The API is written
+// first: a key is never there with another key's API beside it.
+func (s *Store) Save(key, apiHost string) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("creating the credentials folder: %w", err)
 	}
-	tmp, err := os.CreateTemp(s.dir, fileName+".*")
+	// The old key goes before the API changes, for the same reason.
+	if err := os.Remove(s.path()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("writing the API key file: %w", err)
+	}
+	if err := s.write(apiFileName, apiHost); err != nil {
+		return err
+	}
+	return s.write(fileName, key)
+}
+
+// write puts content in the file name of the folder, mode 0600.
+func (s *Store) write(name, content string) error {
+	tmp, err := os.CreateTemp(s.dir, name+".*")
 	if err != nil {
 		return fmt.Errorf("writing the API key file: %w", err)
 	}
@@ -80,22 +107,26 @@ func (s *Store) Save(key string) error {
 		_ = tmp.Close()
 		return fmt.Errorf("writing the API key file: %w", err)
 	}
-	if _, err := tmp.WriteString(key); err != nil {
+	if _, err := tmp.WriteString(content); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("writing the API key file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("writing the API key file: %w", err)
 	}
-	if err := os.Rename(tmp.Name(), s.path()); err != nil {
+	if err := os.Rename(tmp.Name(), filepath.Join(s.dir, name)); err != nil {
 		return fmt.Errorf("writing the API key file: %w", err)
 	}
 	return nil
 }
 
-// Delete removes the stored key. ErrAPIKeyNotFound when there is none.
+// Delete removes the stored key and the API recorded beside it.
+// ErrAPIKeyNotFound when there is no key.
 func (s *Store) Delete() error {
 	err := os.Remove(s.path())
+	if rerr := os.Remove(filepath.Join(s.dir, apiFileName)); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
+		err = rerr
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrAPIKeyNotFound
 	}

@@ -1,0 +1,264 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+)
+
+// sessionAPIHost is where an agent's calls go: ONECLI_API_HOST, then the api
+// agent.env names (the one that started its session), then the config
+// file and the hosted default. The token is read from agent.env even in a
+// shell that never read the file (cron, a service, docker exec), so its
+// api is read from there too: a self-hosted session's token is never sent
+// to the hosted api. The file's api goes with the file's token only: a
+// token set by hand in ONECLI_AGENT_TOKEN that is not the file's is
+// another session's, and goes to the config's api, never to the server
+// of a leftover agent.env. To connect this place somewhere else, run
+// disconnect first or set ONECLI_API_HOST.
+func sessionAPIHost() string {
+	if os.Getenv(sessionenv.APIHostVar) == "" {
+		if dir, err := sessionenv.Dir(); err == nil {
+			if host := sessionenv.APIHost(dir); host != "" && fileTokenInUse(dir) {
+				return host
+			}
+		}
+	}
+	return personAPIHost()
+}
+
+// fileTokenInUse reports whether the token agent.env in dir holds is the
+// one this process acts with: ONECLI_AGENT_TOKEN is unset, or the same.
+func fileTokenInUse(dir string) bool {
+	inUse, _ := sessionenv.Token(dir)
+	return inUse == sessionenv.HeldToken(dir)
+}
+
+// checkTokenNamesAPI refuses a session token that comes with no API
+// named: a token is good only at the API that issued it, and the CLI
+// cannot know that API unless it is named. It is named by ONECLI_API_HOST,
+// by a config file with api-host, by a stored sign-in that records its
+// API, or by agent.env when token is the one the file holds and the file
+// names its API. With none of these the call
+// would go to the hosted API, and a self-hosted session's token would be
+// sent to a server that never issued it. So nothing is sent.
+func (f *Factory) checkTokenNamesAPI(dir, token string) error {
+	if token == "" || f.APINamed() {
+		return nil
+	}
+	if token == sessionenv.HeldToken(dir) && sessionenv.APIHost(dir) != "" {
+		return nil
+	}
+	return errTokenNamesNoAPI()
+}
+
+// errTokenNamesNoAPI is the refusal of checkTokenNamesAPI.
+func errTokenNamesNoAPI() *cliError {
+	return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: "This token names no API.",
+		action: "set " + sessionenv.APIHostVar + " to the API that issued it, as in your person's instructions"}
+}
+
+// sessionToken resolves this place's session token and the folder of
+// agent.env. It fails with AUTH_REQUIRED when there is none, and refuses
+// a token that names no API (see checkTokenNamesAPI).
+func (f *Factory) sessionToken() (string, string, error) {
+	token, dir, _, err := f.sessionTokenFrom()
+	return token, dir, err
+}
+
+// sessionTokenFrom is sessionToken that also names where it was read.
+func (f *Factory) sessionTokenFrom() (string, string, sessionenv.Source, error) {
+	dir, err := sessionenv.Dir()
+	if err != nil {
+		return "", "", sessionenv.SourceNone, err
+	}
+	token, src := sessionenv.Token(dir)
+	if token == "" {
+		return "", dir, src, noToken(dir)
+	}
+	if err := f.checkTokenNamesAPI(dir, token); err != nil {
+		return "", dir, src, err
+	}
+	return token, dir, src, nil
+}
+
+// noToken is the error of a place that holds no session token. An
+// agent.env with no token in it is said apart from no file at all.
+func noToken(dir string) error {
+	return notConnected("no agent session: " + noTokenReason(dir))
+}
+
+// noTokenReason says why dir holds no session token.
+func noTokenReason(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, sessionenv.FileName)); err == nil {
+		return "ONECLI_AGENT_TOKEN is not set and the agent.env here holds no session token"
+	}
+	return "ONECLI_AGENT_TOKEN is not set and no agent.env was found"
+}
+
+// writeCA writes the gateway's certificate next to agent.env, mode 0644,
+// and the bundle of system roots plus that certificate beside it, in a dir
+// only this user can write (the same rule agent.env follows): commands run
+// through the gateway trust these files. With no system roots found it
+// fails before anything is traded, rather than write a bundle that holds
+// the gateway's certificate alone.
+func writeCA(dir string, pem []byte) (string, error) {
+	if err := sessionenv.EnsurePrivateDir(dir); err != nil {
+		return "", err
+	}
+	if _, err := sessionenv.WriteCABundle(dir, string(pem)); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, sessionenv.CAFileName)
+	if err := sessionenv.WriteFileFresh(path, pem, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// connectedResult is what connect prints.
+type connectedResult struct {
+	Connected bool    `json:"connected"`
+	SessionID string  `json:"session_id"`
+	Name      string  `json:"name"`
+	VaultID   string  `json:"vault_id"`
+	ExpiresAt *string `json:"expires_at"`
+	Gateway   string  `json:"gateway"`
+	AgentEnv  string  `json:"agent_env"`
+	CAFile    string  `json:"ca_file"`
+	Profile   string  `json:"profile,omitempty"`
+	// Sources are the password managers the session was given, when it
+	// was started here with --sources: as the API's answer listed them.
+	Sources []sessionServiceOut `json:"sources,omitempty"`
+	Next    string              `json:"next"`
+}
+
+// saveSession writes agent.env for a and the profile line. It never
+// writes a poll token: only the session's own token, and apiHost, the api
+// that started it. The gateway is written as this machine reaches it: a
+// server that runs in Docker may name it by a Docker-internal host, which
+// becomes the API's own host (the same rule 'onecli run' follows, see
+// localGatewayHost). gateway is the person's --gateway, which wins.
+func saveSession(dir, caPath, apiHost, gateway string, a sessionapi.Session, noProfile bool) (connectedResult, error) {
+	a.Gateway.Address = localGatewayAddress(a.Gateway.Address, gateway, apiHost)
+	if err := checkServedGateway(a.Gateway.Address); err != nil {
+		return connectedResult{}, err
+	}
+	s := sessionenv.Settings{
+		SessionID:  a.ID,
+		VaultID:    a.VaultID,
+		Token:      a.Token,
+		APIHost:    apiHost,
+		Scheme:     a.Gateway.Scheme,
+		Address:    a.Gateway.Address,
+		CAFile:     caPath,
+		BundleFile: filepath.Join(filepath.Dir(caPath), sessionenv.CABundleFileName),
+	}
+	envPath, err := sessionenv.Write(dir, s)
+	if err != nil {
+		return connectedResult{}, fmt.Errorf("%w; nothing was written", err)
+	}
+	res := connectedResult{
+		Connected: true,
+		SessionID: a.ID,
+		Name:      a.Name,
+		VaultID:   a.VaultID,
+		ExpiresAt: a.ExpiresAt,
+		Gateway:   a.Gateway.Scheme + "://" + a.Gateway.Address,
+		AgentEnv:  envPath,
+		CAFile:    caPath,
+		Next:      "open a new shell, or run: . " + envPath,
+	}
+	if !noProfile {
+		profile, err := sessionenv.ProfilePath()
+		if err == nil {
+			if _, err := sessionenv.EnsureProfileLine(profile, envPath); err == nil {
+				res.Profile = profile
+			}
+		}
+	}
+	return res, nil
+}
+
+// sessionAccess is what an agent command calls the session routes with:
+// the token this place holds, the forwarder of the run it is inside, or
+// the token of a sign-in's session. The token and the client of the API
+// that started its session travel together in it: a caller that needs
+// one takes both from here, so a session's token is never paired by hand
+// with another server.
+type sessionAccess struct {
+	client *sessionapi.Client
+	token  string
+	// source says where the token was read; "" with a sign-in.
+	source sessionenv.Source
+	// session is set with a sign-in.
+	session *sessionstore.Session
+}
+
+// sessionAccessFor resolves how an agent command calls the session routes
+// (see sessionWayFor).
+func (f *Factory) sessionAccessFor(ctx context.Context, vaultFlag string) (sessionAccess, error) {
+	way, err := f.sessionWayFor(vaultFlag)
+	if err != nil {
+		return sessionAccess{}, err
+	}
+	if way == waySignIn {
+		_, sess, err := f.openSession(ctx, vaultFlag)
+		if err != nil {
+			return sessionAccess{}, err
+		}
+		return sessionAccess{client: sessionapi.New(f.APIHost()), token: sess.Token, session: &sess}, nil
+	}
+	return f.heldAccess()
+}
+
+// heldAccess is sessionAccessFor without the sign-in: the session whose
+// token this place holds, or the one of the `onecli run` it is inside.
+// Inside a run the token is "": the run's forwarder adds it.
+func (f *Factory) heldAccess() (sessionAccess, error) {
+	if !sessionenv.ValidToken(os.Getenv(sessionenv.TokenVar)) && f.Getenv(runSessionVar) != "" {
+		client, err := f.runSessionClient()
+		if err != nil {
+			return sessionAccess{}, err
+		}
+		return sessionAccess{client: client, source: runSessionSource}, nil
+	}
+	return f.heldSession()
+}
+
+// fileSessionAPI is the client of the API of the session agent.env in dir
+// holds, for a caller that sends the file's token whatever token this
+// process acts with (connect asking about the session it would replace,
+// disconnect ending it). With the file's token in use it is the agent's
+// own client. With another token in the shell it is the API the file
+// names, else the config's: ONECLI_API_HOST then goes with the shell's
+// token, not with the file's.
+func (f *Factory) fileSessionAPI(dir string) *sessionapi.Client {
+	if fileTokenInUse(dir) {
+		return f.SessionAPI()
+	}
+	if host := sessionenv.APIHost(dir); host != "" {
+		return sessionapi.New(host)
+	}
+	return sessionapi.New(f.APIHost())
+}
+
+// heldSession is the session whose token this place holds, with the
+// client of its own API (see sessionAPIHost), never the one the config
+// file names for a person.
+func (f *Factory) heldSession() (sessionAccess, error) {
+	token, _, src, err := f.sessionTokenFrom()
+	if err != nil {
+		return sessionAccess{}, err
+	}
+	return sessionAccess{client: f.SessionAPI(), token: token, source: src}, nil
+}
+
+// apiHost is the API the session's token belongs to.
+func (a sessionAccess) apiHost() string { return a.client.BaseURL() }

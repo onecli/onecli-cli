@@ -8,12 +8,10 @@ import (
 )
 
 // CredentialStub is a placeholder credential file an agent needs to start;
-// the gateway puts the real credential on the wire.
+// the gateway puts the real credential on the wire. Content is the file's
+// text: where it goes and its mode are the CLI's own.
 type CredentialStub struct {
-	Agent       string `json:"agent"`
-	FilePath    string `json:"filePath"`
-	Content     string `json:"content"`
-	Permissions string `json:"permissions"`
+	Content string `json:"content"`
 }
 
 // GetCredentialStub fetches the credential stub for an agent.

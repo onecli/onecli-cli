@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/spf13/cobra"
 )
 
@@ -37,7 +37,7 @@ func newVaultsUseCmd(f *Factory) *cobra.Command {
 		Use:   "use [<vault>] [--here] [--unset]",
 		Short: "Pick the vault your sign-in uses by default",
 		Long: `Save the vault your sign-in uses when a command names none (exec, run,
-status, items, check). It goes in your config file, or with --here in
+status, services, check). It goes in your config file, or with --here in
 .onecli.json in this folder, for this project only: commit it so the
 people on the project use the same vault.
 
@@ -160,5 +160,5 @@ func writeProjectFile(path string, p map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return agentenv.WriteFileFresh(path, append(data, '\n'), 0o644)
+	return sessionenv.WriteFileFresh(path, append(data, '\n'), 0o644)
 }

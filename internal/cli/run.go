@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,16 +15,16 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/agentenv"
 	"github.com/onecli/onecli-cli/v3/internal/api"
-	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
-	"github.com/onecli/onecli-cli/v3/internal/validate"
-	"github.com/onecli/onecli-cli/v3/internal/vaultsession"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 	"github.com/spf13/cobra"
 
 	"gopkg.in/yaml.v3"
@@ -48,14 +49,28 @@ var caShimSource string
 type runOptions struct {
 	f *Factory
 
-	Agent   string
 	Gateway string
 	NoCA    bool
 	Enforce bool
 	DryRun  bool
 	Vault   string
+	// Services are the services the run's session gets, with a sign-in.
+	// None: every service the vault has.
+	Services []string
+	// Sources are the paired password managers the run's session may
+	// read from.
+	Sources []string
 	Args    []string
 }
+
+// runSource is where run's gateway configuration comes from, as a dry
+// run names it.
+type runSource string
+
+const (
+	runFromSignIn runSource = "sign-in"
+	runFromToken  runSource = "session-token"
+)
 
 func newRunCmd(f *Factory) *cobra.Command {
 	c := &runOptions{f: f}
@@ -67,22 +82,51 @@ any command) with its calls going through the OneCLI gateway. It sets the
 proxy and the OneCLI certificate, installs the OneCLI skill for agents it
 knows, then replaces itself with the agent.
 
-A person runs it once, to start an agent session. Inside the session, the
-agent uses 'onecli exec' to send one command through the gateway.
+A person runs it once, to start the agent. Inside it, the agent uses
+'onecli exec' to send one command through the gateway.
 
-Signed in with 'onecli login' and no agent connected here (or with
---vault), the agent runs through a vault you can use, picked as for
-'onecli exec'. Its proxy is a local one that adds a short-lived credential
-for the vault, renewed as needed; the agent never holds it.
+Signed in with 'onecli login' and no session connected here (or with
+--vault), it starts an agent session for this run on a vault you can use,
+picked as for 'onecli exec': for all the vault's services, or the ones
+--services names. The session is named for the command and this machine
+("claude · my-laptop"; a second one at the same time gets " 2", up to
+" 9"). It is kept alive while the agent runs and ends when it exits.
+
+The agent's proxy is a local one that adds the session's token; the agent
+never holds it, and never your key. Its own 'onecli status', 'services',
+'check', 'request' and 'exec' speak for this run's session, through the
+same local proxy.
+
+A program in the run that uses a OneCLI SDK: the agent holds no token
+there, so the SDK's session part cannot be used. Use the onecli commands.
+Under --enforce nothing but the gateway is reachable, so an SDK cannot
+call the OneCLI API at all.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
-gateway, so no call can skip it. Check that sandbox with
-'onecli sandbox audit'.`,
+gateway, so no call can skip it, and where your OneCLI key cannot be
+read. Check that sandbox with 'onecli sandbox audit'. Without --enforce,
+the agent runs as you and can read your files, your OneCLI key among
+them.
+
+The sandbox walls the agent in. It does not wall others out: with
+--enforce the agent's way out is a local port with no password, so while
+the run lives, other programs on this machine can use the session through
+that port.
+
+With --enforce over an agent session this place already holds (after
+'onecli connect'), the agent's own onecli commands (status, services,
+check, request) cannot reach a OneCLI API at this machine's own address.
+Its calls through the gateway work.`,
 		Example: `  onecli run -- claude
   onecli run --vault Production -- claude
+  onecli run --vault Production --services github,Stripe -- claude
   onecli run --enforce -- codex
   onecli run --dry-run -- opencode`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// An empty list must never read as "all of them".
+			if err := refuseEmpty(cmd, "vault", "services"); err != nil {
+				return err
+			}
 			c.Args = args
 			return c.run(cmd.Context())
 		},
@@ -90,15 +134,13 @@ gateway, so no call can skip it. Check that sandbox with
 	// Flags after the command belong to the command.
 	cmd.Flags().SetInterspersed(false)
 	fl := cmd.Flags()
-	fl.StringVar(&c.Agent, "agent", "", "The agent `id` to run as, for a setup from before 3.0 (default: ONECLI_AGENT, then 'onecli config set agent')")
-	fl.StringVar(&c.Gateway, "gateway", "", "The gateway's `host:port` (default: from the API host)")
+	fl.StringVar(&c.Gateway, "gateway", "", gatewayFlagHelp)
 	fl.BoolVar(&c.NoCA, "no-ca", false, "Do not write or set the OneCLI certificate")
 	fl.BoolVar(&c.Enforce, "enforce", false, "Sandbox the agent so its only way out is the gateway")
 	fl.BoolVar(&c.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
 	addSessionVaultFlag(cmd, &c.Vault)
-	// --project did nothing in 3.2 either; kept so old scripts still parse.
-	fl.StringP("project", "p", "", "Unused")
-	_ = fl.MarkHidden("project")
+	fl.StringSliceVar(&c.Services, "services", nil, "With your sign-in: only these `services`, comma-separated (unset: all of them)")
+	fl.StringSliceVar(&c.Sources, "sources", nil, "With your sign-in: "+sourcesFlagHelp)
 	return cmd
 }
 
@@ -111,87 +153,85 @@ func (c *runOptions) run(ctx context.Context) error {
 	if len(c.Args) == 0 {
 		return validationErr("no command given: use 'onecli run -- <command> [args...]'")
 	}
-
-	// Resolve the agent identity: --agent flag > ONECLI_AGENT env >
-	// `onecli config set agent ...` (the machine-local pin); empty means the
-	// project's server-side default agent. Validated at the boundary.
-	agent, err := resolveAgent(c.Agent)
-	if err != nil {
+	if err := checkGatewayFlag(c.Gateway); err != nil {
 		return err
 	}
 
-	// Resolve the binary path early — fail fast before the API round-trip.
+	// Resolve the binary path early: fail fast before the API round-trip.
 	binary, err := exec.LookPath(c.Args[0])
 	if err != nil {
-		return fmt.Errorf("command not found: %s — is it installed and in your PATH?", c.Args[0])
+		return fmt.Errorf("command not found: %s. Is it installed and in your PATH?", c.Args[0])
 	}
 
-	// Gateway configuration: from the person's sign-in through a vault
-	// session, from this agent's own credential (agent.env or
-	// ONECLI_AGENT_CREDENTIAL), or from GET /v1/container-config, as for an
-	// older setup (see runSourceFor).
-	client := api.New(f.APIHost(), f.PersonKey())
-	source := f.runSourceFor(c.Agent, agent, c.Vault)
-	fromAgentEnv := source == runFromAgent
-	var cfg *api.ContainerConfig
+	// Gateway configuration: from a session the person's sign-in starts
+	// for this run, or from the session this place holds (agent.env or
+	// ONECLI_AGENT_TOKEN). See sessionWayFor.
+	way, err := f.sessionWayFor(c.Vault)
+	if err != nil {
+		return err
+	}
+	if way == wayRun {
+		return validationErr("this is already inside onecli run: start the command as it is, its calls go through the gateway. " +
+			"To give it a session of its own, name a vault with --vault")
+	}
+	signedIn := way == waySignIn
+	source := runFromToken
+	if signedIn {
+		source = runFromSignIn
+	} else if len(c.Services) > 0 || len(c.Sources) > 0 {
+		return validationErr("--services and --sources go with your sign-in: this place holds an agent session, whose services are already picked")
+	}
+	var cfg *api.GatewayConfig
+	// The session's token stays in this process: it reads the agent's
+	// skill page with it, from the API that started the session, and the
+	// agent never gets it.
+	var session sessionAccess
 	dryRunVault := ""
 	switch {
-	case source == runFromSession && c.DryRun:
-		src, err := f.sessionSourceFor(ctx, c.Vault)
+	case signedIn && c.DryRun:
+		src, err := c.runSource(ctx)
 		if err != nil {
 			return err
 		}
 		dryRunVault = src.vaultLabel()
-		cfg = sessionRunConfig(vaultsession.Session{}, "", false)
-	case source == runFromSession:
+		cfg = runForwarderConfig(sessionstore.Session{}, "", "", false)
+	case signedIn:
 		// The agent's proxy points at a detached forwarder that adds the
-		// session's credential: the agent never holds it.
-		if cfg, err = c.sessionConfig(ctx); err != nil {
-			return err
-		}
-	case fromAgentEnv:
-		if cfg, err = f.agentRunConfig(ctx, f.AgentAPI(), true, agentenv.ProxyUser); err != nil {
+		// session's token: the agent never holds it.
+		if cfg, session, err = c.sessionConfig(ctx); err != nil {
 			return err
 		}
 	default:
-		if cfg, err = client.GetContainerConfig(ctx, agent); err != nil {
+		if session, err = f.heldSession(); err != nil {
+			return err
+		}
+		if cfg, err = f.heldRunConfig(ctx, session.client, true, sessionenv.ProxyUser); err != nil {
 			return err
 		}
 	}
 
 	containerProxyURL := ""
-	if source != runFromSession {
-		// Rewrite proxy URLs for local use. The server returns
-		// Docker-internal hostnames (e.g. host.docker.internal) that don't
-		// resolve on the host machine. Replace with the gateway host
-		// reachable from this machine.
-		gatewayHost := c.Gateway
-		if gatewayHost == "" {
-			gatewayHost = resolveLocalGatewayHost(f.APIHost())
+	if !signedIn {
+		// The gateway of a held session is used as it stands: as agent.env
+		// has it, or, with no file, as heldSettings learned it from the
+		// server (where the one rule, localGatewayHost, was applied). An
+		// address read back from a file is never rewritten: it may be the
+		// person's own word. Only the person's --gateway replaces it.
+		if c.Gateway != "" {
+			setProxyEnvGateway(cfg.Env, c.Gateway)
 		}
 
-		// Derive the proxy URL Hermes' Docker sandbox should use, captured
-		// before rewriteProxyEnvHosts mutates cfg.Env. The sandbox reaches
-		// the gateway at the same host this process resolves it to — except
-		// a loopback host, which a container can't reach and must hit via
+		// The proxy URL Hermes' Docker sandbox should use. The sandbox
+		// reaches the gateway at the host this process does, except a
+		// loopback host, which a container can't reach and must hit via
 		// host.docker.internal.
-		containerProxyURL = containerProxyURLFor(firstProxyURL(cfg.Env), gatewayHost)
-
-		rewriteProxyEnvHosts(cfg.Env, gatewayHost)
+		proxy := firstProxyURL(cfg.Env)
+		containerProxyURL = containerProxyURLFor(proxy, proxyURLHostname(proxy))
 	}
 
 	// The gateway proxy injects the API key at the HTTP level (x-api-key header).
 	// Keeping it in the env triggers a first-run confirmation prompt in Claude Code.
 	delete(cfg.Env, "ANTHROPIC_API_KEY")
-
-	// Some agents read their home from an env var the server returns as a
-	// container path (e.g. CODEX_HOME=/home/node/.codex), which doesn't exist
-	// on the host — Codex aborts with "path does not exist". Rewrite these to
-	// the local equivalent under the user's home, where onecli writes the auth
-	// stub and native proxy config below.
-	if home, err := os.UserHomeDir(); err == nil {
-		rewriteContainerHomeEnv(cfg.Env, home)
-	}
 
 	// Dry-run: print resolved config without side effects (no CA write,
 	// no skill install, no exec).
@@ -200,7 +240,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		for k := range cfg.Env {
 			injected = append(injected, k)
 		}
-		if !c.NoCA && (cfg.CACertificate != "" || source == runFromSession) {
+		if !c.NoCA && (cfg.CACertificate != "" || signedIn) {
 			injected = append(injected, caTrustKeys...)
 		}
 		slices.Sort(injected)
@@ -212,6 +252,13 @@ func (c *runOptions) run(ctx context.Context) error {
 		}
 		if dryRunVault != "" {
 			payload["vault"] = dryRunVault
+			payload["services"] = api.AllServices
+			if len(c.Services) > 0 {
+				payload["services"] = c.Services
+			}
+			if len(c.Sources) > 0 {
+				payload["sources"] = c.Sources
+			}
 		}
 		return out.DryRun("Would exec command with OneCLI gateway", payload)
 	}
@@ -231,8 +278,8 @@ func (c *runOptions) run(ctx context.Context) error {
 	// OS sandbox (Claude Code) keep the native integration: their own
 	// sandbox becomes the enforcement layer via --settings. Everything
 	// else gets the OneCLI-owned sandbox wrap (run_enforce_wrap.go).
-	// The wrap decision must happen HERE — before the child env and any
-	// agent config injections are derived from cfg.Env — because the
+	// The wrap decision must happen HERE, before the child env and any
+	// agent config injections are derived from cfg.Env, because the
 	// wrapped process can only dial loopback, so every proxy URL has to
 	// be repointed at the forwarder first. Both paths fail closed.
 	enforceNative := false
@@ -259,21 +306,19 @@ func (c *runOptions) run(ctx context.Context) error {
 	// Build child environment, with the same code exec uses. It also mutes
 	// Node's one-time EnvHttpProxyAgent warning when NODE_USE_ENV_PROXY is set.
 	var env []string
-	if source == runFromSession {
+	if signedIn {
 		env = sessionChildEnv(cfg, caPath)
 	} else {
-		env = childEnv(cfg, caPath, fromAgentEnv)
+		env = childEnv(cfg, caPath, true)
 	}
 	env = append(env, "ONECLI_GATEWAY=true")
 
-	// For known agents, fetch the agent-specific skill variant and install
-	// to the agent's skill directory. Also optionally register a hook.
+	// The skill is the server's page for this agent, else the copy built
+	// in. A known agent gets it in its own skills folder, and a hook where
+	// it takes one.
 	agentFramework := strings.ToLower(filepath.Base(c.Args[0]))
+	skillContent := gatewaySkillFor(ctx, out, session, agentFramework)
 	if a, ok := agentSkillDir(c.Args[0]); ok {
-		skillContent := gatewaySkillFallback
-		if fetched, err := client.GetGatewaySkill(ctx, agentFramework); err == nil && fetched != "" {
-			skillContent = fetched
-		}
 		maybeInstallGatewaySkill(out, a.agentName, a.baseDir, skillContent)
 		if !a.skipHook {
 			maybeInstallGatewayHook(out, a.agentName, a.baseDir, a.hooksFile)
@@ -283,7 +328,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		}
 
 		// Agents that refuse to start without a provider key (e.g. OpenClaw)
-		// get a placeholder — the gateway swaps in the real key per request.
+		// get a placeholder: the gateway swaps in the real key per request.
 		// A key already in the user's shell wins (it passes through
 		// buildChildEnv today for every agent, and the gateway replaces it on
 		// the wire either way).
@@ -301,54 +346,49 @@ func (c *runOptions) run(ctx context.Context) error {
 		// Agents with a native proxy config (e.g. Codex) need proxy_url
 		// written to their TOML config and CODEX_CA_CERTIFICATE set.
 		if a.nativeProxyConfig != "" {
-			maybeInjectNativeProxyConfig(out, a.agentName, a.nativeProxyConfig, env, caPath)
+			maybeInjectNativeProxyConfig(out, a.agentName, a.nativeProxyConfig, env)
+			env = withCodexCA(env, caPath)
 		}
 		if agentFramework == "codex" {
-			maybeCreateCodexAuthStub(ctx, out, client)
+			maybeCreateCodexAuthStub(ctx, out, api.New(f.APIHost(), f.PersonKey()))
 		}
 
 		// Agents that run tools in a Docker sandbox (e.g. Hermes) don't inherit
 		// this process's proxy/CA env. Configure the sandbox via Hermes'
 		// TERMINAL_DOCKER_* env overrides, make the gateway CA trusted by
 		// certifi-pinned Python clients (httplib2) via a sitecustomize shim,
-		// and route — and thereby govern — the agent's own inference traffic.
+		// and route, and thereby govern, the agent's own inference traffic.
 		if a.dockerSandbox {
 			env = applyHermesGateway(out, env, a.baseDir, caPath, containerProxyURL)
 		}
 	} else {
-		// Unknown agent — install the skill to ~/.onecli/skills/ so the
+		// Unknown agent: install the skill to ~/.onecli/skills/ so the
 		// framework can discover it via ONECLI_GATEWAY_SKILL_PATH.
-		skillContent := gatewaySkillFallback
-		if fetched, err := client.GetGatewaySkill(ctx, agentFramework); err == nil && fetched != "" {
-			skillContent = fetched
-		}
 		if p := installUniversalGatewaySkill(out, skillContent); p != "" {
 			env = append(env, "ONECLI_GATEWAY_SKILL_PATH="+p)
 		}
 	}
 
-	// Surface any warnings from the server (e.g. missing credentials),
-	// cleaned: server text never moves the terminal.
-	for _, w := range cfg.Warnings {
-		out.Stderr("onecli: warning: " + output.Clean(w))
-	}
-
 	// Native enforce path: fork the loopback auth forwarder, write the
-	// sandbox settings, and extend the agent argv. Fails closed — a
+	// sandbox settings, and extend the agent argv. Fails closed: a
 	// broken forwarder would leave the sandbox with no route to the
 	// gateway, which is worse than an explicit error.
 	args := c.Args
 	if enforceNative {
-		port, err := spawnEnforceForwarder(firstProxyURL(cfg.Env))
+		port, err := spawnEnforceForwarder(firstProxyURL(cfg.Env), cfg.Env[runSessionVar])
 		if err != nil {
 			return fmt.Errorf("enforce mode unavailable: %w", err)
+		}
+		if handle := enforcedRunHandle(cfg.Env[runSessionVar], port); handle != "" {
+			// The agent's sandbox reaches this forwarder only.
+			env = append(stripKey(env, runSessionVar), runSessionVar+"="+handle)
 		}
 		settingsPath, err := writeEnforceSettings(port)
 		if err != nil {
 			return fmt.Errorf("enforce mode unavailable: %w", err)
 		}
 		args = append(append([]string{}, c.Args...), enforceAgentArgs(settingsPath)...)
-		out.Stderr(fmt.Sprintf("onecli: enforce mode active — sandboxed egress locked to the gateway (forwarder :%d).", port))
+		out.Stderr(fmt.Sprintf("onecli: enforce mode active: sandboxed egress locked to the gateway (forwarder :%d).", port))
 	}
 
 	// Wrap enforce path: exec sandbox-exec around the agent so the OS
@@ -363,19 +403,19 @@ func (c *runOptions) run(ctx context.Context) error {
 		if notice := enforceWrapNotice(agentFramework); notice != "" {
 			out.Stderr(notice)
 		}
-		out.Stderr(fmt.Sprintf("onecli: enforce mode active — all process egress locked to the gateway (forwarder :%d).", wrapPort))
+		out.Stderr(fmt.Sprintf("onecli: enforce mode active: all process egress locked to the gateway (forwarder :%d).", wrapPort))
 	}
 
-	// Exec — replaces this process so the agent gets direct terminal control.
+	// Exec: replaces this process so the agent gets direct terminal control.
 	out.Stderr(fmt.Sprintf("onecli: gateway connected. Starting %s...", c.Args[0]))
-	if err := syscall.Exec(execBinary, args, env); err != nil {
+	if err := f.Exec(execBinary, args, env); err != nil {
 		return fmt.Errorf("could not start %s: %w", c.Args[0], err)
 	}
 	return nil
 }
 
 // writeGatewayCACert writes the combined CA bundle (system roots + gateway
-// CA) to ~/.onecli/ca-bundle.pem, through agentenv.WriteCABundle, the one
+// CA) to ~/.onecli/ca-bundle.pem, through sessionenv.WriteCABundle, the one
 // writer of the bundle. Env vars like SSL_CERT_FILE REPLACE the default
 // trust store, so the bundle must hold the system roots too. With no
 // system roots found it fails and writes nothing.
@@ -384,7 +424,7 @@ func writeGatewayCACert(gatewayPEM string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving home dir: %w", err)
 	}
-	path, err := agentenv.WriteCABundle(filepath.Join(home, ".onecli"), gatewayPEM)
+	path, err := sessionenv.WriteCABundle(filepath.Join(home, ".onecli"), gatewayPEM)
 	if err != nil {
 		return "", fmt.Errorf("writing CA bundle: %w", err)
 	}
@@ -409,7 +449,7 @@ var caTrustKeys = []string{
 func buildChildEnv(current []string, serverEnv map[string]string, caPath string) []string {
 	// Strip keys the server provides + CA trust keys we inject locally.
 	// This prevents stale inherited values (e.g. a corporate HTTPS_PROXY)
-	// from shadowing the gateway values — POSIX getenv returns the first match.
+	// from shadowing the gateway values: POSIX getenv returns the first match.
 	stripKeys := make(map[string]struct{}, len(serverEnv)+len(caTrustKeys))
 	for k := range serverEnv {
 		stripKeys[k] = struct{}{}
@@ -431,7 +471,7 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 		out = append(out, kv)
 	}
 
-	// Build set of CA trust keys we'll override locally — skip these from
+	// Build set of CA trust keys we'll override locally: skip these from
 	// serverEnv so the local paths (appended below) aren't shadowed.
 	// POSIX getenv returns the first match, so order matters.
 	localCAKeys := make(map[string]struct{}, len(caTrustKeys))
@@ -471,7 +511,7 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 const undiciWarningFlag = "--disable-warning=UNDICI-EHPA"
 
 // suppressUndiciProxyWarning appends undiciWarningFlag to NODE_OPTIONS, but only
-// when the gateway has enabled Node's env-proxy support (NODE_USE_ENV_PROXY) —
+// when the gateway has enabled Node's env-proxy support (NODE_USE_ENV_PROXY):
 // the setting that triggers the warning. It edits an existing NODE_OPTIONS in
 // place (preserving the user's flags) or appends a new one, and is a no-op if
 // the flag is already present. POSIX getenv returns the first match, so editing
@@ -528,44 +568,117 @@ func resolveLocalGatewayHost(apiHost string) string {
 	return u.Hostname()
 }
 
-// containerHomeEnv maps env vars that the server returns as container-internal
-// home paths to their home-relative local equivalent. A local agent process
-// needs host paths (where onecli writes the agent's auth stub and config), not
-// the Docker sandbox paths the server returns (e.g. CODEX_HOME=/home/node/.codex).
-var containerHomeEnv = map[string]string{
-	"CODEX_HOME": ".codex",
+// gatewaySkillFor is the agent's gateway skill: the server's page for this
+// agent, read with the session's token from the session's own API, else
+// the copy built in. The copy is never a silent stand-in: it may be older
+// than the server's.
+func gatewaySkillFor(ctx context.Context, out *output.Printer, session sessionAccess, agentFramework string) string {
+	fetched, err := api.New(session.apiHost(), session.token).GetGatewaySkill(ctx, agentFramework)
+	if err != nil || fetched == "" {
+		out.Stderr("onecli: could not read the gateway skill from the server: using the copy built into this onecli")
+		return gatewaySkillFallback
+	}
+	return fetched
 }
 
-// rewriteContainerHomeEnv replaces container-internal home paths in the server
-// env with the local equivalent under home. Codex aborts when CODEX_HOME points
-// at a path that does not exist on the host, so the container path must be
-// translated before exec. Mutating cfg.Env (rather than only appending later)
-// also ensures buildChildEnv strips any stale inherited value, so the container
-// path can't shadow the rewritten one.
-func rewriteContainerHomeEnv(env map[string]string, home string) {
-	if home == "" {
-		return
+// gatewayFlagHelp is how --gateway reads on run and on connect.
+const gatewayFlagHelp = "The gateway's `host:port`, the host a name or an IPv4 address (default: from the API host)"
+
+// gatewayFlagRE is a host name or an IPv4 address, with or without a port.
+var gatewayFlagRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?$`)
+
+// checkGatewayFlag refuses a --gateway that is not a host or a host and
+// port, before any call: the value is written into proxy settings. "" is
+// no flag.
+func checkGatewayFlag(gateway string) error {
+	if gateway == "" || gatewayShape(gateway, false) {
+		return nil
 	}
-	for k, rel := range containerHomeEnv {
-		if _, ok := env[k]; ok {
-			env[k] = filepath.Join(home, rel)
+	return validationErr("invalid --gateway: give a host name or an IPv4 address, alone or with a port (1 to 65535), as in gateway.example.com:10255")
+}
+
+// gatewayShape reports whether address is a host, or a host and a port
+// from 1 to 65535. The host is a name or an IPv4 address, never IPv6.
+// needPort asks for the port: an address to connect to.
+func gatewayShape(address string, needPort bool) bool {
+	if !gatewayFlagRE.MatchString(address) {
+		return false
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return !needPort
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// checkServedGateway refuses a gateway address that cannot work, when it
+// is the server's: the flag was checked before any call, so an address
+// that fails here came in the server's answer. Nothing is written for
+// it, and the person's way on is to name the gateway.
+func checkServedGateway(address string) error {
+	if gatewayShape(address, true) {
+		return nil
+	}
+	return &cliError{code: exitcode.CodeError, exit: exitcode.Error,
+		msg:    "the server's answer named a gateway address that cannot be used (it must be a host name or an IPv4 address, and a port from 1 to 65535): nothing was written",
+		action: "name the gateway yourself, by a host name or an IPv4 address: --gateway <host:port>. Tell whoever runs this OneCLI that its gateway address is wrong"}
+}
+
+// localGatewayHost is the host this machine reaches the gateway at, when
+// the server names it serverHost. A Docker-internal name always becomes
+// the API's own host. Any other name is kept as it is.
+//
+// No name is ever looked up to decide this, and none may be: the address
+// written here is where the session's token is sent. So it is only ever
+// the exact name the server gave, or the host of the API, which holds
+// the token already. A lookup would let whoever answers it (a hosts
+// line, a captive portal, a hostile network that answers every name)
+// pick where the token goes. A person whose gateway is somewhere else
+// says so with --gateway.
+func localGatewayHost(serverHost, apiHost string) string {
+	if !dockerInternalHosts[serverHost] {
+		return serverHost
+	}
+	return resolveLocalGatewayHost(apiHost)
+}
+
+// localGatewayAddress is where this machine reaches the gateway the server
+// names at address (host:port). flag is the person's --gateway and wins:
+// a host, or a host and port. With none, the host is localGatewayHost's.
+// The rule is applied here only: where the CLI learns the address from
+// the server (connect, a run's own session, a token with no agent.env).
+// An address read back from agent.env is used as written.
+func localGatewayAddress(address, flag, apiHost string) string {
+	// A host and port from the person need nothing of the server's.
+	if _, _, err := net.SplitHostPort(flag); err == nil {
+		return flag
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return address
+	}
+	local := flag
+	if local == "" {
+		if local = localGatewayHost(host, apiHost); local == host {
+			return address
 		}
 	}
+	return net.JoinHostPort(local, port)
 }
 
-// rewriteProxyEnvHosts replaces Docker-internal hostnames in proxy URL values
-// with the given local host, keeping the port and credentials intact.
-// Only rewrites values that look like proxy URLs (contain "://").
-func rewriteProxyEnvHosts(env map[string]string, localHost string) {
+// setProxyEnvGateway points every proxy variable in env at gateway, the
+// person's --gateway: a host, which keeps the port, or a host and port.
+// The credentials stay.
+func setProxyEnvGateway(env map[string]string, gateway string) {
 	for k, v := range env {
 		if !slices.Contains(proxyEnvKeys, k) {
 			continue
 		}
-		u, err := url.Parse(v)
-		if err != nil || !dockerInternalHosts[u.Hostname()] {
+		if _, err := url.Parse(v); err != nil {
 			continue
 		}
-		env[k] = proxyURLWithHost(v, localHost)
+		env[k] = proxyURLWithHost(v, gateway)
 	}
 }
 
@@ -599,7 +712,7 @@ type agentSpec struct {
 	agentName         string
 	baseDir           string // home-relative config dir (skills/hooks/plugins live here)
 	configDir         string // VS Code-style app dir name; non-empty enables Electron proxy-settings injection.
-	skipHook          bool   // true when the gateway hook shouldn't be registered — either the agent has no Claude Code-style hooks (Hermes), or it renders injected hook context visibly in the transcript (Codex), where the auto-loaded onecli-gateway skill carries the same guidance without the noise.
+	skipHook          bool   // true when the gateway hook shouldn't be registered, either the agent has no Claude Code-style hooks (Hermes), or it renders injected hook context visibly in the transcript (Codex), where the auto-loaded onecli-gateway skill carries the same guidance without the noise.
 	pluginGateway     bool   // true for agents that load the transform_tool_result recovery plugin (e.g. Hermes).
 	dockerSandbox     bool   // true for agents that run tools in a Docker sandbox needing TERMINAL_DOCKER_* injection.
 	needsAnthropicKey bool   // true for agents that refuse to start without a provider key in the env (e.g. OpenClaw); a placeholder is ensured, the gateway swaps in the real key per request.
@@ -631,11 +744,11 @@ var supportedAgents = []struct {
 // anthropicKeyPlaceholder satisfies agents that refuse to start without a
 // provider key in their environment (needsAnthropicKey). It is never a real
 // credential: the gateway replaces x-api-key on every injected request, so
-// this value exists only to pass the agent's local boot check — and is
+// this value exists only to pass the agent's local boot check, and is
 // self-describing if it ever surfaces in an upstream 401.
 const anthropicKeyPlaceholder = "sk-ant-onecli-gateway-placeholder"
 
-// ensureEnv appends key=value when key is absent. An existing entry wins —
+// ensureEnv appends key=value when key is absent. An existing entry wins:
 // POSIX getenv returns the first match, and a user's own shell value (which
 // buildChildEnv deliberately passes through) must keep doing what it does
 // today for every agent.
@@ -765,9 +878,8 @@ func maybeCreateCodexAuthStub(ctx context.Context, out *output.Printer, client *
 
 // maybeInjectNativeProxyConfig writes proxy_url into a TOML config file for
 // agents that have their own managed proxy (e.g. Codex), refreshing a stale
-// gateway-owned value from a previous run. Also sets the agent-specific CA
-// certificate env var.
-func maybeInjectNativeProxyConfig(out *output.Printer, agentName, configRelDir string, env []string, caPath string) {
+// gateway-owned value from a previous run.
+func maybeInjectNativeProxyConfig(out *output.Printer, agentName, configRelDir string, env []string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -788,7 +900,7 @@ func maybeInjectNativeProxyConfig(out *output.Printer, agentName, configRelDir s
 	case proxyURLForeign:
 		out.Stderr(fmt.Sprintf("onecli: warning: %s has a custom proxy_url in config.toml; leaving it unchanged, so native %s traffic will bypass the gateway.", agentName, agentName))
 	default:
-		if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil {
+		if err := writePrivateInPlace(configPath, []byte(updated)); err != nil {
 			out.Stderr(fmt.Sprintf("onecli: warning: could not write proxy config for %s: %v", agentName, err))
 			return
 		}
@@ -798,12 +910,19 @@ func maybeInjectNativeProxyConfig(out *output.Printer, agentName, configRelDir s
 			out.Stderr(fmt.Sprintf("onecli: updated native proxy for %s.", agentName))
 		}
 	}
+}
 
-	// Set CODEX_CA_CERTIFICATE if we have a CA path — Codex reads this
-	// in addition to SSL_CERT_FILE for its Rust TLS client.
-	if caPath != "" {
-		os.Setenv("CODEX_CA_CERTIFICATE", caPath)
+// codexCAVar is the variable Codex's Rust TLS client reads its CA file
+// from, beside SSL_CERT_FILE.
+const codexCAVar = "CODEX_CA_CERTIFICATE"
+
+// withCodexCA returns env with Codex's CA variable set to caPath, in
+// place of any value it had. With no caPath, env is returned as it is.
+func withCodexCA(env []string, caPath string) []string {
+	if caPath == "" {
+		return env
 	}
+	return append(stripKey(env, codexCAVar), codexCAVar+"="+caPath)
 }
 
 type proxyURLStatus int
@@ -815,14 +934,21 @@ const (
 	proxyURLForeign
 )
 
+// ownProxyURL reports whether a proxy URL is one onecli wrote: it carries
+// an agent session token, or it is the local forwarder of a run.
+func ownProxyURL(raw string) bool {
+	return strings.Contains(raw, sessionenv.TokenPrefix) ||
+		strings.Contains(raw, "://"+localproxy.Username+":") && strings.Contains(raw, "@127.0.0.1:")
+}
+
 var proxyURLLineRE = regexp.MustCompile(`^([ \t]*proxy_url[ \t]*=[ \t]*)"([^"]*)"[ \t]*$`)
 
 // upsertGatewayProxyURL ensures content carries proxy_url = "<proxyURL>",
-// appending a [network] section when the file has none. Gateway proxy URLs
-// embed a per-run aoc_ session token, so a previously injected value goes
-// stale on every new run; only values carrying that marker are rewritten
-// (in place, preserving the rest of the file). A user-managed proxy_url —
-// or one on a line we cannot parse, e.g. with a trailing comment — is left
+// appending a [network] section when the file has none. A value an
+// earlier run wrote goes stale (a new session token, or a new local
+// forwarder), so only values onecli wrote are rewritten (see ownProxyURL),
+// in place, preserving the rest of the file. A user-managed proxy_url:
+// or one on a line we cannot parse, e.g. with a trailing comment: is left
 // untouched.
 func upsertGatewayProxyURL(content, proxyURL string) (string, proxyURLStatus) {
 	if !strings.Contains(content, "proxy_url") {
@@ -837,7 +963,7 @@ func upsertGatewayProxyURL(content, proxyURL string) (string, proxyURLStatus) {
 		if m[2] == proxyURL {
 			return content, proxyURLCurrent
 		}
-		if !strings.Contains(m[2], "aoc_") && !strings.Contains(m[2], agentenv.CredentialPrefix) {
+		if !ownProxyURL(m[2]) {
 			return content, proxyURLForeign
 		}
 		lines[i] = m[1] + `"` + proxyURL + `"`
@@ -877,7 +1003,7 @@ func maybeInstallGatewayPlugin(out *output.Printer, agentName, baseDir string) {
 
 // applyHermesGateway makes the gateway reach where Hermes actually sends
 // traffic. Hermes runs its own LLM/inference on this host (httpx, which honors
-// HTTPS_PROXY + SSL_CERT_FILE — already set by buildChildEnv), but runs *tools*
+// HTTPS_PROXY + SSL_CERT_FILE: already set by buildChildEnv), but runs *tools*
 // in a separate Docker sandbox that inherits none of this process's env. It
 // returns env extended with: (1) a CA-trust shim for certifi-pinned Python
 // clients (httplib2 → Google Workspace), and (2) Hermes' TERMINAL_DOCKER_*
@@ -892,7 +1018,7 @@ func applyHermesGateway(out *output.Printer, env []string, baseDir, caPath, cont
 
 	// Host side: Hermes' inference (httpx) already trusts the gateway CA via
 	// SSL_CERT_FILE. Add HERMES_CA_BUNDLE (Hermes' native CA knob) and a
-	// sitecustomize shim so certifi-pinned clients (httplib2) trust it too —
+	// sitecustomize shim so certifi-pinned clients (httplib2) trust it too:
 	// this also covers Google Workspace when terminal.backend is "local".
 	shimDir := ""
 	if caPath != "" {
@@ -938,7 +1064,7 @@ func hermesSandboxEnv(cfg hermesConfig, caPath, shimDir, containerProxyURL strin
 	}
 	// Prepend the CA shim to PYTHONPATH (container path separator is always ":"),
 	// preserving any PYTHONPATH the user set in docker_env. Only when the shim is
-	// actually mounted (shimDir != "") — otherwise the path wouldn't exist.
+	// actually mounted (shimDir != ""), otherwise the path wouldn't exist.
 	if shimDir != "" {
 		if existing := dockerEnv["PYTHONPATH"]; existing != "" {
 			dockerEnv["PYTHONPATH"] = containerShim + ":" + existing
@@ -1029,7 +1155,7 @@ func enableHermesPlugin(configPath, name string) (bool, error) {
 	root := doc.Content[0]
 
 	// Duplicate top-level keys are ambiguous: yaml.v3 keeps both, but Hermes'
-	// loader is last-key-wins — editing the first block would silently fail to
+	// loader is last-key-wins: editing the first block would silently fail to
 	// enable the plugin. Refuse rather than report a false success.
 	if yamlMapCount(root, "plugins") > 1 {
 		return false, fmt.Errorf("config.yaml has duplicate top-level 'plugins' keys; enable onecli-gateway manually")
@@ -1057,7 +1183,7 @@ func enableHermesPlugin(configPath, name string) (bool, error) {
 		enabled = &yaml.Node{Kind: yaml.SequenceNode, Content: []*yaml.Node{kept}}
 		yamlMapSet(plugins, "enabled", enabled)
 	case enabled.Kind != yaml.SequenceNode:
-		// null / mapping / other — replace with a fresh sequence.
+		// null / mapping / other: replace with a fresh sequence.
 		enabled = &yaml.Node{Kind: yaml.SequenceNode}
 		yamlMapSet(plugins, "enabled", enabled)
 	}
@@ -1162,7 +1288,8 @@ func firstProxyURL(env map[string]string) string {
 }
 
 // proxyURLWithHost rewrites the host of a proxy URL, preserving scheme,
-// credentials, and port. Returns "" for empty input.
+// credentials, and port. A host that comes with a port of its own keeps
+// it. Returns "" for empty input.
 func proxyURLWithHost(raw, host string) string {
 	if raw == "" {
 		return ""
@@ -1171,7 +1298,9 @@ func proxyURLWithHost(raw, host string) string {
 	if err != nil {
 		return raw
 	}
-	if p := u.Port(); p != "" {
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		u.Host = host
+	} else if p := u.Port(); p != "" {
 		u.Host = host + ":" + p
 	} else {
 		u.Host = host
@@ -1430,7 +1559,7 @@ func mergeVSCodeProxySettings(path, proxyURL, authHeader string, terminalEnv map
 	if err != nil {
 		return fmt.Errorf("marshaling settings: %w", err)
 	}
-	return os.WriteFile(path, append(out, '\n'), 0o600)
+	return writePrivateInPlace(path, append(out, '\n'))
 }
 
 func stripProxyCredentials(env []string) []string {
@@ -1450,21 +1579,4 @@ func stripProxyCredentials(env []string) []string {
 		result = append(result, kv[:i+1]+u.String())
 	}
 	return result
-}
-
-// resolveAgent returns the agent `onecli run` starts as: the --agent flag,
-// else ONECLI_AGENT, else 'onecli config set agent'. Empty means the
-// server's default agent. Only a setup from before 3.0 needs one.
-func resolveAgent(flag string) (string, error) {
-	v := flag
-	if v == "" {
-		v = config.Agent()
-	}
-	if v == "" {
-		return "", nil
-	}
-	if err := validate.ResourceID(v); err != nil {
-		return "", validationErr("invalid agent identifier: " + err.Error())
-	}
-	return v, nil
 }

@@ -26,14 +26,14 @@ func TestEnforceWrapLauncherGatesOnAvailability(t *testing.T) {
 
 func TestRewriteProxyEnvToLoopback(t *testing.T) {
 	env := map[string]string{
-		"HTTPS_PROXY": "http://x:aoc_tok@gateway.example.com:8443",
-		"HTTP_PROXY":  "http://x:aoc_tok@gateway.example.com:8443",
+		"HTTPS_PROXY": "http://x:oc_agent_tok@gateway.example.com:8443",
+		"HTTP_PROXY":  "http://x:oc_agent_tok@gateway.example.com:8443",
 		"NO_PROXY":    "keep-me",
 		"OTHER":       "untouched",
 	}
 	rewriteProxyEnvToLoopback(env, 45678)
 
-	want := "http://x:aoc_tok@127.0.0.1:45678"
+	want := "http://x:oc_agent_tok@127.0.0.1:45678"
 	if env["HTTPS_PROXY"] != want {
 		t.Errorf("HTTPS_PROXY = %q, want %q", env["HTTPS_PROXY"], want)
 	}
@@ -46,12 +46,12 @@ func TestRewriteProxyEnvToLoopback(t *testing.T) {
 }
 
 func TestRewriteProxyEnvToLoopbackPreservesAocMarker(t *testing.T) {
-	// Codex's config.toml refresh keys on the aoc_ marker in proxy_url;
+	// Codex's config.toml refresh keys on the session token in proxy_url;
 	// losing the credentials would orphan stale injected values.
-	env := map[string]string{"HTTPS_PROXY": "http://x:aoc_tok@gw:8443"}
+	env := map[string]string{"HTTPS_PROXY": "http://x:oc_agent_tok@gw:8443"}
 	rewriteProxyEnvToLoopback(env, 1)
-	if !strings.Contains(env["HTTPS_PROXY"], "aoc_") {
-		t.Errorf("rewrite dropped the aoc_ credential marker: %q", env["HTTPS_PROXY"])
+	if !strings.Contains(env["HTTPS_PROXY"], "oc_agent_") {
+		t.Errorf("rewrite dropped the session token: %q", env["HTTPS_PROXY"])
 	}
 }
 
