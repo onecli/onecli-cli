@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.10.0](https://github.com/onecli/onecli-cli/compare/v3.9.0...v3.10.0) (2026-12-09)
+
+
+### Features
+
+* services and agent sessions replace items and agents ([#167](https://github.com/onecli/onecli-cli/issues/167)) ([5068ef0](https://github.com/onecli/onecli-cli/commit/5068ef021260a6b0799e5e3cffec076f53648bed))
+
 ## [3.9.0](https://github.com/onecli/onecli-cli/compare/v3.8.0...v3.9.0) (2026-12-07)
 
 
