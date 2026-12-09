@@ -12,9 +12,9 @@ import (
 // whoamiResult is what this computer is signed in as: the person of its
 // API key and their organization, the identity of its auth key, or both.
 type whoamiResult struct {
-	ID           string  `json:"id,omitempty"`
-	Email        string  `json:"email,omitempty"`
-	Name         *string `json:"name"`
+	// The person signed in, nil with an auth key alone: id, email and name
+	// are all there, or none is.
+	*whoamiPerson
 	Organization *orgOut `json:"organization"`
 	// Identity is the identity this computer starts agent sessions as.
 	Identity *selfIdentityOut `json:"identity"`
@@ -22,6 +22,14 @@ type whoamiResult struct {
 	// signed in: a person lists theirs with 'onecli vaults list'.
 	Vaults []vaultRefOut `json:"vaults,omitempty"`
 	API    string        `json:"api"`
+}
+
+// whoamiPerson is the person of the API key. Name is null for a person
+// with no name.
+type whoamiPerson struct {
+	ID    string  `json:"id"`
+	Email string  `json:"email"`
+	Name  *string `json:"name"`
 }
 
 type orgOut struct {
@@ -116,7 +124,7 @@ func (f *Factory) whoami(ctx context.Context) error {
 		if err != nil {
 			return ownerFail(err)
 		}
-		res.ID, res.Email, res.Name = me.User.ID, me.User.Email, me.User.Name
+		res.whoamiPerson = &whoamiPerson{ID: me.User.ID, Email: me.User.Email, Name: me.User.Name}
 		for _, o := range me.Organizations {
 			if (me.ActiveOrgID != nil && o.ID == *me.ActiveOrgID) || len(me.Organizations) == 1 {
 				res.Organization = &orgOut{ID: o.ID, Name: o.Name, Slug: o.Slug, Role: o.Role}

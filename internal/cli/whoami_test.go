@@ -36,7 +36,7 @@ func TestWhoamiWithBothKeys(t *testing.T) {
 	h.ok("whoami")
 	got := h.object()
 	identity, _ := got["identity"].(map[string]any)
-	if got["email"] != "ada@example.com" || identity["id"] != "idn_2" || identity["name"] != "ada-mbp" || identity["kind"] != "computer" ||
+	if got["id"] != "usr_1" || got["name"] != "Ada" || got["email"] != "ada@example.com" || identity["id"] != "idn_2" || identity["name"] != "ada-mbp" || identity["kind"] != "computer" ||
 		identity["owner"] != "ada@example.com" || identity["auth_key_expires_at"] != "2027-02-19T10:00:00Z" || got["vaults"] != nil {
 		t.Fatalf("whoami = %v", got)
 	}
@@ -62,7 +62,12 @@ func TestWhoamiWithAnAuthKeyAlone(t *testing.T) {
 	got := h.object()
 	identity, _ := got["identity"].(map[string]any)
 	vaults, _ := got["vaults"].([]any)
-	if _, person := got["email"]; person || identity["id"] != "idn_1" || identity["kind"] != "vault" || identity["vault_id"] != "vlt_1" ||
+	for _, field := range []string{"id", "email", "name"} {
+		if _, there := got[field]; there {
+			t.Fatalf("half a person: %q is in %v", field, got)
+		}
+	}
+	if identity["id"] != "idn_1" || identity["kind"] != "vault" || identity["vault_id"] != "vlt_1" ||
 		identity["paused"] != false || got["organization"].(map[string]any)["name"] != "Acme" || len(vaults) == 0 ||
 		vaults[0].(map[string]any)["name"] != "Team" {
 		t.Fatalf("whoami = %v", got)
