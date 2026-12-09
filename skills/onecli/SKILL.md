@@ -45,7 +45,7 @@ onecli disconnect                 # end the session when you are done
   as printed, and wait. The page they open shows a code: it must be the one
   `connect` printed, and if it is another they should not go on. They pick
   the vault, the services and the end date.
-- Your session is fixed by whoever started it. To use a service it was not
+- Your session is fixed by what started it. To use a service it was not
   given, or to run longer, ask with `onecli request` and wait for your
   person. Never widen, lengthen or restart your own session any other way.
 - A token you were given goes in through standard input or the
@@ -157,12 +157,12 @@ onecli disconnect                 # end the session when you are done
   (`onecli connect`. Inside `onecli run`, they start the agent again).
   The OneCLI API answers your session's own token with the same code once
   the session is over.
-- `session_paused` (401) means your agent session is paused: the person
-  who started it cannot use its vault now. Nobody ended it. The API answers
+- `session_paused` (401) means your agent session is paused: what
+  started it cannot use its vault now. Nobody ended it. The API answers
   it, and so does the gateway for a call that waited for approval or on a
   connection that stayed open. The call was not sent. Do not ask for a new
   session and do not retry in a loop. Tell your person: the same token
-  works again when they can use the vault.
+  works again when it can.
 - An open WebSocket is closed by the gateway when your session ends, runs
   out or is paused, usually within 10 seconds and at the latest 70 seconds
   after: close code 1008, with `session_over` or `session_paused` as
@@ -290,9 +290,10 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
   and no session is connected, `onecli status`, `services`, `check`, `exec`
   and `onecli run` use a session the CLI starts with that sign-in, as that
   computer's identity (`--vault` names the vault). They signed in for
-  exactly that. `onecli logout` ends it. Use the commands. Never read the
-  stored keys or the session file, and never call the API with them
-  yourself.
+  exactly that. `onecli logout` ends it. Use the commands. `onecli login`
+  keeps an auth key there and, for a plain sign-in, an API key. Never read,
+  print or pass on either, or the session file, and never call the API with
+  them yourself.
 - Started by your person's `onecli run`, you hold no token and no key:
   `onecli status`, `services`, `check`, `request` and `exec` speak for
   that run's session by themselves. "this command's onecli run has ended"
