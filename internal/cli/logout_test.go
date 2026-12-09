@@ -182,3 +182,39 @@ func TestLogoutMeanwhileSaysKeysItCouldNotTurnOff(t *testing.T) {
 		t.Fatalf("error = %+v", e)
 	}
 }
+
+// Where a person turns a key off by hand is said in the dashboard's own
+// labels. An API key has a Revoke button. A computer's auth key has none:
+// the computer is removed.
+func TestAKeyLeftOnNamesItsPlaceInTheDashboard(t *testing.T) {
+	api := turnOffInDashboard([]string{apiKeyName})
+	if api != "revoke the API key in the dashboard (Settings > API keys)" {
+		t.Errorf("API key: %q", api)
+	}
+	authKey := turnOffInDashboard([]string{authKeyName})
+	for _, want := range []string{"remove this computer", "Settings > API keys, under Your computers", "under the vault's Identities"} {
+		if !strings.Contains(authKey, want) {
+			t.Errorf("auth key: %q lacks %q", authKey, want)
+		}
+	}
+	if strings.Contains(authKey, "revoke the API key") {
+		t.Errorf("auth key: %q", authKey)
+	}
+	if both := turnOffInDashboard([]string{apiKeyName, authKeyName}); both != api+", and "+authKey {
+		t.Errorf("both: %q", both)
+	}
+
+	// logout with an auth key it could not turn off: the warning and the
+	// line for a person both say to remove the computer, and neither sends
+	// them to look for a Revoke button on it.
+	h := ownerHarness(t).terminal()
+	h.key, h.authKey = "", testAuthKey
+	storeSignIn(t, h, auth.SignIn{AuthKey: testAuthKey, IdentityID: "idn_2"})
+	h.api.on("DELETE /v2/identity/auth-key", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
+	h.ok("logout")
+	for name, text := range map[string]string{"stdout": h.stdout.String(), "stderr": h.stderr.String()} {
+		if !strings.Contains(text, authKey) || strings.Contains(text, "revoke the API key") || strings.Contains(text, "Revoke it in the dashboard") {
+			t.Errorf("%s = %s", name, text)
+		}
+	}
+}

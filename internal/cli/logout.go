@@ -40,16 +40,19 @@ func newLogoutCmd(f *Factory) *cobra.Command {
 
 Agent sessions this computer's identity started for other places with
 'onecli sessions create' go on: they belong to the identity, which stays
-in the dashboard until you remove it there. Sessions started with an API
-key that is turned off end with that key.
+in the dashboard (Settings > API keys, under Your computers) until you
+remove it there. Sessions started with an API key that is turned off end
+with that key.
 
 A key in ONECLI_AUTH_KEY or ONECLI_API_KEY is not stored, so it is not
 turned off: unset the variable.
 
 The keys are removed from this computer also when OneCLI cannot be
 reached. The answer then names what was not confirmed: keys_not_revoked
-(api_key, auth_key), keys that may still work and are revoked in the
-dashboard, and sessions_not_ended. Both are empty when all went well.`,
+(api_key, auth_key), keys that may still work, and sessions_not_ended.
+Both are empty when all went well. An API key left on is revoked in the
+dashboard, in Settings > API keys. This computer's auth key has no
+button of its own: remove the computer there, under Your computers.`,
 		Example: `  onecli logout`,
 		Args:    exactArgs(),
 		RunE:    func(cmd *cobra.Command, _ []string) error { return f.logout(cmd.Context()) },
@@ -90,7 +93,7 @@ func (f *Factory) logout(ctx context.Context) error {
 		was := "The sign-in before it was turned off"
 		if len(notRevoked) > 0 {
 			was = "The sign-in before it is no longer stored, and OneCLI did not confirm that its keys are off (" +
-				strings.Join(notRevoked, ", ") + "): revoke them in the dashboard"
+				strings.Join(notRevoked, ", ") + "): " + turnOffInDashboard(notRevoked)
 		}
 		return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 			msg:    "this computer was signed in again while it signed out, so it is still signed in. " + was,
@@ -103,7 +106,7 @@ func (f *Factory) logout(ctx context.Context) error {
 		var notOff string
 		if len(r.KeysNotRevoked) > 0 {
 			notOff = st.Yellow("Not revoked: "+strings.Join(r.KeysNotRevoked, ", ")+
-				". OneCLI did not confirm it. A copy of such a key may still work: revoke it in the dashboard.") + "\n"
+				". OneCLI did not confirm it. A copy of such a key may still work: "+turnOffInDashboard(r.KeysNotRevoked)+".") + "\n"
 		}
 		if len(r.SessionsNotEnded) == 0 {
 			return st.Success("Signed out: the keys were removed from this computer, and your sign-in's agent sessions ended") + "\n" + notOff

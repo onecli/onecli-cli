@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -372,7 +373,7 @@ func (f *Factory) storeVerified(ctx context.Context, host string, in auth.SignIn
 	case replaced.Empty():
 	case oldHost == "":
 		f.Printer().Warn("what this computer held before was stored by an older onecli, which did not record its API, so it was not revoked. " +
-			"Revoke it in the dashboard (Settings > API keys).")
+			"To turn it off, " + turnOffInDashboard(keyNames(replaced)) + ".")
 	default:
 		revoked, _ := f.retireKeys(ctx, oldHost, replaced)
 		res.PreviousKeyRevoked = revoked > 0
@@ -419,7 +420,7 @@ func (f *Factory) refuseSignIn(ctx context.Context, host string, got auth.SignIn
 		msg: why + ", so nothing was saved and what it gave was revoked", action: action}
 	if _, notRevoked := f.revokeKeys(ctx, host, got, func(error) bool { return false }); len(notRevoked) > 0 {
 		e.msg = why + ", so nothing was saved"
-		e.action = "what it gave could not be revoked: revoke it in the dashboard (Settings > API keys)"
+		e.action = "what it gave could not be revoked: " + turnOffInDashboard(notRevoked)
 	}
 	return e
 }
@@ -445,6 +446,35 @@ const (
 	authKeyName = "auth_key"
 )
 
+// keyNames names the keys in holds.
+func keyNames(in auth.SignIn) []string {
+	var names []string
+	if in.APIKey != "" {
+		names = append(names, apiKeyName)
+	}
+	if in.AuthKey != "" {
+		names = append(names, authKeyName)
+	}
+	return names
+}
+
+// turnOffInDashboard says where a person turns off the named keys of a
+// sign-in by hand, in the dashboard's own labels. An API key has a Revoke
+// button. A computer's auth key has none: the computer is removed, and
+// its key goes with it. An auth key stored by hand is a vault's
+// identity's, revoked under the vault.
+func turnOffInDashboard(names []string) string {
+	var steps []string
+	if slices.Contains(names, apiKeyName) {
+		steps = append(steps, "revoke the API key in the dashboard (Settings > API keys)")
+	}
+	if slices.Contains(names, authKeyName) {
+		steps = append(steps, "remove this computer in the dashboard (Settings > API keys, under Your computers), "+
+			"or for an auth key of a vault's identity, revoke it under the vault's Identities")
+	}
+	return strings.Join(steps, ", and ")
+}
+
 // revokeKeys asks the API host to turn off each key of in, with that
 // key. It reports how many it turned off, and the names of the ones it
 // could not for a reason expected does not answer for: each of those is
@@ -468,7 +498,7 @@ func (f *Factory) revokeKeys(ctx context.Context, host string, in auth.SignIn, e
 		if !expected(err) {
 			notRevoked = append(notRevoked, k.name)
 			f.Printer().Warn("could not revoke " + k.words + " this computer held (" + err.Error() +
-				"). Revoke it in the dashboard (Settings > API keys).")
+				"). To turn it off, " + turnOffInDashboard([]string{k.name}) + ".")
 		}
 	}
 	return revoked, notRevoked

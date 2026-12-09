@@ -135,7 +135,8 @@ func apiFail(e *api.APIError) error {
 	switch {
 	case e.StatusCode != http.StatusForbidden:
 	case e.HasIssue(issueIdentityPaused):
-		ce.action = "it works again when the identity is turned on: 'onecli identities resume <identity>', or the dashboard"
+		ce.action = "it works again when the identity is turned on: 'onecli identities resume <identity>', or Turn on in the dashboard " +
+			"(a computer: Settings > API keys, under Your computers. A vault's identity: the vault's Identities)"
 	case e.HasIssue(issueIdentityNotAllowed):
 		ce.action = actionManageAsPerson
 	}
