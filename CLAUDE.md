@@ -55,6 +55,7 @@ internal/api/        # client for the person's calls (/v2, API key), one file pe
 internal/sessionapi/ # client for a session's own calls (its token)
 internal/sessionenv/ # agent.env, the CA bundle, the shell profile line
 internal/auth/       # the stored sign-in (~/.onecli/credentials: auth-key, api-key, identity, api-host, 0600)
+internal/filelock/   # the lock both stores of the credentials folder take around a read-then-write
 internal/sessionstore/ # the sign-in's agent sessions (~/.onecli/credentials/sessions.json, 0600)
 internal/localproxy/ # the loopback forwarder that adds a session's token for a command
 internal/config/     # ~/.onecli/config.json and the ONECLI_* variables

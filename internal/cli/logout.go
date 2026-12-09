@@ -66,8 +66,15 @@ func (f *Factory) logout(ctx context.Context) error {
 	if host := store.StoredAPIHost(); host != "" {
 		f.retireKeys(ctx, host, stored)
 	}
-	if err := store.Delete(); err != nil {
+	// Only the sign-in that was just turned off is removed. One stored
+	// meanwhile, by a sign-in that finished in another terminal, is live
+	// and stays.
+	removed, err := store.Remove(stored)
+	if err != nil {
 		return err
+	}
+	if !removed {
+		f.Printer().Warn("this computer was signed in again while it signed out: that sign-in was left as it is. Run 'onecli logout' again to remove it.")
 	}
 	if notEnded == nil {
 		notEnded = []string{}

@@ -344,10 +344,11 @@ func (f *Factory) storeVerified(ctx context.Context, host string, in auth.SignIn
 	}
 	// The sign-in this one replaces, and the API it was made at: it is
 	// ended and revoked there, never at the API of the new sign-in. None
-	// stored, or a file that cannot be read: nothing to retire.
-	old, _ := store.Stored()
-	oldHost := store.StoredAPIHost()
-	if err := store.Save(in, host); err != nil {
+	// stored, or a file that cannot be read: nothing to retire. Read and
+	// replaced in one step: of two sign-ins that finish at once, the
+	// later is handed the earlier and turns its keys off.
+	old, oldHost, err := store.Replace(in, host)
+	if err != nil {
 		return loginResult{}, err
 	}
 	res.Status, res.Manages = "ok", in.APIKey != ""

@@ -108,3 +108,35 @@ func TestLogoutSendsNoKeyWithNoAPIRecorded(t *testing.T) {
 	}
 	signedOut(t)
 }
+
+// A sign-in that lands while logout is turning the old keys off (another
+// terminal finished 'onecli login') is live, and nothing turned it off:
+// logout removes only the sign-in it read, leaves the new one whole, and
+// says so.
+func TestLogoutLeavesASignInStoredMeanwhile(t *testing.T) {
+	h := ownerHarness(t)
+	old := auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"}
+	h.key, h.authKey = old.APIKey, old.AuthKey
+	storeSignIn(t, h, old)
+	fresh := auth.SignIn{APIKey: "oc_key_fresh_KEY111", AuthKey: "oc_auth_fresh_KEY222", IdentityID: "idn_9"}
+	h.api.on("DELETE /v2/identity/auth-key", func(w http.ResponseWriter, _ *http.Request) {
+		storeSignIn(t, h, fresh)
+		w.WriteHeader(204)
+	})
+	h.ok("logout")
+	for name, want := range map[string]string{"api-key": fresh.APIKey, "auth-key": fresh.AuthKey, "identity": fresh.IdentityID, "api-host": h.api.srv.URL} {
+		if stored(t, name) != want {
+			t.Errorf("%s is not the new sign-in's", name)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "signed in again while it signed out") {
+		t.Fatalf("stderr = %s", h.stderr)
+	}
+	// The keys logout read were turned off, and no other.
+	for route, key := range map[string]string{"DELETE /v2/me/key": old.APIKey, "DELETE /v2/identity/auth-key": old.AuthKey} {
+		if c := h.api.callsTo(route); len(c) != 1 || c[0].Auth != "Bearer "+key {
+			t.Fatalf("%s = %+v", route, c)
+		}
+	}
+	h.mustNotContain(fresh.APIKey, fresh.AuthKey, testKey, testAuthKey)
+}

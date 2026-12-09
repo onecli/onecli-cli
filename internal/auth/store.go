@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 )
 
 // ErrNotSignedIn is returned when no key is stored.
@@ -27,6 +28,9 @@ const (
 	// apiHostFile holds the API the stored keys were made at: the only
 	// API they are ever sent to.
 	apiHostFile = "api-host"
+	// lockName is the file locked around a change of the stored sign-in
+	// that depends on what is stored.
+	lockName = "sign-in.lock"
 )
 
 // SignIn is what a computer holds to call OneCLI with: an API key (a
@@ -125,15 +129,67 @@ func (s *Store) read(name string) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// Save stores in, made at apiHost, replacing any sign-in stored before.
-// Each file is written whole under a temporary name, then renamed, so it
-// is never seen half written or with a looser mode. Every key of the
-// sign-in before goes first and the API is written next: a key is never
-// there with another sign-in's API beside it.
-func (s *Store) Save(in SignIn, apiHost string) error {
+// lock takes the exclusive lock of the stored sign-in, waiting for it.
+// It is held for file work only: never across a call to a server or the
+// wait for a browser sign-in.
+func (s *Store) lock() (func(), error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return fmt.Errorf("creating the credentials folder: %w", err)
+		return nil, fmt.Errorf("creating the credentials folder: %w", err)
 	}
+	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
+	if err != nil {
+		return nil, fmt.Errorf("locking the stored sign-in: %w", err)
+	}
+	return release, nil
+}
+
+// Replace stores in, made at apiHost, and returns the sign-in it replaced
+// with the API that one was made at (both empty when nothing was stored).
+// Reading the one and storing the other is one step, across processes
+// too: of two sign-ins that finish at once, the later replaces the
+// earlier and is handed it, so each sign-in replaced is seen by exactly
+// one caller, which turns its keys off. A stored sign-in that cannot be
+// read is replaced, and returned as empty.
+func (s *Store) Replace(in SignIn, apiHost string) (old SignIn, oldHost string, err error) {
+	release, err := s.lock()
+	if err != nil {
+		return SignIn{}, "", err
+	}
+	defer release()
+	if old, err = s.Stored(); err != nil {
+		old = SignIn{}
+	}
+	oldHost = s.StoredAPIHost()
+	if err := s.save(in, apiHost); err != nil {
+		return SignIn{}, "", err
+	}
+	return old, oldHost, nil
+}
+
+// Remove deletes the stored sign-in and the API recorded beside it, when
+// what is stored is still was: the sign-in the caller read, and has
+// turned off since. It reports false, and removes nothing, when another
+// sign-in was stored meanwhile: that one is live, and nothing turned it
+// off.
+func (s *Store) Remove(was SignIn) (removed bool, err error) {
+	release, err := s.lock()
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if now, _ := s.Stored(); now != was {
+		return false, nil
+	}
+	// The keys go first, for the reason save gives.
+	return true, s.remove(apiKeyFile, authKeyFile, identityFile, apiHostFile)
+}
+
+// save stores in, made at apiHost, over any sign-in stored before. Called
+// with the lock held. Each file is written whole under a temporary name,
+// then renamed, so it is never seen half written or with a looser mode.
+// Every key of the sign-in before goes first and the API is written
+// next: a key is never there with another sign-in's API beside it.
+func (s *Store) save(in SignIn, apiHost string) error {
 	if err := s.remove(apiKeyFile, authKeyFile, identityFile); err != nil {
 		return err
 	}
@@ -187,10 +243,4 @@ func (s *Store) remove(names ...string) error {
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// Delete removes the stored sign-in and the API recorded beside it. The
-// keys go first, for the reason Save gives.
-func (s *Store) Delete() error {
-	return s.remove(apiKeyFile, authKeyFile, identityFile, apiHostFile)
 }

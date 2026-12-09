@@ -165,7 +165,7 @@ func storeSignIn(t *testing.T, h *harness, in auth.SignIn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(in, h.api.srv.URL); err != nil {
+	if _, _, err := store.Replace(in, h.api.srv.URL); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -357,7 +357,7 @@ func TestLoginSendsTheIdentityOnlyToItsOwnAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(auth.SignIn{AuthKey: "oc_auth_computer_OLD456", IdentityID: "idn_elsewhere"}, "http://127.0.0.1:1"); err != nil {
+	if _, _, err := store.Replace(auth.SignIn{AuthKey: "oc_auth_computer_OLD456", IdentityID: "idn_elsewhere"}, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
 	start := browserSignIn(h, signInAnswer(testKey, testAuthKey))

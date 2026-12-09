@@ -27,6 +27,10 @@ func files(t *testing.T, dir string) []string {
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
+		// The lock file holds nothing and stays.
+		if e.Name() == lockName {
+			continue
+		}
 		names = append(names, e.Name())
 	}
 	return names
@@ -47,7 +51,7 @@ func TestStoreSaveAndLoad(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			store := NewStore(dir)
-			if err := store.Save(tt.in, testAPI); err != nil {
+			if _, _, err := store.Replace(tt.in, testAPI); err != nil {
 				t.Fatalf("Save: %v", err)
 			}
 			if got := strings.Join(files(t, dir), " "); got != tt.files {
@@ -79,8 +83,8 @@ func TestStoreNothingStored(t *testing.T) {
 	if got := store.StoredAPIHost(); got != "" {
 		t.Errorf("nothing stored, API %q", got)
 	}
-	if err := store.Delete(); err != nil {
-		t.Errorf("Delete with nothing stored: %v", err)
+	if removed, err := store.Remove(SignIn{}); err != nil || !removed {
+		t.Errorf("Remove with nothing stored: %v, %v", removed, err)
 	}
 }
 
@@ -99,11 +103,11 @@ func TestStoreEmptyFilesAreNoSignIn(t *testing.T) {
 func TestStoreSaveRemovesWhatTheNewSignInDoesNotHold(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
-	if err := store.Save(both, "https://one.example.test"); err != nil {
+	if _, _, err := store.Replace(both, "https://one.example.test"); err != nil {
 		t.Fatal(err)
 	}
 	next := SignIn{AuthKey: "oc_auth_next12345678_SECRET"}
-	if err := store.Save(next, "https://two.example.test"); err != nil {
+	if _, _, err := store.Replace(next, "https://two.example.test"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.Stored()
@@ -123,7 +127,7 @@ func TestStoreSaveRemovesWhatTheNewSignInDoesNotHold(t *testing.T) {
 func TestStoreNeverPairsAKeyWithAnotherAPI(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
-	if err := store.Save(both, "https://one.example.test"); err != nil {
+	if _, _, err := store.Replace(both, "https://one.example.test"); err != nil {
 		t.Fatal(err)
 	}
 	// A folder where the key file goes makes its rename fail, after the
@@ -132,7 +136,7 @@ func TestStoreNeverPairsAKeyWithAnotherAPI(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "api-key", "in-the-way"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(SignIn{APIKey: "oc_key_next12345678_SECRET"}, "https://two.example.test"); err == nil {
+	if _, _, err := store.Replace(SignIn{APIKey: "oc_key_next12345678_SECRET"}, "https://two.example.test"); err == nil {
 		t.Fatal("Save over a folder succeeded")
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "auth-key")); err == nil {
@@ -140,14 +144,14 @@ func TestStoreNeverPairsAKeyWithAnotherAPI(t *testing.T) {
 	}
 }
 
-func TestStoreDeleteLeavesNothing(t *testing.T) {
+func TestStoreRemoveLeavesNothing(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
-	if err := store.Save(both, testAPI); err != nil {
+	if _, _, err := store.Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Delete(); err != nil {
-		t.Fatalf("Delete: %v", err)
+	if removed, err := store.Remove(both); err != nil || !removed {
+		t.Fatalf("Remove: %v, %v", removed, err)
 	}
 	if left := files(t, dir); len(left) != 0 {
 		t.Fatalf("files left: %v", left)
@@ -171,7 +175,7 @@ func TestStoreEnvironmentIsTheWholeSignIn(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			store := NewStore(t.TempDir())
-			if err := store.Save(both, testAPI); err != nil {
+			if _, _, err := store.Replace(both, testAPI); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("ONECLI_API_KEY", tt.apiKey)
@@ -204,7 +208,7 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "api-key")
 	_ = os.WriteFile(path, []byte("oc_key_old123456789_SECRET"), 0o644)
-	if err := NewStore(dir).Save(SignIn{APIKey: testAPIKey}, testAPI); err != nil {
+	if _, _, err := NewStore(dir).Replace(SignIn{APIKey: testAPIKey}, testAPI); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -219,7 +223,7 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 // The credentials folder is made for its owner alone.
 func TestStoreMakesTheFolderPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
-	if err := NewStore(dir).Save(both, testAPI); err != nil {
+	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(dir)

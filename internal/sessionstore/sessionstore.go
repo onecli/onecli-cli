@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -325,18 +326,11 @@ func (s *Store) lock() (func(), error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating the credentials folder: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
+	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
 	if err != nil {
 		return nil, fmt.Errorf("locking the stored sessions: %w", err)
 	}
-	if err := lockFile(f); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("locking the stored sessions: %w", err)
-	}
-	return func() {
-		_ = unlockFile(f)
-		_ = f.Close()
-	}, nil
+	return release, nil
 }
 
 func (s *Store) path() string { return filepath.Join(s.dir, FileName) }

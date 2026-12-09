@@ -170,7 +170,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:1"); err != nil {
+	if _, _, err := store.Replace(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
 	if real.APIHost() != "http://127.0.0.1:1" {

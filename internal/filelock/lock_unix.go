@@ -1,6 +1,6 @@
 //go:build !windows
 
-package sessionstore
+package filelock
 
 import (
 	"os"
