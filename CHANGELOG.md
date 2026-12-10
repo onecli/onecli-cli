@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.0](https://github.com/onecli/onecli-cli/compare/v3.13.0...v3.14.0) (2026-12-10)
+
+
+### Features
+
+* remove access requests, and a Sign in group in the help ([#177](https://github.com/onecli/onecli-cli/issues/177)) ([af68d94](https://github.com/onecli/onecli-cli/commit/af68d94b8e7abcbfe462a27fa446766e91c9b188))
+
 ## [3.13.0](https://github.com/onecli/onecli-cli/compare/v3.12.0...v3.13.0) (2026-12-10)
 
 
