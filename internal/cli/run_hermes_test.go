@@ -19,7 +19,7 @@ func TestHermesPlaceholderEnv(t *testing.T) {
 	}
 
 	t.Run("only the vault's providers get a placeholder", func(t *testing.T) {
-		env := hermesPlaceholderEnv([]string{"HOME=/h"}, items)
+		env, _ := hermesPlaceholderEnv([]string{"HOME=/h"}, items)
 		if v, ok := envValue(env, "ANTHROPIC_API_KEY"); !ok || v != anthropicKeyPlaceholder {
 			t.Errorf("ANTHROPIC_API_KEY = %q, %v", v, ok)
 		}
@@ -32,16 +32,33 @@ func TestHermesPlaceholderEnv(t *testing.T) {
 	})
 
 	t.Run("a key already in the environment is kept", func(t *testing.T) {
-		env := hermesPlaceholderEnv([]string{"ANTHROPIC_API_KEY=sk-ant-real"}, items)
+		env, _ := hermesPlaceholderEnv([]string{"ANTHROPIC_API_KEY=sk-ant-real"}, items)
 		if v, _ := envValue(env, "ANTHROPIC_API_KEY"); v != "sk-ant-real" {
 			t.Errorf("ANTHROPIC_API_KEY = %q, want the one already set", v)
 		}
 	})
 
 	t.Run("a vault with no model provider sets nothing", func(t *testing.T) {
-		env := hermesPlaceholderEnv([]string{"HOME=/h"}, items[:1])
-		if len(env) != 1 {
-			t.Errorf("env = %v, want it unchanged", env)
+		env, dropped := hermesPlaceholderEnv([]string{"HOME=/h", "GEMINI_API_KEY=real"}, items[:1])
+		if len(env) != 2 || len(dropped) != 0 {
+			t.Errorf("env = %v, dropped = %v, want both unchanged", env, dropped)
+		}
+	})
+
+	t.Run("a leftover key for a provider the vault lacks is not passed on", func(t *testing.T) {
+		env, dropped := hermesPlaceholderEnv([]string{"HOME=/h", "GEMINI_API_KEY=real", "XAI_API_KEY="}, items)
+		if v, ok := envValue(env, "GEMINI_API_KEY"); ok {
+			t.Errorf("GEMINI_API_KEY = %q is still set", v)
+		}
+		if len(dropped) != 1 || dropped[0] != "GEMINI_API_KEY" {
+			t.Errorf("dropped = %v, want [GEMINI_API_KEY]", dropped)
+		}
+	})
+
+	t.Run("a second key name for a held provider blocks the placeholder", func(t *testing.T) {
+		env, _ := hermesPlaceholderEnv([]string{"ANTHROPIC_TOKEN=tok"}, items)
+		if v, ok := envValue(env, "ANTHROPIC_API_KEY"); ok {
+			t.Errorf("ANTHROPIC_API_KEY = %q, want none next to ANTHROPIC_TOKEN", v)
 		}
 	})
 }
@@ -186,5 +203,25 @@ func TestCheckHermesBackground(t *testing.T) {
 	}
 	if !strings.Contains(ce.msg, "skip OneCLI") || !strings.Contains(ce.action, "hermes gateway stop") {
 		t.Errorf("msg = %q, action = %q", ce.msg, ce.action)
+	}
+}
+
+func TestHermesLacksManagedLayer(t *testing.T) {
+	dir := t.TempDir()
+	if hermesLacksManagedLayer(dir) {
+		t.Error("an install we cannot see must not be called old")
+	}
+	src := filepath.Join(dir, "hermes-agent", "hermes_cli")
+	if err := os.MkdirAll(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !hermesLacksManagedLayer(dir) {
+		t.Error("source without managed_scope.py should be reported")
+	}
+	if err := os.WriteFile(filepath.Join(src, "managed_scope.py"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if hermesLacksManagedLayer(dir) {
+		t.Error("source with managed_scope.py should not be reported")
 	}
 }
