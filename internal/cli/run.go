@@ -1080,9 +1080,25 @@ func applyHermesGateway(out *output.Printer, env []string, baseDir, caPath, cont
 		out.Stderr("onecli: warning: Hermes Docker tool calls will NOT go through the OneCLI gateway: " +
 			"this Hermes version ignores the settings OneCLI passes. Run 'hermes update', or set terminal.backend to local.")
 	}
+	if msg := hermesDockerUnrouted(cfg.Terminal.Backend, containerProxyURL); msg != "" {
+		out.Stderr(msg)
+	}
 	sandboxEnv := hermesSandboxEnv(cfg, caPath, shimDir, containerProxyURL)
 	env = append(env, sandboxEnv...)
 	return applyHermesManagedDir(out, env, home, sandboxEnv)
+}
+
+// hermesDockerUnrouted returns the warning for a run whose Docker tool calls
+// have no gateway address to use, or "" when there is nothing to say. A run
+// on a sign-in reaches the gateway through a forwarder on this machine's
+// loopback, which a container cannot reach, so its containers get no proxy.
+func hermesDockerUnrouted(backend, containerProxyURL string) string {
+	if !strings.EqualFold(strings.TrimSpace(backend), "docker") || containerProxyURL != "" {
+		return ""
+	}
+	return "onecli: warning: Hermes Docker tool calls will NOT go through the OneCLI gateway: " +
+		"this run uses your sign-in, and a container cannot reach its local proxy. " +
+		"Run 'onecli connect' here first, or set terminal.backend to local."
 }
 
 // hermesSystemManagedDir is where Hermes looks for an administrator's managed

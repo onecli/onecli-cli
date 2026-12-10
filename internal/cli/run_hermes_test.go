@@ -225,3 +225,16 @@ func TestHermesLacksManagedLayer(t *testing.T) {
 		t.Error("source with managed_scope.py should not be reported")
 	}
 }
+
+// A signed-in run has no proxy address a container can reach: say so, and say
+// nothing when the tools run locally or the container has an address.
+func TestHermesDockerUnroutedWarnsOnlyWithoutAnAddress(t *testing.T) {
+	if msg := hermesDockerUnrouted(" Docker ", ""); !strings.Contains(msg, "will NOT go through") || !strings.Contains(msg, "onecli connect") {
+		t.Fatalf("docker with no address: got %q", msg)
+	}
+	for _, c := range [][2]string{{"docker", "http://x:y@gateway.example:10255"}, {"local", ""}, {"", ""}} {
+		if msg := hermesDockerUnrouted(c[0], c[1]); msg != "" {
+			t.Fatalf("backend %q, address %q: want no warning, got %q", c[0], c[1], msg)
+		}
+	}
+}
