@@ -1,5 +1,7 @@
 # OneCLI CLI
 
+[Website](https://onecli.sh) · [Docs](https://onecli.sh/docs) · [Pricing](https://onecli.sh/pricing)
+
 The command line for [OneCLI](https://onecli.sh): give AI agents your apps
 and keys without handing them the secrets. An agent gets an agent session:
 a token for chosen services of one vault, with an end date. Its calls go
