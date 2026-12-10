@@ -108,7 +108,7 @@ func newVaultsListCmd(f *Factory) *cobra.Command {
   onecli vaults list --fields id,name`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}
@@ -131,7 +131,7 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
   onecli vaults get <vault> --json`,
 		Args: exactArgs("<vault>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := f.ownerClient()
+			client, err := f.readerClient()
 			if err != nil {
 				return err
 			}

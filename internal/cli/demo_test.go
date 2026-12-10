@@ -357,7 +357,7 @@ func TestDemoStartRouteMissing(t *testing.T) {
 	h.fails(codeDemoNotOffered, exitcode.NotFound, "demo", "start")
 }
 
-// The demo is a preview: it is listed as one with the owner commands, its
+// The demo is a preview: it is listed as one with the commands that manage, its
 // help reads like every other command's, and its words never steer the
 // machine that holds the person's key into connecting itself.
 func TestDemoIsAListedPreview(t *testing.T) {
@@ -368,7 +368,7 @@ func TestDemoIsAListedPreview(t *testing.T) {
 	}
 	root := NewRootCmd(h.factory())
 	demo, _, err := root.Find([]string{"demo"})
-	if err != nil || demo.Name() != "demo" || demo.Hidden || demo.GroupID != groupOwner {
+	if err != nil || demo.Name() != "demo" || demo.Hidden || demo.GroupID != groupManage {
 		t.Fatalf("demo: %v", err)
 	}
 	for _, c := range append(demo.Commands(), demo) {

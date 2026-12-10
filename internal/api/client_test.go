@@ -471,3 +471,47 @@ func TestGatewayAddressReadsAgentEnv(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A key goes to the API it was made at and nowhere else. An answer that
+// points somewhere else (a redirect) is not followed, to another server
+// or to another address of the same one: Go's own policy would send the
+// key on to a subdomain, and to the same host on another port or scheme.
+// The error names where the API pointed, and a retried call is not sent
+// twice for it.
+func TestARedirectIsNeverFollowed(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		elsewhere.Add(1)
+		_, _ = w.Write([]byte(`{"data":[],"nextCursor":null}`))
+	})
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var calls atomic.Int32
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			http.Redirect(w, r, other.URL+"/v2/vaults?secret=in-the-query", status)
+		})
+		c := New(srv.URL, "oc_key_person_KEY123")
+		for name, call := range map[string]func() error{
+			"a read":           func() error { _, err := c.Keys(t.Context()); return err },
+			"a write":          func() error { return c.RevokeKey(t.Context(), "key_1", false) },
+			"a retried create": func() error { _, err := c.CreateVault(t.Context(), "Team"); return err },
+		} {
+			calls.Store(0)
+			err := call()
+			redirect, ok := errors.AsType[*RedirectError](err)
+			if !ok || redirect.From != srv.URL || redirect.To != other.URL {
+				t.Fatalf("%d, %s: err = %v", status, name, err)
+			}
+			if msg := err.Error(); !strings.Contains(msg, other.URL) || !strings.Contains(msg, "ONECLI_API_HOST") ||
+				strings.Contains(msg, "secret") || strings.Contains(msg, "oc_key_") {
+				t.Errorf("%d, %s: message = %q", status, name, msg)
+			}
+			if calls.Load() != 1 {
+				t.Errorf("%d, %s: the call was sent %d times", status, name, calls.Load())
+			}
+		}
+	}
+	if elsewhere.Load() != 0 {
+		t.Fatalf("%d calls followed a redirect", elsewhere.Load())
+	}
+}

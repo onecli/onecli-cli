@@ -15,9 +15,15 @@ func TestSessionsListAndGet(t *testing.T) {
 	// Live sessions unless --status says otherwise.
 	h.ok("sessions", "list")
 	l := h.list()
-	if len(l) != 1 || l[0]["id"] != "ses_1" || l[0]["vault_name"] != "Team" || l[0]["status"] != "live" ||
-		l[0]["service_count"] != 1.0 || l[0]["started_by"].(map[string]any)["key_name"] != "CLI" {
+	if len(l) != 2 || l[0]["id"] != "ses_1" || l[0]["vault_name"] != "Team" || l[0]["status"] != "live" ||
+		l[0]["service_count"] != 1.0 || l[0]["started_by"].(map[string]any)["key_name"] != "CLI" ||
+		l[0]["started_by"].(map[string]any)["by"] != "ada@example.com" {
 		t.Fatalf("sessions = %v", l)
+	}
+	// One an identity started names it, with the computer's person.
+	if got := string(mustJSON(t, l[1]["started_by"])); l[1]["id"] != "ses_4" ||
+		got != `{"by":"ada-mbp","identity":{"deleted":false,"id":"idn_2","kind":"computer","name":"ada-mbp","paused":false},"key_name":null,"person":"ada@example.com","via":"identity"}` {
+		t.Fatalf("started_by = %s", got)
 	}
 	if q := h.api.callsTo("GET /v2/agent-sessions")[0].Query; !strings.Contains(q, "status=live") || strings.Contains(q, "vault=") {
 		t.Fatalf("query = %s", q)
@@ -30,7 +36,7 @@ func TestSessionsListAndGet(t *testing.T) {
 		t.Fatalf("query = %s", q)
 	}
 	h.ok("sessions", "list", "--status", "all")
-	if q := h.api.callsTo("GET /v2/agent-sessions")[2].Query; strings.Contains(q, "status") || len(h.list()) != 2 {
+	if q := h.api.callsTo("GET /v2/agent-sessions")[2].Query; strings.Contains(q, "status") || len(h.list()) != 3 {
 		t.Fatalf("all: query %q, %s", q, h.stdout)
 	}
 	h.fails(exitcode.CodeValidation, exitcode.Error, "sessions", "list", "--status", "dead")
@@ -98,14 +104,21 @@ func TestAPausedSessionIsListedAndSaysWhy(t *testing.T) {
 	}
 }
 
-func TestPausedWordsNameThePersonOrNobody(t *testing.T) {
+// The session's own answer gives one reason for every starter. A person
+// who lists sessions reads the real one from the starter.
+func TestPausedWordsSayWhy(t *testing.T) {
+	const lost = " can no longer use this vault. It works again when they can."
 	for name, tt := range map[string]struct {
-		by   *api.SessionStarter
+		by   *sessionStarterOut
 		want string
 	}{
-		"a person":   {&api.SessionStarter{Person: new("Grace Hopper")}, "Grace Hopper can no longer use this vault. It works again when they can."},
-		"no person":  {&api.SessionStarter{Via: "key"}, "the person who started it can no longer use this vault. It works again when they can."},
-		"no starter": {nil, "the person who started it can no longer use this vault. It works again when they can."},
+		"a person":   {&sessionStarterOut{Person: new("Grace Hopper")}, "Grace Hopper" + lost},
+		"no person":  {&sessionStarterOut{Via: "key"}, "the person who started it" + lost},
+		"no starter": {nil, "the person who started it" + lost},
+		"a paused identity": {&sessionStarterOut{Via: "identity", Person: new("Grace Hopper"), Identity: &starterIdentityOut{Name: "ci-runner", Paused: true}},
+			"the identity ci-runner is paused. It works again when the identity is turned on."},
+		"a computer whose person lost the vault": {&sessionStarterOut{Via: "identity", Person: new("Grace Hopper"), Identity: &starterIdentityOut{Name: "grace-laptop"}},
+			"Grace Hopper" + lost},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := pausedWords(tt.by); got != tt.want {
@@ -512,5 +525,18 @@ func TestNameChecksSayTheirOwnLimit(t *testing.T) {
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("%s: %v, want %q", tc.what, err, tc.want)
 		}
+	}
+}
+
+// --identity keeps the sessions one identity started.
+func TestSessionsListByIdentity(t *testing.T) {
+	h := ownerHarness(t)
+	h.ok("sessions", "list", "--identity", "idn_1")
+	if c := h.api.callsTo("GET /v2/agent-sessions"); len(c) != 1 || !strings.Contains(c[0].Query, "identity=idn_1") {
+		t.Fatalf("calls = %+v", c)
+	}
+	e := h.fails(exitcode.CodeValidation, exitcode.Error, "sessions", "list", "--identity", "not an id")
+	if !strings.Contains(e.Error, "--identity") {
+		t.Fatalf("error = %q", e.Error)
 	}
 }

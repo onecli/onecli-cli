@@ -17,6 +17,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // forwarderRunConfig is the gateway configuration of a command run through
@@ -53,8 +54,8 @@ func runForwarderConfig(sess sessionstore.Session, proxyURL, handle string, with
 // session token or ids from this shell, since the command must not hold
 // one and they would name another session. A vault or a run's handle is
 // passed on only when cfg sets it.
-func sessionChildEnv(cfg *api.GatewayConfig, caPath string) []string {
-	env := childEnv(cfg, caPath, true)
+func (f *Factory) sessionChildEnv(cfg *api.GatewayConfig, caPath string) []string {
+	env := f.childEnv(cfg, caPath, true)
 	for _, k := range []string{sessionenv.TokenVar, sessionenv.SessionIDVar, sessionenv.VaultIDVar} {
 		env = stripKey(env, k)
 	}
@@ -75,8 +76,11 @@ func localProxyURL(password string, port uint16) string {
 // session alive: the session, the choices a replacement starts with, and
 // the secret of the run's handle (see run_session_calls.go).
 type forwarderSession struct {
-	Secret   string               `json:"secret"`
-	API      string               `json:"api"`
+	Secret string `json:"secret"`
+	API    string `json:"api"`
+	// KeyVar is the variable the run's key came from, "" for a stored
+	// sign-in (see sessionSource.keyVar).
+	KeyVar   string               `json:"key_var,omitempty"`
 	Ref      string               `json:"ref"`
 	Services []string             `json:"services"`
 	Sources  []string             `json:"sources,omitempty"`
@@ -96,15 +100,20 @@ func sessionForwarder(f *Factory, settings forwarderSettings) (*sessionSource, s
 	}
 	fs := *settings.Session
 	f.APIHost = func() string { return fs.API }
-	f.PersonKey = func() string { return settings.Key }
-	key, err := f.ownerKey()
+	// The key is the one the run started its session with, of either
+	// kind: its shape is checked again, since it crossed a pipe.
+	if validate.AuthKey(settings.Key) != nil {
+		if _, err := checkedAPIKey(settings.Key); err != nil {
+			return nil, "", "", err
+		}
+	}
+	src, err := f.newSessionSource(settings.Key, fs.Ref)
 	if err != nil {
 		return nil, "", "", err
 	}
-	src, err := f.newSessionSource(key, fs.Ref)
-	if err != nil {
-		return nil, "", "", err
-	}
+	// The helper's own environment holds no key: where the key came from
+	// is what its parent says.
+	src.keyVar = fs.KeyVar
 	src.own(fs.Services, fs.Name)
 	src.sources = fs.Sources
 	src.gateway = fs.Gateway
@@ -122,8 +131,9 @@ func (s *sessionSource) own(services []string, name string) {
 
 // spawnSessionForwarder starts the detached session helper for src, which
 // asks for a password, and returns its port. The session's token, the
-// password and the person's key reach the helper in its settings (see
-// forwarderSettings), never its environment or its arguments.
+// password and the key that started the session reach the helper in its
+// settings (see forwarderSettings), never its environment or its
+// arguments.
 func spawnSessionForwarder(src *sessionSource, sess sessionstore.Session, password, secret string) (uint16, error) {
 	return spawnForwarder(sessionForwarderFlag, sessionForwarderSettings(src, sess, password, secret))
 }
@@ -133,7 +143,7 @@ func spawnSessionForwarder(src *sessionSource, sess sessionstore.Session, passwo
 // (the services, the password managers, the name, the gateway).
 func sessionForwarderSettings(src *sessionSource, sess sessionstore.Session, password, secret string) forwarderSettings {
 	return forwarderSettings{Password: password, Key: src.key,
-		Session: &forwarderSession{Secret: secret, API: src.api, Ref: src.ref, Services: src.services, Sources: src.sources,
+		Session: &forwarderSession{Secret: secret, API: src.api, KeyVar: src.keyVar, Ref: src.ref, Services: src.services, Sources: src.sources,
 			Name: src.name, Gateway: src.gateway, Session: sess}}
 }
 

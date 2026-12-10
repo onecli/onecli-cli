@@ -7,6 +7,10 @@ session never comes back: start a new one. While it lives you can rename
 it, move its end date, and add or remove services. Its agent can only ask
 for those (see 'onecli requests').
 
+A session is started by an identity (this computer after 'onecli login',
+or the identity an auth key is of) or by a person's API key. An auth key
+sees, changes and ends the sessions its identity started, and no others.
+
 Usage:
   onecli sessions <command> [flags]
 

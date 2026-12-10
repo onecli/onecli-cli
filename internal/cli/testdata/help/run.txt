@@ -7,16 +7,21 @@ A person runs it once, to start the agent. Inside it, the agent uses
 'onecli exec' to send one command through the gateway.
 
 Signed in with 'onecli login' and no session connected here (or with
---vault), it starts an agent session for this run on a vault you can use,
-picked as for 'onecli exec': for all the vault's services, or the ones
---services names. The session is named for the command and this machine
-("claude · my-laptop"; a second one at the same time gets " 2", up to
-" 9"). It is kept alive while the agent runs and ends when it exits.
+--vault), it starts an agent session for this run on a vault the sign-in
+reaches, picked as for 'onecli exec': for all the vault's services, or
+the ones --services names. This computer's identity starts the session
+(you do, with an API key alone), and it is named for the command and this
+machine ("claude · my-laptop"; a second one at the same time gets " 2",
+up to " 9"). It is kept alive while the agent runs and ends when it exits.
+
+In a CI job or on a server there is no login: set ONECLI_AUTH_KEY to an
+auth key of an identity of the vault ('onecli identities create'), and
+'onecli run -- <agent>' is the whole job.
 
 The agent's proxy is a local one that adds the session's token; the agent
-never holds it, and never your key. Its own 'onecli status', 'services',
-'check', 'request' and 'exec' speak for this run's session, through the
-same local proxy.
+never holds it, and never a key of yours: not the auth key, not the API
+key. Its own 'onecli status', 'services', 'check', 'request' and 'exec'
+speak for this run's session, through the same local proxy.
 
 A program in the run that uses a OneCLI SDK: the agent holds no token
 there, so the SDK's session part cannot be used. Use the onecli commands.
@@ -24,9 +29,9 @@ Under --enforce nothing but the gateway is reachable, so an SDK cannot
 call the OneCLI API at all.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
-gateway, so no call can skip it, and where your OneCLI key cannot be
+gateway, so no call can skip it, and where your OneCLI keys cannot be
 read. Check that sandbox with 'onecli sandbox audit'. Without --enforce,
-the agent runs as you and can read your files, your OneCLI key among
+the agent runs as you and can read your files, your OneCLI keys among
 them.
 
 The sandbox walls the agent in. It does not wall others out: with

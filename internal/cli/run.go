@@ -86,16 +86,21 @@ A person runs it once, to start the agent. Inside it, the agent uses
 'onecli exec' to send one command through the gateway.
 
 Signed in with 'onecli login' and no session connected here (or with
---vault), it starts an agent session for this run on a vault you can use,
-picked as for 'onecli exec': for all the vault's services, or the ones
---services names. The session is named for the command and this machine
-("claude · my-laptop"; a second one at the same time gets " 2", up to
-" 9"). It is kept alive while the agent runs and ends when it exits.
+--vault), it starts an agent session for this run on a vault the sign-in
+reaches, picked as for 'onecli exec': for all the vault's services, or
+the ones --services names. This computer's identity starts the session
+(you do, with an API key alone), and it is named for the command and this
+machine ("claude · my-laptop"; a second one at the same time gets " 2",
+up to " 9"). It is kept alive while the agent runs and ends when it exits.
+
+In a CI job or on a server there is no login: set ONECLI_AUTH_KEY to an
+auth key of an identity of the vault ('onecli identities create'), and
+'onecli run -- <agent>' is the whole job.
 
 The agent's proxy is a local one that adds the session's token; the agent
-never holds it, and never your key. Its own 'onecli status', 'services',
-'check', 'request' and 'exec' speak for this run's session, through the
-same local proxy.
+never holds it, and never a key of yours: not the auth key, not the API
+key. Its own 'onecli status', 'services', 'check', 'request' and 'exec'
+speak for this run's session, through the same local proxy.
 
 A program in the run that uses a OneCLI SDK: the agent holds no token
 there, so the SDK's session part cannot be used. Use the onecli commands.
@@ -103,9 +108,9 @@ Under --enforce nothing but the gateway is reachable, so an SDK cannot
 call the OneCLI API at all.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
-gateway, so no call can skip it, and where your OneCLI key cannot be
+gateway, so no call can skip it, and where your OneCLI keys cannot be
 read. Check that sandbox with 'onecli sandbox audit'. Without --enforce,
-the agent runs as you and can read your files, your OneCLI key among
+the agent runs as you and can read your files, your OneCLI keys among
 them.
 
 The sandbox walls the agent in. It does not wall others out: with
@@ -307,9 +312,9 @@ func (c *runOptions) run(ctx context.Context) error {
 	// Node's one-time EnvHttpProxyAgent warning when NODE_USE_ENV_PROXY is set.
 	var env []string
 	if signedIn {
-		env = sessionChildEnv(cfg, caPath)
+		env = f.sessionChildEnv(cfg, caPath)
 	} else {
-		env = childEnv(cfg, caPath, true)
+		env = f.childEnv(cfg, caPath, true)
 	}
 	env = append(env, "ONECLI_GATEWAY=true")
 
@@ -350,7 +355,13 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = withCodexCA(env, caPath)
 		}
 		if agentFramework == "codex" {
-			maybeCreateCodexAuthStub(ctx, out, api.New(f.APIHost(), f.PersonKey()))
+			// The stub is read with a person's API key. A run that holds
+			// none uses the built-in one, and sends no call.
+			var stubs *api.Client
+			if f.SignIn().APIKey != "" {
+				stubs, _ = f.ownerClient()
+			}
+			maybeCreateCodexAuthStub(ctx, out, stubs)
 		}
 
 		// Agents that run tools in a Docker sandbox (e.g. Hermes) don't inherit
@@ -450,12 +461,12 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 	// Strip keys the server provides + CA trust keys we inject locally.
 	// This prevents stale inherited values (e.g. a corporate HTTPS_PROXY)
 	// from shadowing the gateway values: POSIX getenv returns the first match.
-	stripKeys := make(map[string]struct{}, len(serverEnv)+len(caTrustKeys))
+	dropped := make(map[string]struct{}, len(serverEnv)+len(caTrustKeys))
 	for k := range serverEnv {
-		stripKeys[k] = struct{}{}
+		dropped[k] = struct{}{}
 	}
 	for _, k := range caTrustKeys {
-		stripKeys[k] = struct{}{}
+		dropped[k] = struct{}{}
 	}
 
 	out := make([]string, 0, len(current)+len(serverEnv)+6)
@@ -465,7 +476,7 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 			out = append(out, kv)
 			continue
 		}
-		if _, drop := stripKeys[before]; drop {
+		if _, drop := dropped[before]; drop {
 			continue
 		}
 		out = append(out, kv)
@@ -849,7 +860,8 @@ func codexAuthStub() string {
 
 // maybeCreateCodexAuthStub creates ~/.codex/auth.json with onecli-managed
 // placeholder values if the file does not already exist. Fetches the latest
-// stub from the API; falls back to the embedded constant.
+// stub from the API. With no client (nil), or when the call fails, it
+// falls back to the embedded constant.
 func maybeCreateCodexAuthStub(ctx context.Context, out *output.Printer, client *api.Client) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -861,8 +873,10 @@ func maybeCreateCodexAuthStub(ctx context.Context, out *output.Printer, client *
 	}
 
 	content := codexAuthStub()
-	if stub, err := client.GetCredentialStub(ctx, "codex"); err == nil && stub.Content != "" {
-		content = stub.Content
+	if client != nil {
+		if stub, err := client.GetCredentialStub(ctx, "codex"); err == nil && stub.Content != "" {
+			content = stub.Content
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(authPath), 0o750); err != nil {

@@ -3,62 +3,87 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"syscall"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
 )
 
-// keyFDVar names the descriptor a re-started onecli reads the person's
-// key from (see keepKeyOutOfProcessEnv). Its value is a number, never a
-// secret.
+// keyFDVar names the descriptor a re-started onecli reads its keys from
+// (see keepKeyOutOfProcessEnv). Its value is a number, never a secret.
 const keyFDVar = "ONECLI_KEY_FD"
 
-// maxHandedKey bounds what is read from the descriptor.
-const maxHandedKey = 4096
+// maxHandedKeys bounds what is written to and read from the descriptor.
+const maxHandedKeys = 8192
 
-// keepKeyOutOfProcessEnv keeps the person's key out of what other
+// keepKeyOutOfProcessEnv keeps the keys of this run out of what other
 // processes can read of this one. A process's first environment stays
 // readable by every process of the same user for as long as it lives
 // (/proc/<pid>/environ on Linux, sysctl KERN_PROCARGS2 on macOS), and
-// unsetting the variable later does not change that. So a command that
+// unsetting a variable later does not change that. So a command that
 // `onecli exec` starts, which gets no key in its own environment, could
-// still read the key from its parent, this process.
+// still read one from its parent, this process.
 //
-// When the key comes in ONECLI_API_KEY, onecli therefore starts itself
-// again, once, with the variable gone, and hands itself the key through a
-// pipe. The new process puts it back in its own memory only: a variable
-// set after a process started is in no place another process can read.
+// When a key comes in a variable of config.KeyVars, onecli therefore
+// starts itself again, once, with those variables gone, and hands itself
+// the keys through a pipe. The new process keeps them in its own memory
+// only (config.TakeKeysFromEnv), which no other process can read and no
+// process it starts inherits.
 //
-// It cannot hide the key from a shell further up that still holds the
+// It cannot hide a key from a shell further up that still holds the
 // variable: that is the caller's to keep (see help topic "environment").
 // When the re-start fails, onecli says so on stderr and goes on as it
-// was started.
+// was started. Either way the variables leave this process's environment
+// here, so nothing it starts inherits a key.
 func keepKeyOutOfProcessEnv() {
 	if fd := os.Getenv(keyFDVar); fd != "" {
 		_ = os.Unsetenv(keyFDVar)
-		takeHandedKey(fd)
+		config.TakeKeysFromEnv(takeHandedKeys(fd))
 		return
 	}
-	key := os.Getenv(config.APIKeyVar)
-	if key == "" {
+	defer config.TakeKeysFromEnv(nil, nil)
+	keys := map[string]string{}
+	for _, name := range config.KeyVars {
+		if v := os.Getenv(name); v != "" {
+			keys[name] = v
+		}
+	}
+	if len(keys) == 0 {
 		return
 	}
-	if err := restartWithoutKey(key); err != nil {
-		// Never silent: the key is still where a command can read it.
-		fmt.Fprintln(os.Stderr, "onecli: warning: could not take "+config.APIKeyVar+" out of this process's environment ("+
+	if err := restartWithoutKeys(keys); err != nil {
+		// Never silent: the keys are still where a command can read them.
+		fmt.Fprintln(os.Stderr, "onecli: warning: could not take "+keyVarNames(keys)+" out of this process's environment ("+
 			err.Error()+"). A command onecli starts can read the key from it.")
 	}
 }
 
-// restartWithoutKey replaces this process with itself, the key variable
-// gone and the key on a pipe. It returns only when that failed.
-func restartWithoutKey(key string) error {
-	if len(key) > maxHandedKey {
+// keyVarNames names the variables of keys, in the order of config.KeyVars.
+func keyVarNames(keys map[string]string) string {
+	var names []string
+	for _, name := range config.KeyVars {
+		if _, ok := keys[name]; ok {
+			names = append(names, name)
+		}
+	}
+	return strings.Join(names, " and ")
+}
+
+// restartWithoutKeys replaces this process with itself, the key variables
+// gone and the keys (variable to value) on a pipe. It returns only when
+// that failed.
+func restartWithoutKeys(keys map[string]string) error {
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxHandedKeys {
 		return errors.New("the key is too long")
 	}
 	self, err := os.Executable()
@@ -70,7 +95,7 @@ func restartWithoutKey(key string) error {
 		return err
 	}
 	defer func() { _ = r.Close() }()
-	_, werr := w.WriteString(key)
+	_, werr := w.Write(data)
 	if cerr := w.Close(); werr != nil || cerr != nil {
 		return errors.Join(werr, cerr)
 	}
@@ -78,40 +103,51 @@ func restartWithoutKey(key string) error {
 	if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, r.Fd(), syscall.F_SETFD, 0); errno != 0 {
 		return errno
 	}
-	env := append(stripKey(os.Environ(), config.APIKeyVar), keyFDVar+"="+strconv.Itoa(int(r.Fd())))
+	env := append(config.WithoutKeys(os.Environ()), keyFDVar+"="+strconv.Itoa(int(r.Fd())))
 	return syscall.Exec(self, os.Args, env)
 }
 
-// takeHandedKey reads the key from the descriptor fd names, closes it,
-// and sets it for this process. A key that could not be read is said:
-// the command would otherwise only say nobody is signed in.
-func takeHandedKey(fd string) {
-	key, err := readHandedKey(fd)
+// takeHandedKeys reads the keys from the descriptor fd names and closes
+// it. Keys that could not be read are said, and returned as lost: the run
+// then has no sign-in at all (config.EnvKeysLost).
+func takeHandedKeys(fd string) (map[string]string, error) {
+	keys, err := readHandedKeys(fd)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "onecli: warning: could not read "+config.APIKeyVar+" back after taking it out of the environment ("+
-			err.Error()+"): this run has no key")
-		return
+		fmt.Fprintln(os.Stderr, "onecli: warning: could not read the key back after taking it out of the environment ("+
+			err.Error()+"): this run has no key, and uses no stored one")
+		return nil, err
 	}
-	_ = os.Setenv(config.APIKeyVar, key)
+	return keys, nil
 }
 
-// readHandedKey reads the key from the descriptor fd names and closes it.
-func readHandedKey(fd string) (string, error) {
+// readHandedKeys reads the keys from the descriptor fd names and closes
+// it. Only the variables of config.KeyVars are taken from it.
+func readHandedKeys(fd string) (map[string]string, error) {
 	n, err := strconv.Atoi(fd)
 	if err != nil || n < 3 {
-		return "", errors.New(keyFDVar + " does not name a descriptor")
+		return nil, errors.New(keyFDVar + " does not name a descriptor")
 	}
 	f := os.NewFile(uintptr(n), "onecli-key")
 	if f == nil {
-		return "", errors.New(keyFDVar + " does not name a descriptor")
+		return nil, errors.New(keyFDVar + " does not name a descriptor")
 	}
 	defer func() { _ = f.Close() }()
-	key, err := io.ReadAll(io.LimitReader(f, maxHandedKey))
+	data, err := io.ReadAll(io.LimitReader(f, maxHandedKeys))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(key) == 0 {
-		return "", errors.New("nothing was handed over")
+	var handed map[string]string
+	if err := json.Unmarshal(data, &handed); err != nil {
+		return nil, errors.New("nothing that can be read was handed over")
 	}
-	return string(key), nil
+	keys := map[string]string{}
+	for _, name := range config.KeyVars {
+		if v := handed[name]; v != "" {
+			keys[name] = v
+		}
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("nothing was handed over")
+	}
+	return keys, nil
 }

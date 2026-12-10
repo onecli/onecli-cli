@@ -19,7 +19,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 const (
@@ -109,18 +111,22 @@ func (s Session) Check() error {
 	return nil
 }
 
-// TokenID is the id inside a key, oc_key_<id>_<secret>, or "" when the
-// key does not have that shape. It names the key without its secret.
+// TokenID is the id inside a key, or "" when the key does not have that
+// shape. It names the key without its secret, so an identity's shared
+// session is filed and found like a person's.
 func TokenID(key string) string {
-	rest, ok := strings.CutPrefix(key, "oc_key_")
-	if !ok {
-		return ""
+	for _, prefix := range validate.KeyPrefixes {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		id, _, ok := strings.Cut(rest, "_")
+		if !ok {
+			return ""
+		}
+		return id
 	}
-	id, _, ok := strings.Cut(rest, "_")
-	if !ok {
-		return ""
-	}
-	return id
+	return ""
 }
 
 // Store is the sessions file in one folder.
@@ -309,51 +315,22 @@ func (s *Store) write(f file) error {
 	if err != nil {
 		return fmt.Errorf("encoding the stored sessions: %w", err)
 	}
-	return writeFile(s.dir, FileName, data)
-}
-
-// lock takes the exclusive lock beside the sessions file, waiting for it.
-func (s *Store) lock() (func(), error) {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return nil, fmt.Errorf("creating the credentials folder: %w", err)
-	}
-	f, err := os.OpenFile(filepath.Join(s.dir, lockName), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("locking the stored sessions: %w", err)
-	}
-	if err := lockFile(f); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("locking the stored sessions: %w", err)
-	}
-	return func() {
-		_ = unlockFile(f)
-		_ = f.Close()
-	}, nil
-}
-
-func (s *Store) path() string { return filepath.Join(s.dir, FileName) }
-
-// writeFile writes name in dir whole, mode 0600, under a temporary name
-// then renamed, so it is never seen half written or with a looser mode.
-func writeFile(dir, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, name+".*")
-	if err != nil {
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("writing the stored sessions: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+	if err := filelock.WriteFile(s.dir, FileName, data); err != nil {
 		return fmt.Errorf("writing the stored sessions: %w", err)
 	}
 	return nil
 }
+
+// lock takes the exclusive lock beside the sessions file, waiting for it.
+func (s *Store) lock() (func(), error) {
+	if err := filelock.PrivateDir(s.dir); err != nil {
+		return nil, fmt.Errorf("creating the credentials folder: %w", err)
+	}
+	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
+	if err != nil {
+		return nil, fmt.Errorf("locking the stored sessions: %w", err)
+	}
+	return release, nil
+}
+
+func (s *Store) path() string { return filepath.Join(s.dir, FileName) }

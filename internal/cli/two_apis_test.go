@@ -291,7 +291,7 @@ func TestAKeyAndATokenPickTheSameAPI(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Save(testKey, "http://127.0.0.1:5"); err != nil {
+			if _, _, err := store.Replace(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:5"); err != nil {
 				t.Fatal(err)
 			}
 		}, want: "http://127.0.0.1:5"},

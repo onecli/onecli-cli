@@ -223,23 +223,23 @@ func (o *connectOptions) run(ctx context.Context) error {
 				ExpiresAt: self.ExpiresAt, Gateway: self.Gateway, Token: token}, nil
 		}
 	case o.Vault != "":
-		// With the person's own key, on a vault named by id, name or slug.
-		owner, err := f.ownerClient()
+		// With this computer's sign-in, on a vault named by id, name or slug.
+		starter, err := f.starterClient()
 		if err != nil {
 			return err
 		}
-		vaultID, err := resolveVaultID(ctx, owner, o.Vault)
+		vaultID, err := resolveVaultID(ctx, starter, o.Vault)
 		if err != nil {
 			return err
 		}
 		in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name,
 			Runtime: f.detectRuntime(), Kind: f.agentKind(o.Kind)}
 		if len(o.Services) > 0 {
-			if in.Services, err = resolveServiceIDs(ctx, owner, vaultID, o.Services); err != nil {
+			if in.Services, err = resolveServiceIDs(ctx, starter, vaultID, o.Services); err != nil {
 				return err
 			}
 		}
-		if in.SourceIDs, _, err = resolveSourceIDs(ctx, owner, vaultID, o.Sources); err != nil {
+		if in.SourceIDs, _, err = resolveSourceIDs(ctx, starter, vaultID, o.Sources); err != nil {
 			return err
 		}
 		life.apply(&in.ExpiresIn, &in.NoExpiry)
@@ -250,7 +250,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 			return f.Printer().DryRun("Would start an agent session with your sign-in and write agent.env (mode 0600)", files)
 		}
 		start = func(ctx context.Context) (sessionapi.Session, error) {
-			got, err := owner.StartSession(ctx, in)
+			got, err := starter.StartSession(ctx, in)
 			if err != nil {
 				return sessionapi.Session{}, namedSessionFail(err)
 			}

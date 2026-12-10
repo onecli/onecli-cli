@@ -263,20 +263,23 @@ func (l sessionLife) apply(expiresIn *int, noExpiry *bool) {
 // parseLife reads a length of time: Go's units (90s, 30m, 12h) and whole
 // days (7d). It must be within the server's limits.
 func parseLife(s string) (time.Duration, error) {
-	d, err := parseLength(s)
+	d, err := parseLength(s, maxLengthDays)
 	if err != nil || d < minSessionLife || d > maxSessionLife {
 		return 0, validationErr("invalid --for: give a length of time like 30m, 12h or 7d, from 5 minutes to 90 days")
 	}
 	return d, nil
 }
 
-// parseLength reads a length of time with no limits of its own: Go's
-// units, and whole days up to 90.
-func parseLength(s string) (time.Duration, error) {
+// maxLengthDays is the most days a session's length is written in.
+const maxLengthDays = 90
+
+// parseLength reads a length of time as every --for takes it: Go's units
+// (30m, 12h), and whole days (7d) up to maxDays. It has no other limit.
+func parseLength(s string, maxDays int) (time.Duration, error) {
 	if days, ok := strings.CutSuffix(s, "d"); ok {
 		n, err := strconv.Atoi(days)
-		if err != nil || n < 1 || n > 90 {
-			return 0, errors.New("not a number of days from 1 to 90")
+		if err != nil || n < 1 || n > maxDays {
+			return 0, errors.New("not a number of days from 1 to " + strconv.Itoa(maxDays))
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}

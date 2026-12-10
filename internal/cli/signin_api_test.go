@@ -70,7 +70,7 @@ func (p *personAPI) calls() int {
 func realHosts(h *harness) *Factory {
 	f := h.factory()
 	real := NewFactory("test")
-	f.APIHost, f.PersonKey, f.SessionAPI = real.APIHost, real.PersonKey, real.SessionAPI
+	f.APIHost, f.SignIn, f.SessionAPI = real.APIHost, real.SignIn, real.SessionAPI
 	return f
 }
 
@@ -97,7 +97,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := store.StoredAPIHost(); got != a.srv.URL {
+	if _, got, _ := store.Read(); got != a.srv.URL {
 		t.Fatalf("the sign-in recorded the API %q, want %q", got, a.srv.URL)
 	}
 	dir, _ := config.CredentialsDir()
@@ -144,7 +144,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 	if last != "DELETE /v2/me/key Bearer "+keyA {
 		t.Fatalf("the old key was not revoked at its own API: last call there was %q", last)
 	}
-	if got := store.StoredAPIHost(); got != b.srv.URL {
+	if _, got, _ := store.Read(); got != b.srv.URL {
 		t.Fatalf("after the second sign-in the API recorded is %q", got)
 	}
 
@@ -162,6 +162,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 // leaves the hosted default.
 func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	sessionHome(t)
+	// A run reads the stored sign-in once: each step is a run of its own.
 	real := NewFactory("test")
 	if got := real.APIHost(); got != hostedAPI {
 		t.Fatalf("nothing is stored and nothing is named, yet the API is %q", got)
@@ -170,9 +171,10 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Save(testKey, "http://127.0.0.1:1"); err != nil {
+	if _, _, err := store.Replace(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
+	real = NewFactory("test")
 	if real.APIHost() != "http://127.0.0.1:1" {
 		t.Fatalf("host %q", real.APIHost())
 	}
@@ -181,12 +183,13 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "api-host")); err != nil {
 		t.Fatal(err)
 	}
+	real = NewFactory("test")
 	if got := real.APIHost(); got != hostedAPI {
 		t.Fatalf("a key with no API recorded names an API: %q", got)
 	}
 	// And it is not used: nothing says which API it is for, so it is
 	// sent nowhere, and the person is told to sign in again.
-	if real.PersonKey() != "" {
+	if !real.SignIn().Empty() {
 		t.Fatal("a key with no API recorded is still used")
 	}
 	h := newHarness(t)
@@ -198,7 +201,7 @@ func TestASignInThatRecordsItsAPINamesOne(t *testing.T) {
 	}
 	// ONECLI_API_KEY is not a stored sign-in: it is used as it is.
 	t.Setenv(config.APIKeyVar, testKey)
-	if real.PersonKey() != testKey {
+	if real.SignIn().APIKey != testKey {
 		t.Fatal("a key in the variable is not used")
 	}
 }

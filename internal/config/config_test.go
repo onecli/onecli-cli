@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/update"
@@ -54,6 +55,13 @@ func TestAPIKeyFromEnv(t *testing.T) {
 	t.Setenv("ONECLI_API_KEY", "oc_envkey")
 	if got := APIKeyFromEnv(); got != "oc_envkey" {
 		t.Errorf("APIKeyFromEnv() = %q, want oc_envkey", got)
+	}
+}
+
+func TestAuthKeyFromEnv(t *testing.T) {
+	t.Setenv("ONECLI_AUTH_KEY", "oc_auth_envkey")
+	if got := AuthKeyFromEnv(); got != "oc_auth_envkey" {
+		t.Errorf("AuthKeyFromEnv() = %q, want oc_auth_envkey", got)
 	}
 }
 
@@ -238,5 +246,69 @@ func TestAPIHostNamed(t *testing.T) {
 	}
 	if !APIHostNamed() || APIHost() != "http://127.0.0.1:2" {
 		t.Fatalf("the config file names an API: named %v, host %q", APIHostNamed(), APIHost())
+	}
+}
+
+// The keys leave the process's environment as it starts, so nothing it
+// starts inherits one, and the run goes on answering with them from its
+// memory. Keys an earlier onecli handed over stand in for a variable
+// that is gone, and a variable set since wins.
+func TestTakeKeysFromEnvMovesThemToMemory(t *testing.T) {
+	t.Setenv(APIKeyVar, "oc_key_in_the_env")
+	t.Setenv(AuthKeyVar, "")
+	t.Cleanup(func() { TakeKeysFromEnv(nil, nil) })
+	TakeKeysFromEnv(map[string]string{AuthKeyVar: "oc_auth_handed_over", "OTHER": "not a key"}, nil)
+	for _, name := range KeyVars {
+		if _, set := os.LookupEnv(name); set {
+			t.Errorf("%s is still in the environment", name)
+		}
+	}
+	if APIKeyFromEnv() != "oc_key_in_the_env" || AuthKeyFromEnv() != "oc_auth_handed_over" || KeyFromEnv("OTHER") != "" {
+		t.Fatalf("after the keys were taken: API key %q, auth key %q", APIKeyFromEnv(), AuthKeyFromEnv())
+	}
+	t.Setenv(APIKeyVar, "oc_key_set_since")
+	if got := APIKeyFromEnv(); got != "oc_key_set_since" {
+		t.Errorf("a variable set since does not win: %q", got)
+	}
+	if got := EnvKeysLost(); got != "" {
+		t.Errorf("keys that were taken read as lost: %q", got)
+	}
+}
+
+// Keys that could not be read back are said as lost, with the reason, and
+// none is held. Taking them again clears it.
+func TestTakeKeysFromEnvSaysKeysItLost(t *testing.T) {
+	t.Setenv(APIKeyVar, "")
+	t.Setenv(AuthKeyVar, "")
+	t.Cleanup(func() { TakeKeysFromEnv(nil, nil) })
+	TakeKeysFromEnv(nil, errors.New("nothing was handed over"))
+	if got := EnvKeysLost(); got != "nothing was handed over" {
+		t.Fatalf("EnvKeysLost = %q", got)
+	}
+	if APIKeyFromEnv() != "" || AuthKeyFromEnv() != "" {
+		t.Fatal("a key is held though the keys were lost")
+	}
+	TakeKeysFromEnv(nil, nil)
+	if got := EnvKeysLost(); got != "" {
+		t.Fatalf("EnvKeysLost after a clean take = %q", got)
+	}
+}
+
+// Another process's environment holds no key: not the variables that
+// name one, and not a copy of a key under any other name, whether the
+// key came in a variable or is held from somewhere else.
+func TestWithoutKeysDropsEveryCopyOfAKey(t *testing.T) {
+	const envKey, held = "oc_key_in_the_env", "oc_auth_held_in_memory"
+	got := WithoutKeys([]string{
+		"TERM=xterm",
+		APIKeyVar + "=" + envKey,
+		AuthKeyVar + "=",
+		"MY_COPY=" + envKey,
+		"A_URL=https://user:" + held + "@example.com",
+		"EMPTY=",
+		"LANG=C",
+	}, held, "")
+	if want := []string{"TERM=xterm", "EMPTY=", "LANG=C"}; !slices.Equal(got, want) {
+		t.Fatalf("WithoutKeys = %q, want %q", got, want)
 	}
 }

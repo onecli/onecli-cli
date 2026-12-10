@@ -63,7 +63,7 @@ func (c *Client) BaseURL() string { return c.baseURL }
 // this CLI does (api.Transport): a company proxy is used, the gateway
 // never is.
 func newHTTPClient() *http.Client {
-	return &http.Client{Timeout: 30 * time.Second, Transport: clientid.Wrap(api.Transport())}
+	return &http.Client{Timeout: 30 * time.Second, Transport: clientid.Wrap(api.Transport()), CheckRedirect: api.NoRedirect}
 }
 
 // Error is a /v2 error answer: {"error":{"code","message","details"}}.
@@ -230,6 +230,9 @@ func (c *Client) networkError(err error) error {
 	host := c.baseURL
 	if u, e := url.Parse(c.baseURL); e == nil && u.Host != "" {
 		host = u.Host
+	}
+	if redirect, ok := errors.AsType[*api.RedirectError](err); ok {
+		return redirect
 	}
 	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Timeout() {
 		return fmt.Errorf("the request to %s timed out", host)

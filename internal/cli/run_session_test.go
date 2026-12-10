@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -109,7 +110,7 @@ func TestHeldRunConfigMatchesAgentEnv(t *testing.T) {
 			t.Fatalf("%s must be set from the combined bundle, not agent.env", k)
 		}
 	}
-	env := childEnv(cfg, "/tmp/bundle.pem", true)
+	env := NewFactory("test").childEnv(cfg, "/tmp/bundle.pem", true)
 	for _, want := range []string{"SSL_CERT_FILE=/tmp/bundle.pem", "PGSSLROOTCERT=/tmp/bundle.pem", "NODE_USE_ENV_PROXY=1"} {
 		if !slices.Contains(env, want) {
 			t.Fatalf("child env lacks %s", want)
@@ -187,7 +188,7 @@ func TestRunOwnsAShortSessionAndEndsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	keyless := h.factory()
-	keyless.PersonKey = func() string { return "" }
+	keyless.SignIn = func() auth.SignIn { return auth.SignIn{} }
 	fwd, password, secret, err := sessionForwarder(keyless, settings)
 	if err != nil || password != "pw" || secret != "SECRET" {
 		t.Fatalf("forwarder: %v", err)
@@ -234,5 +235,54 @@ func TestRunDryRunWithASignIn(t *testing.T) {
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "run", "--vault", "Production", "--services", "nope", "--", "sh")
 	if s.count() != 0 {
 		t.Fatal("a session started for a service the vault lacks")
+	}
+}
+
+// With an auth key, a run and an exec start their sessions as the
+// identity: the auth key starts and ends them, and the API key beside it
+// is used for none of that. With an API key alone, the API key starts
+// them, as it did before identities.
+func TestTheAuthKeyStartsTheSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, authKey, starter string
+	}{
+		{name: "both keys", key: testKey, authKey: testAuthKey, starter: testAuthKey},
+		{name: "an auth key alone", authKey: testAuthKey, starter: testAuthKey},
+		{name: "an API key alone", key: testKey, starter: testKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := sessionHarness(t, sessionVaults[:1])
+			h.key, h.authKey = tc.key, tc.authKey
+			h.ok("exec", "--", "true")
+			c := &runOptions{f: h.factory(), Args: []string{"claude"}}
+			src, err := c.runSource(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess, err := src.Session(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(s.starters) != 2 || s.starters[0] != tc.starter || s.starters[1] != tc.starter {
+				t.Fatalf("started with %q, want %q", s.starters, tc.starter)
+			}
+			// The run's helper is handed that one key, and ends the
+			// session with it.
+			if src.key != tc.starter {
+				t.Fatalf("the run's source holds another key")
+			}
+			src.end(t.Context())
+			if len(s.ended) != 1 || s.ended[0] != sess.SessionID {
+				t.Fatalf("ended %v", s.ended)
+			}
+			// Every call that starts, changes or ends a session is the
+			// starter's. (A read of the vaults is the API key's, when
+			// there is one.)
+			for _, call := range h.api.allCalls() {
+				if strings.HasPrefix(call.Path, "/v2/agent-sessions") && call.Auth != "Bearer "+tc.starter {
+					t.Fatalf("%s %s carried another key", call.Method, call.Path)
+				}
+			}
+		})
 	}
 }

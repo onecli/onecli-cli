@@ -165,6 +165,8 @@ func TestTokenID(t *testing.T) {
 		"oc_key_abc123_SECRETPART": "abc123",
 		"oc_key_person_KEY123":     "person",
 		"oc_key_nosecret":          "",
+		"oc_auth_def456_SECRET":    "def456",
+		"oc_auth_nosecret":         "",
 		"oc_agent_x_y":             "",
 		"":                         "",
 	} {

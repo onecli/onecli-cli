@@ -52,6 +52,10 @@ onecli vaults list                   # your vaults
 onecli run --vault Production -- claude
 ```
 
+`login` makes this computer an identity of yours and stores two keys: an
+auth key, which starts agent sessions as this computer, and an API key,
+which manages. `onecli login --use-only` keeps the auth key alone.
+
 `run` starts an agent session for that run, for all the vault's services
 (`--services github,Stripe` picks some), keeps it alive while the agent
 runs, and ends it when the agent exits. A password manager paired with the
@@ -104,18 +108,19 @@ onecli disconnect                End this agent session
 ```
 
 Signed in with `onecli login` and with no session connected here, `status`,
-`services`, `check` and `exec` use a short agent session your sign-in
-starts on a vault you can use (`--vault`, `ONECLI_VAULT`, or
-`onecli vaults use`). `onecli logout` ends it.
+`services`, `check` and `exec` use a short agent session this computer's
+identity starts (you do, with an API key alone) on a vault it reaches
+(`--vault`, `ONECLI_VAULT`, or `onecli vaults use`). `onecli logout` ends
+it.
 
 `onecli run` with your sign-in starts a session for that run alone, for
 all the vault's services or the ones `--services` names. The agent it
 starts gets a local proxy and a local address for its own `onecli`
-commands (`ONECLI_RUN_SESSION`): never the session's token, and never
-your key. Inside the run, `onecli status`, `services`, `check`, `request`
-and `exec` speak for that run's session. `onecli connect` is refused
-there: the run has its own agent session, and `onecli request` asks your
-person for another service.
+commands (`ONECLI_RUN_SESSION`): never the session's token, and never a
+key: not the auth key, not the API key. Inside the run, `onecli status`,
+`services`, `check`, `request` and `exec` speak for that run's session.
+`onecli connect` is refused there: the run has its own agent session,
+and `onecli request` asks your person for another service.
 
 Inside `onecli run` the agent holds no token, so the session part of a
 OneCLI SDK cannot be used there: use the onecli commands. Under
@@ -123,9 +128,9 @@ OneCLI SDK cannot be used there: use the onecli commands. Under
 the OneCLI API at all.
 
 With `--enforce`, the agent runs in an OS sandbox whose only way out is
-the gateway, and where your OneCLI key cannot be read. Without
+the gateway, and where your OneCLI keys cannot be read. Without
 `--enforce`, the agent runs as you and can read your files, your OneCLI
-key among them.
+keys among them.
 
 The sandbox walls the agent in. It does not wall others out: with
 `--enforce` the agent's way out is a local port with no password, so
@@ -137,17 +142,76 @@ With `--enforce` over an agent session this place already holds (after
 `services`, `check`, `request`) cannot reach a OneCLI API at this
 machine's own address. Its calls through the gateway work.
 
-**Owner commands**, after `onecli login`:
+**Identity commands** start agent sessions. They use this computer's
+sign-in (`onecli login`), or an auth key in `ONECLI_AUTH_KEY`:
 
 ```
 onecli login | logout | whoami
-onecli vaults list | get | create | rename | delete | use
-onecli vaults services list | get | add | rename | move | delete
+onecli run -- <command>
 onecli sessions list | get | create | rename | extend | end
 onecli sessions services add <session> <service> | remove <session> <service>
+```
+
+**Manage OneCLI**, as a person signed in with `onecli login`:
+
+```
+onecli vaults list | get | create | rename | delete | use
+onecli vaults services list | get | add | rename | move | delete
+onecli identities list | get | create | update | pause | resume | delete
+onecli identities keys list <identity> | create <identity> | revoke <identity> <key>
 onecli requests list | allow | deny
 onecli keys list | get | revoke
 ```
+
+## Identities and auth keys
+
+An identity is what starts agent sessions: a CI job, a server, a computer.
+It holds auth keys (`oc_auth_...`), and an auth key does one thing: it
+starts agent sessions on the vaults its identity reaches, and changes and
+ends the sessions it started. It manages nothing. A person's API key
+(`oc_key_...`) manages.
+
+There are two kinds of identity. A **computer** is made by `onecli login`
+on it, and reaches the vaults its person can use. A **vault** identity is
+made for one vault, for a place with no person at it:
+
+```bash
+onecli identities create --vault Production --name ci-runner   # prints its auth key once
+```
+
+The key is printed once. Put it in the job's or the server's secret
+store, set `ONECLI_AUTH_KEY` from there, and run, with nothing else set
+up:
+
+```bash
+onecli run -- claude
+```
+
+or store it, read from standard input (a key is never an argument):
+
+```bash
+onecli login --auth-key - < key-file
+```
+
+An auth key always ends (90 days unless `--for` says otherwise, in whole
+days like `--for 30d`, at most `365d`). An identity holds several at
+once, so a key is replaced with no downtime: `onecli identities keys
+create`, switch, `keys revoke`.
+`onecli identities pause <identity>` stops an identity and its sessions at
+once, and `resume` brings the same keys and sessions back.
+
+Which key a command uses, of the ones the run holds:
+
+| The command | Uses |
+|-------------|------|
+| Starts an agent session (`run`, `exec`, `sessions create`, `connect --vault`) | the auth key, else the API key |
+| Reads, or changes a session | the API key, else the auth key (which sees the vaults its identity reaches and the sessions it started) |
+| Manages (vaults, services, identities, requests, API keys) | the API key. With an auth key alone it is refused: `FORBIDDEN`, exit 5 |
+
+A key in the environment (`ONECLI_AUTH_KEY`, `ONECLI_API_KEY`, or both) is
+the whole sign-in of that run: nothing `onecli login` stored is used with
+it. `onecli run` and `onecli exec` never pass a key on to the command they
+start.
 
 A `<vault>` is its id, or its exact name or slug. A name in another case
 is offered as a hint, never used. A `<service>` is its id, or its exact
@@ -251,7 +315,7 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 `onecli demo` is a free hosted demo sandbox, where the OneCLI offers one: a
 box that already holds an agent session on a vault of yours, to try OneCLI
 in. Each person gets one, once. It is a preview: it may change or be
-removed. It uses the key `onecli login` saved.
+removed. It uses the API key `onecli login` saved.
 
 ```bash
 onecli demo start
@@ -287,19 +351,22 @@ sandbox at once; `start`, `open` and `end` take `--dry-run`.
 | Setting | Variable | `onecli config` key |
 |---------|----------|---------------------|
 | The OneCLI API (default `https://api.onecli.sh`) | `ONECLI_API_HOST` | `api-host` |
-| An API key to use instead of the stored one | `ONECLI_API_KEY` | |
+| An identity's auth key (`oc_auth_...`): starts agent sessions, for a CI job or a server | `ONECLI_AUTH_KEY` | |
+| A person's API key (`oc_key_...`): manages | `ONECLI_API_KEY` | |
 | This agent session's token, instead of agent.env | `ONECLI_AGENT_TOKEN` | |
-| The vault your sign-in uses (id, name or slug) | `ONECLI_VAULT` | `vault` |
+| The vault the sign-in uses (id, name or slug) | `ONECLI_VAULT` | `vault` |
 | Set by `onecli run` for the agent it starts: a local address its own `onecli` commands use. Not a token | `ONECLI_RUN_SESSION` | |
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
 | The shell profile that reads agent.env | `ONECLI_PROFILE` | |
-| `dev`: keep a second key and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
+| `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 
-The variable wins over the setting. Your key is stored in
-`~/.onecli/credentials/api-key` (mode 0600), the sessions your sign-in's
-commands share in `~/.onecli/credentials/sessions.json` (mode 0600), and
-settings in `~/.onecli/config.json`.
+The variable wins over the setting. A sign-in is stored in
+`~/.onecli/credentials` (mode 0700), each file mode 0600: `auth-key`,
+`api-key`, `identity` (the identity's id), `api-host` (the API the keys
+were made at, the only one they are sent to), and `sessions.json` (the
+sessions the sign-in's commands share). Settings are in
+`~/.onecli/config.json`.
 
 ## Updates
 

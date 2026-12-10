@@ -67,16 +67,63 @@ func URL(u string) error {
 	return nil
 }
 
-// APIKey validates that a string looks like a valid OneCLI API key.
+// The prefixes of the keys a computer may hold, each <prefix><id>_<secret>.
+// A session's token has its own (sessionenv.TokenPrefix) and is never
+// taken as either. A new kind of key is added here and nowhere else.
+const (
+	APIKeyPrefix  = "oc_key_"
+	AuthKeyPrefix = "oc_auth_"
+)
+
+// KeyPrefixes are the prefixes of every key a computer may hold.
+var KeyPrefixes = [...]string{APIKeyPrefix, AuthKeyPrefix}
+
+// APIKey validates that a string looks like a person's API key: oc_key_,
+// or one of the two shapes made before keys had an id, which the server
+// still reads (oc_ or oc_org_, then 64 hex characters).
 func APIKey(key string) error {
+	if err := keyText(key); err != nil {
+		return err
+	}
+	if strings.HasPrefix(key, APIKeyPrefix) || olderAPIKey(key) {
+		return nil
+	}
+	return fmt.Errorf("must start with '%s'", APIKeyPrefix)
+}
+
+// AuthKey validates that a string looks like an identity's auth key.
+func AuthKey(key string) error {
+	if err := keyText(key); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(key, AuthKeyPrefix) {
+		return fmt.Errorf("must start with '%s'", AuthKeyPrefix)
+	}
+	return nil
+}
+
+// keyText is what every key must be: not empty, no control characters.
+func keyText(key string) error {
 	if key == "" {
 		return fmt.Errorf("must not be empty")
 	}
-	if err := NoControlChars(key); err != nil {
-		return err
+	return NoControlChars(key)
+}
+
+// olderAPIKey reports whether key has a shape made before keys had an id.
+func olderAPIKey(key string) bool {
+	rest, ok := strings.CutPrefix(key, "oc_")
+	if !ok {
+		return false
 	}
-	if !strings.HasPrefix(key, "oc_") {
-		return fmt.Errorf("must start with 'oc_' prefix")
+	rest = strings.TrimPrefix(rest, "org_")
+	if len(rest) != 64 {
+		return false
 	}
-	return nil
+	for _, r := range rest {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }

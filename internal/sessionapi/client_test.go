@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
 )
 
@@ -179,5 +180,30 @@ func TestPlainHTTPWarning(t *testing.T) {
 		if got := PlainHTTPWarning(base) != ""; got != want {
 			t.Errorf("%s: warned %v, want %v", base, got, want)
 		}
+	}
+}
+
+// A session's token goes to the API that started the session and nowhere
+// else: a redirect is not followed, and the error names where it pointed.
+func TestARedirectIsNeverFollowed(t *testing.T) {
+	followed := false
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { followed = true }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	const token = "oc_session_TOKEN123"
+	_, skillErr := c.Skill(t.Context())
+	_, passErr := c.Pass(t.Context(), http.MethodGet, "/v2/agent-sessions/me", token, "", nil)
+	for name, err := range map[string]error{"a call with the token": c.End(t.Context(), token), "a plain read": skillErr, "a call passed on": passErr} {
+		redirect, ok := errors.AsType[*api.RedirectError](err)
+		if !ok || redirect.To != other.URL || strings.Contains(err.Error(), token) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if followed {
+		t.Fatal("a redirect was followed")
 	}
 }

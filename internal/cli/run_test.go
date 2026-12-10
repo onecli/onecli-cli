@@ -1287,3 +1287,19 @@ func TestGatewayFlagIsAHostOrAHostAndPort(t *testing.T) {
 		}
 	}
 }
+
+// With no client, the placeholder file for codex is the built-in one, and
+// no call is made: a run that holds no API key has nothing to read the
+// newer one with.
+func TestCodexStubWithNoClientIsTheBuiltInOne(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	maybeCreateCodexAuthStub(t.Context(), h.factory().Printer(), nil)
+	data, err := os.ReadFile(filepath.Join(home, ".codex", "auth.json"))
+	if err != nil || string(data) != codexAuthStub() {
+		t.Fatalf("stub = %q, %v", data, err)
+	}
+	if len(h.api.allCalls()) != 0 {
+		t.Fatalf("calls = %+v", h.api.allCalls())
+	}
+}

@@ -1,0 +1,33 @@
+List the identities of a vault: the ones made for it. With --computers,
+the computers of the people who can use the vault instead: they start
+agent sessions on it too. A computer belongs to its person: you see it
+here, and only its person or an organization admin can pause or remove it.
+
+With --mine, your own computers in this organization: every computer you
+ran 'onecli login' on.
+
+A <vault> is its id, or its exact name or slug.
+
+Usage:
+  onecli identities list [flags]
+
+Examples:
+  onecli identities list --vault Production
+  onecli identities list --vault Production --computers
+  onecli identities list --mine
+  onecli identities list --vault <vault> --fields id,name,paused
+
+Flags:
+      --computers     List the computers of the people who can use the vault
+      --mine          List your own computers
+      --vault vault   The vault whose identities to list (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

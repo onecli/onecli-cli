@@ -52,12 +52,13 @@ shell changes.
 An agent runs it for one tool, such as curl, gh or npm. To start a whole
 agent through the gateway, a person uses 'onecli run'.
 
-Signed in with 'onecli login' instead, it runs the command through a vault
-you can use: --vault, else ONECLI_VAULT, the nearest .onecli.json, the
-default from 'onecli vaults use', or the only vault your key can use. Your
-sign-in starts a short agent session for all the vault's services, and
-the command talks to a local proxy that adds its token; the command
-itself never holds it.
+Signed in with 'onecli login' instead (or with ONECLI_AUTH_KEY set), it
+runs the command through a vault the sign-in reaches: --vault, else
+ONECLI_VAULT, the nearest .onecli.json, the default from 'onecli vaults
+use', or the only vault it reaches. This computer's identity starts a
+short agent session for all the vault's services (you do, with an API key
+alone), and the command talks to a local proxy that adds its token. The
+command itself never holds the token, and never a key.
 
 When more than one service could serve a call (two accounts of one app,
 or two keys for one host), the gateway refuses it with multiple_services
@@ -187,14 +188,22 @@ func hasSessionToken() bool {
 // childEnv is the environment of a command run with gateway access, shared
 // by run and exec. caPath "" means no certificate is set. withPG also points
 // Postgres clients at the certificate, as agent.env does.
-func childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
-	// The person's key never reaches the command: it works through an
-	// agent session, which is for chosen services and has an end.
-	env := stripKey(buildChildEnv(os.Environ(), cfg.Env, caPath), config.APIKeyVar)
+func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
+	env := f.withoutKeys(buildChildEnv(os.Environ(), cfg.Env, caPath))
 	if caPath != "" && withPG {
 		env = append(stripKey(env, "PGSSLROOTCERT"), "PGSSLROOTCERT="+caPath)
 	}
 	return suppressUndiciProxyWarning(env)
+}
+
+// withoutKeys is env for a command onecli starts. No key ever reaches the
+// command: it works through an agent session, which is for chosen
+// services and has an end. So the variables that hold a key go
+// (config.KeyVars), and so does any other variable whose value holds a
+// key of this run's sign-in, whatever its name.
+func (f *Factory) withoutKeys(env []string) []string {
+	in := f.SignIn()
+	return config.WithoutKeys(env, in.APIKey, in.AuthKey)
 }
 
 // stripKey drops every KEY=... entry from env.
@@ -257,7 +266,7 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return o.start(binary, args, childEnv(cfg, caPath, true))
+	return o.start(binary, args, o.f.childEnv(cfg, caPath, true))
 }
 
 // runSession runs the command with a sign-in: through a forwarder in
@@ -301,7 +310,7 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	if err != nil {
 		return err
 	}
-	return o.start(binary, args, sessionChildEnv(cfg, caPath))
+	return o.start(binary, args, o.f.sessionChildEnv(cfg, caPath))
 }
 
 // runInsideRun runs the command inside an `onecli run`: the environment
@@ -321,7 +330,7 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 	if !f.runAlive() {
 		return errRunEnded()
 	}
-	env := stripKey(os.Environ(), config.APIKeyVar)
+	env := f.withoutKeys(os.Environ())
 	if o.ServiceID != "" {
 		if err := o.checkService(ctx, client, ""); err != nil {
 			return err

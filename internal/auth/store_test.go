@@ -2,125 +2,205 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestStoreFileRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	store := NewStore(dir)
+const (
+	testAPIKey  = "oc_key_abc123def456_APISECRET"
+	testAuthKey = "oc_auth_abc123def456_AUTHSECRET"
+	testAPI     = "https://api.example.test"
+)
 
-	// Save
-	if err := store.Save("oc_test123", "https://api.example.test"); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
+// both is a plain sign-in: an API key, an auth key and the identity's id.
+var both = SignIn{APIKey: testAPIKey, AuthKey: testAuthKey, IdentityID: "idn_1"}
 
-	// Verify file permissions
-	info, err := os.Stat(filepath.Join(dir, "api-key"))
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Errorf("file permissions = %o, want 0600", perm)
-	}
-
-	// Load
-	key, err := store.Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if key != "oc_test123" {
-		t.Errorf("Load = %q, want %q", key, "oc_test123")
-	}
-}
-
-func TestStoreLoadNotFound(t *testing.T) {
-	dir := t.TempDir()
-	store := NewStore(dir)
-
-	_, err := store.Load()
-	if !errors.Is(err, ErrAPIKeyNotFound) {
-		t.Errorf("expected ErrAPIKeyNotFound, got %v", err)
-	}
-}
-
-func TestStoreDeleteRemovesFile(t *testing.T) {
-	dir := t.TempDir()
-	store := NewStore(dir)
-
-	_ = store.Save("oc_test123", "https://api.example.test")
-	if err := store.Delete(); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
-
-	_, err := store.Load()
-	if !errors.Is(err, ErrAPIKeyNotFound) {
-		t.Errorf("after delete, Load should return ErrAPIKeyNotFound, got %v", err)
-	}
-}
-
-func TestStoreDeleteWhenNothingStored(t *testing.T) {
-	dir := t.TempDir()
-	store := NewStore(dir)
-
-	err := store.Delete()
-	if !errors.Is(err, ErrAPIKeyNotFound) {
-		t.Errorf("expected ErrAPIKeyNotFound, got %v", err)
-	}
-}
-
-func TestStoreSaveOverwrites(t *testing.T) {
-	dir := t.TempDir()
-	store := NewStore(dir)
-
-	_ = store.Save("oc_first", "https://api.example.test")
-	_ = store.Save("oc_second", "https://api.example.test")
-
-	key, err := store.Load()
+// files lists the names in dir.
+func files(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if key != "oc_second" {
-		t.Errorf("got %q, want %q", key, "oc_second")
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		// The lock file holds nothing and stays.
+		if e.Name() == lockName {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func TestStoreSaveAndLoad(t *testing.T) {
+	tests := []struct {
+		name  string
+		in    SignIn
+		files string
+	}{
+		{name: "both keys", in: both, files: "api-host api-key auth-key identity"},
+		{name: "auth key only", in: SignIn{AuthKey: testAuthKey, IdentityID: "idn_1"}, files: "api-host auth-key identity"},
+		{name: "API key only", in: SignIn{APIKey: testAPIKey}, files: "api-host api-key"},
+		{name: "a pasted auth key, no identity recorded", in: SignIn{AuthKey: testAuthKey}, files: "api-host auth-key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			store := NewStore(dir)
+			if _, _, err := store.Replace(tt.in, testAPI); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			if got := strings.Join(files(t, dir), " "); got != tt.files {
+				t.Fatalf("files = %q, want %q", got, tt.files)
+			}
+			// Every file is for its owner alone, the id included.
+			for _, name := range files(t, dir) {
+				info, err := os.Stat(filepath.Join(dir, name))
+				if err != nil || info.Mode().Perm() != 0o600 {
+					t.Errorf("%s: mode %v, %v", name, info.Mode().Perm(), err)
+				}
+			}
+			got, host, err := store.Read()
+			if err != nil || got != tt.in || host != testAPI {
+				t.Fatalf("Read = %v at %q, %v", got, host, err)
+			}
+		})
 	}
 }
 
-func TestStoreLoadEmptyFileReturnsNotFound(t *testing.T) {
-	dir := t.TempDir()
-	// Write empty file
-	_ = os.WriteFile(filepath.Join(dir, "api-key"), []byte(""), 0o600)
-
-	store := NewStore(dir)
-	_, err := store.Load()
-	if !errors.Is(err, ErrAPIKeyNotFound) {
-		t.Errorf("empty file should return ErrAPIKeyNotFound, got %v", err)
+func TestStoreNothingStored(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, host, err := store.Read(); !errors.Is(err, ErrNotSignedIn) || host != "" {
+		t.Errorf("Read: want ErrNotSignedIn and no API, got %q, %v", host, err)
+	}
+	// A folder that is not there holds nothing, and reading makes none.
+	missing := filepath.Join(t.TempDir(), "credentials")
+	if _, _, err := NewStore(missing).Read(); !errors.Is(err, ErrNotSignedIn) {
+		t.Errorf("Read of no folder: %v", err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("reading made the folder: %v", err)
+	}
+	if removed, err := store.Remove(SignIn{}); err != nil || !removed {
+		t.Errorf("Remove with nothing stored: %v, %v", removed, err)
 	}
 }
 
-func TestStoreEnvVarTakesPrecedence(t *testing.T) {
+// An empty key file is no sign-in.
+func TestStoreEmptyFilesAreNoSignIn(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "api-key"), nil, 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "auth-key"), []byte("\n"), 0o600)
+	if _, _, err := NewStore(dir).Read(); !errors.Is(err, ErrNotSignedIn) {
+		t.Errorf("want ErrNotSignedIn, got %v", err)
+	}
+}
+
+// A new sign-in leaves nothing of the one before: a use-only sign-in over
+// a plain one removes the API key.
+func TestStoreSaveRemovesWhatTheNewSignInDoesNotHold(t *testing.T) {
 	dir := t.TempDir()
 	store := NewStore(dir)
-
-	_ = store.Save("oc_fromfile", "https://api.example.test")
-	t.Setenv("ONECLI_API_KEY", "oc_fromenv")
-
-	key, err := store.Load()
-	if err != nil {
+	if _, _, err := store.Replace(both, "https://one.example.test"); err != nil {
 		t.Fatal(err)
 	}
-	if key != "oc_fromenv" {
-		t.Errorf("got %q, want env var value %q", key, "oc_fromenv")
+	next := SignIn{AuthKey: "oc_auth_next12345678_SECRET"}
+	if _, _, err := store.Replace(next, "https://two.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	got, host, err := store.Read()
+	if err != nil || got != next || host != "https://two.example.test" {
+		t.Fatalf("Read = %v at %q, %v", got, host, err)
+	}
+	if got := strings.Join(files(t, dir), " "); got != "api-host auth-key" {
+		t.Fatalf("files = %q", got)
+	}
+}
+
+// A key is never there with another sign-in's API beside it. When the
+// write stops between two files, after the new API is written and before
+// its key is, no key of the sign-in before is left, and the caller is
+// handed that sign-in so it can still turn its keys off.
+func TestStoreNeverPairsAKeyWithAnotherAPI(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if _, _, err := store.Replace(both, "https://one.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("the disk is full")
+	write := store.writeFile
+	store.writeFile = func(dir, name string, data []byte) error {
+		if name == "api-key" {
+			return stopped
+		}
+		return write(dir, name, data)
+	}
+	old, oldHost, err := store.Replace(SignIn{APIKey: "oc_key_next12345678_SECRET"}, "https://two.example.test")
+	if !errors.Is(err, stopped) {
+		t.Fatalf("Replace = %v, want the write's error", err)
+	}
+	if old != both || oldHost != "https://one.example.test" {
+		t.Fatalf("the sign-in before was not handed back: %v at %q", old, oldHost)
+	}
+	// The write did stop after the API: it is the new one.
+	if got := strings.Join(files(t, dir), " "); got != "api-host" {
+		t.Fatalf("files = %q, want the new API alone", got)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "api-host")); string(data) != "https://two.example.test" {
+		t.Fatalf("api-host = %q", data)
+	}
+	if _, _, err := store.Read(); !errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("Read = %v, want no sign-in", err)
+	}
+}
+
+func TestStoreRemoveLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if _, _, err := store.Replace(both, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.Remove(both); err != nil || !removed {
+		t.Fatalf("Remove: %v, %v", removed, err)
+	}
+	if left := files(t, dir); len(left) != 0 {
+		t.Fatalf("files left: %v", left)
+	}
+}
+
+// The sign-in of the environment is the keys of both variables, and
+// reading the store never reads the environment.
+func TestFromEnvAndReadAreApart(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if _, _, err := store.Replace(both, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ONECLI_API_KEY", "oc_key_env123456789_SECRET")
+	t.Setenv("ONECLI_AUTH_KEY", "oc_auth_env123456789_SECRET")
+	if got, want := FromEnv(), (SignIn{APIKey: "oc_key_env123456789_SECRET", AuthKey: "oc_auth_env123456789_SECRET"}); got != want {
+		t.Fatalf("FromEnv = %v", got)
+	}
+	if stored, _, err := store.Read(); err != nil || stored != both {
+		t.Fatalf("Read = %v, %v", stored, err)
+	}
+	t.Setenv("ONECLI_API_KEY", "")
+	t.Setenv("ONECLI_AUTH_KEY", "")
+	if !FromEnv().Empty() {
+		t.Fatal("FromEnv holds a key with neither variable set")
 	}
 }
 
 // A key file edited by hand may end with a line ending.
 func TestStoreLoadTrimsALineEnding(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(dir, "api-key"), []byte("oc_test123\n"), 0o600)
-	key, err := NewStore(dir).Load()
-	if err != nil || key != "oc_test123" {
-		t.Fatalf("Load = %q, %v", key, err)
+	_ = os.WriteFile(filepath.Join(dir, "auth-key"), []byte(testAuthKey+"\n"), 0o600)
+	got, _, err := NewStore(dir).Read()
+	if err != nil || got.AuthKey != testAuthKey {
+		t.Fatalf("Read = %v, %v", got, err)
 	}
 }
 
@@ -129,60 +209,50 @@ func TestStoreLoadTrimsALineEnding(t *testing.T) {
 func TestStoreSaveTightensTheMode(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "api-key")
-	_ = os.WriteFile(path, []byte("oc_old"), 0o644)
-	if err := NewStore(dir).Save("oc_new", "https://api.example.test"); err != nil {
+	_ = os.WriteFile(path, []byte("oc_key_old123456789_SECRET"), 0o644)
+	if _, _, err := NewStore(dir).Replace(SignIn{APIKey: testAPIKey}, testAPI); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
 	}
-	// The key and the API it was made at, and nothing else.
-	entries, _ := os.ReadDir(dir)
-	if len(entries) != 2 {
-		t.Fatalf("files left: %v", entries)
-	}
-	if info, err := os.Stat(filepath.Join(dir, "api-host")); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("api-host: %v, %v", info, err)
-	}
-}
-
-// The API a key was made at is stored beside it, replaced with it, and
-// removed with it.
-func TestStoreKeepsTheAPIBesideTheKey(t *testing.T) {
-	store := NewStore(t.TempDir())
-	if got := store.StoredAPIHost(); got != "" {
-		t.Fatalf("no key stored, API %q", got)
-	}
-	if err := store.Save("oc_first", "https://one.example.test"); err != nil {
-		t.Fatal(err)
-	}
-	if got := store.StoredAPIHost(); got != "https://one.example.test" {
-		t.Fatalf("API = %q", got)
-	}
-	if err := store.Save("oc_second", "https://two.example.test"); err != nil {
-		t.Fatal(err)
-	}
-	key, _ := store.Stored()
-	if got := store.StoredAPIHost(); key != "oc_second" || got != "https://two.example.test" {
-		t.Fatalf("key %q, API %q", key, got)
-	}
-	if err := store.Delete(); err != nil {
-		t.Fatal(err)
-	}
-	if got := store.StoredAPIHost(); got != "" {
-		t.Fatalf("after Delete the API is still %q", got)
+	if got := strings.Join(files(t, dir), " "); got != "api-host api-key" {
+		t.Fatalf("files left: %q", got)
 	}
 }
 
 // The credentials folder is made for its owner alone.
 func TestStoreMakesTheFolderPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "credentials")
-	if err := NewStore(dir).Save("oc_new", "https://api.example.test"); err != nil {
+	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(dir)
 	if err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
+	}
+}
+
+// A folder that was there with a looser mode is tightened.
+func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "credentials")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
+	}
+}
+
+// A sign-in printed by mistake shows no key.
+func TestSignInHidesItsKeys(t *testing.T) {
+	for _, verb := range []string{"%v", "%s", "%+v", "%#v"} {
+		if got := fmt.Sprintf(verb, both); strings.Contains(got, "SECRET") {
+			t.Errorf("%s shows a key: %s", verb, got)
+		}
 	}
 }

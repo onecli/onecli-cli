@@ -86,7 +86,7 @@ func (f *Factory) onlyVault(ctx context.Context, client *api.Client) (api.Vault,
 	switch len(first) {
 	case 0:
 		return api.Vault{}, false, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
-			msg: "your key cannot use any vault", action: "ask for access to a vault, then try again"}
+			msg: "this sign-in reaches no vault", action: "ask for access to a vault, then try again"}
 	case 1:
 		return first[0], false, nil
 	}
@@ -100,7 +100,7 @@ func (f *Factory) onlyVault(ctx context.Context, client *api.Client) (api.Vault,
 			names = append(names, output.Clean(v.Name)+" ("+v.ID+")")
 		}
 		return api.Vault{}, false, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
-			msg: "your key can use several vaults: " + strings.Join(names, ", "),
+			msg: "this sign-in reaches several vaults: " + strings.Join(names, ", "),
 			action: "name one: --vault <vault>, or ONECLI_VAULT=<vault>, or save it: " +
 				"'onecli vaults use <vault>' (add --here for this folder only)"}
 	}
@@ -111,7 +111,7 @@ func (f *Factory) onlyVault(ctx context.Context, client *api.Client) (api.Vault,
 // pickVault asks the person at the terminal which vault to use this run.
 func (f *Factory) pickVault(vaults []api.Vault) (api.Vault, error) {
 	var b strings.Builder
-	b.WriteString("Your key can use several vaults. Pick one for this run:\n")
+	b.WriteString("This sign-in reaches several vaults. Pick one for this run:\n")
 	for i, v := range vaults {
 		fmt.Fprintf(&b, "  %d) %s (%s)\n", i+1, output.Clean(v.Name), v.ID)
 	}

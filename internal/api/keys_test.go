@@ -80,14 +80,21 @@ func TestKeysStopsOnARepeatedCursor(t *testing.T) {
 func TestRevokeKey(t *testing.T) {
 	var path, method string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, method = r.URL.EscapedPath(), r.Method
+		path, method = r.URL.RequestURI(), r.Method
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	if err := New(srv.URL, "oc_k").RevokeKey(t.Context(), "k/1"); err != nil {
+	if err := New(srv.URL, "oc_k").RevokeKey(t.Context(), "k/1", false); err != nil {
 		t.Fatal(err)
 	}
 	if method != http.MethodDelete || path != "/v2/keys/k%2F1" {
 		t.Errorf("got %s %s", method, path)
+	}
+	// The auth keys the key made are revoked with it only when asked.
+	if err := New(srv.URL, "oc_k").RevokeKey(t.Context(), "k/1", true); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v2/keys/k%2F1?revokeAuthKeys=true" {
+		t.Errorf("got %s", path)
 	}
 }

@@ -98,7 +98,7 @@ func TestOwnerCallsUseTheV2Routes(t *testing.T) {
 		}, `{"decision":"deny"}`},
 		{"keys", "GET /v2/keys", func(c *Client) error { _, err := c.Keys(ctx); return err }, ""},
 		{"key", "GET /v2/keys/k1", func(c *Client) error { _, err := c.Key(ctx, "k1"); return err }, ""},
-		{"revoke key", "DELETE /v2/keys/k1", func(c *Client) error { return c.RevokeKey(ctx, "k1") }, ""},
+		{"revoke key", "DELETE /v2/keys/k1", func(c *Client) error { return c.RevokeKey(ctx, "k1", false) }, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -84,24 +85,35 @@ func TestURL(t *testing.T) {
 	}
 }
 
-func TestAPIKey(t *testing.T) {
+// Each prefix is taken only as its own kind: a session's token and the
+// other kind of key are never a key of this kind.
+func TestKeyKinds(t *testing.T) {
+	hex64 := "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
 	tests := []struct {
-		name    string
-		key     string
-		wantErr bool
+		name            string
+		key             string
+		apiKey, authKey bool
 	}{
-		{name: "valid", key: "oc_abc123def456", wantErr: false},
-		{name: "valid long", key: "oc_" + "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", wantErr: false},
-		{name: "empty", key: "", wantErr: true},
-		{name: "no prefix", key: "abc123", wantErr: true},
-		{name: "wrong prefix", key: "sk_abc123", wantErr: true},
-		{name: "control char", key: "oc_abc\x00def", wantErr: true},
+		{name: "API key", key: "oc_key_abc123def456_SECRET", apiKey: true},
+		{name: "auth key", key: "oc_auth_abc123def456_SECRET", authKey: true},
+		{name: "older API key", key: "oc_" + hex64, apiKey: true},
+		{name: "older organization API key", key: "oc_org_" + hex64, apiKey: true},
+		{name: "older shape, not hex", key: "oc_" + strings.Repeat("z", 64)},
+		{name: "older shape, too short", key: "oc_abc123def456"},
+		{name: "session token", key: "oc_agent_abc123def456_SECRET"},
+		{name: "empty", key: ""},
+		{name: "no prefix", key: "abc123"},
+		{name: "wrong prefix", key: "sk_abc123"},
+		{name: "API key with a control character", key: "oc_key_abc\x00def"},
+		{name: "auth key with a control character", key: "oc_auth_abc\x00def"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := APIKey(tt.key)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("APIKey(%q) error = %v, wantErr %v", tt.key, err, tt.wantErr)
+			if got := APIKey(tt.key) == nil; got != tt.apiKey {
+				t.Errorf("APIKey(%q) accepted = %v, want %v", tt.key, got, tt.apiKey)
+			}
+			if got := AuthKey(tt.key) == nil; got != tt.authKey {
+				t.Errorf("AuthKey(%q) accepted = %v, want %v", tt.key, got, tt.authKey)
 			}
 		})
 	}

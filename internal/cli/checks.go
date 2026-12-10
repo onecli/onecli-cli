@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
@@ -31,6 +32,12 @@ func checkID(id string) error {
 	return nil
 }
 
+// textLength is the length of s as the server counts it, in UTF-16 code
+// units (a JavaScript string's length): a character outside the Basic
+// Multilingual Plane, such as most emoji, counts two. Every limit on a
+// name or a text the server sets is checked with it.
+func textLength(s string) int { return len(utf16.Encode([]rune(s))) }
+
 // checkSessionName checks an agent session's name with the server's rule:
 // optional, at most 64 characters, no control character.
 func checkSessionName(name string) error {
@@ -40,7 +47,7 @@ func checkSessionName(name string) error {
 	if strings.TrimSpace(name) == "" {
 		return validationErr("invalid name: must not contain only whitespace")
 	}
-	if len([]rune(name)) > 64 {
+	if textLength(name) > 64 {
 		return validationErr("invalid name: at most 64 characters")
 	}
 	for _, r := range name {
@@ -54,7 +61,7 @@ func checkSessionName(name string) error {
 // checkName checks a vault's or a service's name early, with the server's
 // rule: 1 to 255 characters and no control character.
 func checkName(name string) error {
-	if name == "" || len([]rune(name)) > 255 {
+	if name == "" || textLength(name) > 255 {
 		return validationErr("invalid name: use 1 to 255 characters")
 	}
 	for _, r := range name {

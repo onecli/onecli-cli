@@ -1,11 +1,12 @@
 package cli
 
-// A sign-in's agent sessions: a person signed in with `onecli login` (or
-// ONECLI_API_KEY) runs agent commands through a vault they can use, with
-// no `onecli connect`. Their key starts a short agent session on that
-// vault (POST /v2/agent-sessions) and moves its end forward while it is
-// in use. `exec`, `status`, `services` and `check` share one per vault,
-// kept in the credentials folder (internal/sessionstore) and ended by
+// A sign-in's agent sessions: a computer signed in with `onecli login`
+// (or with a key in ONECLI_AUTH_KEY or ONECLI_API_KEY) runs agent
+// commands through a vault it can use, with no `onecli connect`. Its key
+// (see Factory.starterKey) starts a short agent session on that vault
+// (POST /v2/agent-sessions) and moves its end forward while it is in
+// use. `exec`, `status`, `services` and `check` share one per vault, kept
+// in the credentials folder (internal/sessionstore) and ended by
 // `onecli logout`. `run` starts its own and ends it when the agent exits.
 // The token is only ever handed to the loopback forwarder: a command run
 // through it never holds it.
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
@@ -30,6 +32,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -72,7 +75,7 @@ const (
 	wayToken sessionWay = iota
 	// wayRun: through the forwarder of the `onecli run` it is inside.
 	wayRun
-	// waySignIn: with a session the person's sign-in starts.
+	// waySignIn: with a session this computer's sign-in starts.
 	waySignIn
 )
 
@@ -82,7 +85,7 @@ const (
 //  1. ONECLI_AGENT_TOKEN: the session whose token it is.
 //  2. ONECLI_RUN_SESSION: the session of the `onecli run` it is inside.
 //  3. agent.env: the session connected here.
-//  4. The person's sign-in, with the vault it picks.
+//  4. This computer's sign-in, with the vault it picks.
 //
 // A vault named with --vault or ONECLI_VAULT asks for the sign-in outright.
 func (f *Factory) sessionWayFor(vaultFlag string) (sessionWay, error) {
@@ -98,7 +101,7 @@ func (f *Factory) sessionWayFor(vaultFlag string) (sessionWay, error) {
 	if hasSessionToken() {
 		return wayToken, nil
 	}
-	if f.PersonKey() != "" {
+	if !f.SignIn().Empty() {
 		return waySignIn, nil
 	}
 	dir, _ := sessionenv.Dir()
@@ -111,8 +114,11 @@ func (f *Factory) sessionWayFor(vaultFlag string) (sessionWay, error) {
 // it runs low. It is safe to share between goroutines: the forwarder asks
 // it on each new connection.
 type sessionSource struct {
-	f   *Factory
-	key string
+	f *Factory
+	// key is the key that started the session and changes it: an auth
+	// key, or a person's API key. keyVar is the variable it came from, ""
+	// for a stored sign-in: it decides what a dead key's next step is.
+	key, keyVar string
 	// store is the shared cache. nil means the source owns its session
 	// (one `onecli run`, or a key with no id to file sessions under).
 	store *sessionstore.Store
@@ -168,10 +174,10 @@ type sessionSource struct {
 const recoverEvery = 30 * time.Second
 
 // newSessionSource is the source for the vault named ref (or
-// sessionstore.Implicit) with the person's key. A vault the cache
+// sessionstore.Implicit) with the key that starts its sessions. A vault the cache
 // remembers for ref, with a fresh session, needs no call to find.
 func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
-	s := &sessionSource{f: f, key: key, api: f.APIHost(), tokenID: sessionstore.TokenID(key), ref: ref,
+	s := &sessionSource{f: f, key: key, keyVar: keyVarOf(key), api: f.APIHost(), tokenID: sessionstore.TokenID(key), ref: ref,
 		proxyUser: gatewayUser, life: sharedSessionLife, name: machineName()}
 	if s.tokenID != "" {
 		dir, err := config.CredentialsDir()
@@ -302,22 +308,18 @@ func (s *sessionSource) Refused(u localproxy.Upstream) bool {
 	// only an old entry in the cache, and a new one takes its place.
 	during := s.store == nil || s.accepted == u.Auth
 	// Paused is asked of the session itself, with its own token. The
-	// person's read cannot say it: a session is paused when its starter can
-	// no longer use the vault, the starter is this person, and a vault they
-	// cannot use is "not found" to them.
+	// starter's read cannot say it: a session is paused when its starter
+	// can no longer use the vault, and a vault it cannot use is "not
+	// found" to it, as a paused identity's key is refused.
 	_, own := sessionapi.New(s.api).Me(ctx, bad.Token)
 	switch {
 	case isPaused(own):
-		// Not over, and not usable now: a new session would start from the
-		// same person and be paused too. Say it once and start nothing.
+		// Not over, and not usable now: a new session would have the same
+		// starter and be paused too. Say it once and start nothing.
 		// It is not a stop either: the same token works again by itself,
 		// so it stays the session of this run and is asked about again on
 		// a later call.
-		if !s.paused && s.warn != nil {
-			_, _ = fmt.Fprintln(s.warn, "onecli: the agent session on vault "+output.Clean(s.label())+
-				" is paused: you can no longer use this vault. It works again when you can. Ask for access, or use a vault you can use")
-		}
-		s.paused = true
+		s.sayPaused()
 		delete(s.refused, bad.Token)
 		return false
 	case s.paused && own == nil:
@@ -367,6 +369,18 @@ func (s *sessionSource) drop(token string) {
 	}
 }
 
+// sayPaused notes that the session is paused, saying so once on warn.
+// The server gives every starter one reason, so the line names both.
+// Called with s.mu held.
+func (s *sessionSource) sayPaused() {
+	if !s.paused && s.warn != nil {
+		_, _ = fmt.Fprintln(s.warn, "onecli: the agent session on vault "+output.Clean(s.label())+
+			" is paused: what started it cannot use this vault now (its identity is paused, or its person can no longer use the vault). "+
+			"It works again when it can, and nothing new is started")
+	}
+	s.paused = true
+}
+
 // Accepted hears that the gateway took u's credential.
 func (s *sessionSource) Accepted(u localproxy.Upstream) {
 	s.mu.Lock()
@@ -376,21 +390,35 @@ func (s *sessionSource) Accepted(u localproxy.Upstream) {
 
 // fail stops the forwarder when err says the sign-in no longer works for
 // the vault (the key stopped, or the vault is no longer usable), with one
-// line on warn. It reports whether it stopped. Called with s.mu held.
+// line on warn. It reports whether it stopped. A paused identity is not a
+// stop: its key works again by itself. Called with s.mu held.
 func (s *sessionSource) fail(err error) bool {
 	ce, ok := errors.AsType[*cliError](err)
 	if !ok {
 		return false
 	}
+	if identityPaused(err) {
+		s.sayPaused()
+		return false
+	}
 	switch ce.exit {
 	case exitcode.AuthRequired, exitcode.Forbidden:
-		s.stop("onecli: your sign-in stopped working for vault " + output.Clean(s.label()) + ": run onecli login")
+		s.stop("onecli: " + s.keyWords() + " stopped working for vault " + output.Clean(s.label()) + ": " + deadKeyAction(s.keyVar))
 	case exitcode.NotFound:
-		s.stop("onecli: vault " + output.Clean(s.label()) + " is no longer usable with your sign-in: ask for access, or name another vault")
+		s.stop("onecli: vault " + output.Clean(s.label()) + " is no longer usable with " + s.keyWords() + ": ask for access, or name another vault")
 	default:
 		return false
 	}
 	return true
+}
+
+// keyWords names the key of the source for a person: the variable it came
+// from, or the sign-in.
+func (s *sessionSource) keyWords() string {
+	if s.keyVar != "" {
+		return "the key in " + s.keyVar
+	}
+	return "your sign-in"
 }
 
 // stop refuses every later call, saying why once. Called with s.mu held.
@@ -424,7 +452,7 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 		got, err := client.ChangeSession(ctx, stale.SessionID, api.SessionChange{ExpiresIn: seconds})
 		switch {
 		case err == nil:
-			if stale.ExpiresAt, err = sessionEnd(got.ExpiresAt); err != nil {
+			if stale.ExpiresAt, err = s.sessionEnd(got.ExpiresAt); err != nil {
 				return sessionstore.Session{}, err
 			}
 			return stale, nil
@@ -443,7 +471,7 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 	if err != nil {
 		return sessionstore.Session{}, ownerFail(err)
 	}
-	expires, err := sessionEnd(got.ExpiresAt)
+	expires, err := s.sessionEnd(got.ExpiresAt)
 	if err != nil {
 		return sessionstore.Session{}, err
 	}
@@ -483,7 +511,7 @@ func machineName() string {
 }
 
 // runSessionName names the session of one `onecli run`: the command and
-// the machine, "claude · guy-mbp", as a person reads it in the list.
+// the machine, "claude · my-laptop", as a person reads it in the list.
 func runSessionName(command string) string {
 	name := filepath.Base(command)
 	if host := machineName(); host != "" {
@@ -546,10 +574,11 @@ func namedSessionFail(err error) error {
 	return ownerFail(err)
 }
 
-// sessionEnd reads the end the server gave a sign-in's session. The
-// server never lets a session outlast the key that started it, so an end
-// too near to use means the key itself is about to expire.
-func sessionEnd(expiresAt *string) (time.Time, error) {
+// sessionEnd reads the end the server gave a sign-in's session, which
+// must be far enough to use. A session an API key started never outlasts
+// that key, so its end too near means the key itself is about to expire.
+// An auth key's end never moves its sessions' end.
+func (s *sessionSource) sessionEnd(expiresAt *string) (time.Time, error) {
 	if expiresAt == nil {
 		return time.Time{}, errors.New("the server's answer had no end date for the session")
 	}
@@ -557,11 +586,14 @@ func sessionEnd(expiresAt *string) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, errors.New("the server's answer had an end date that is not an ISO 8601 time")
 	}
-	if time.Until(t) < sessionstore.MinRemaining {
-		return time.Time{}, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-			msg: "your key expires in a few minutes, so it cannot start an agent session", action: "onecli login"}
+	if time.Until(t) >= sessionstore.MinRemaining {
+		return t, nil
 	}
-	return t, nil
+	if validate.AuthKey(s.key) == nil {
+		return time.Time{}, errors.New("the server gave the agent session an end too near to use")
+	}
+	return time.Time{}, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
+		msg: "your API key expires in a few minutes, so it cannot start an agent session", action: deadKeyAction(s.keyVar)}
 }
 
 // end ends the session held, for a source that owns it. It is how a run's
@@ -589,26 +621,59 @@ func (s *sessionSource) keepAlive() {
 	}
 }
 
-// endStoredSessions ends every session the sign-in's commands share, for
-// the API in use, and forgets them. It is what `onecli logout` does before
-// the key goes. A session that cannot be ended runs out within the hour:
-// its id is returned, so the caller never says it ended.
-func (f *Factory) endStoredSessions(ctx context.Context, key string) (notEnded []string) {
+// sessionEnder is a key that ends shared sessions, with the API it is
+// good at: the only one it is ever sent to.
+type sessionEnder struct{ key, api string }
+
+// sessionEnders are the keys that end the sessions the commands of the
+// sign-in in share, by the id each session is filed under: that of the
+// key that started it. apiHost is the API the sign-in's keys are good at.
+func sessionEnders(in auth.SignIn, apiHost string) map[string]sessionEnder {
+	enders := map[string]sessionEnder{}
+	for _, key := range []string{in.APIKey, in.AuthKey} {
+		if id := sessionstore.TokenID(key); id != "" {
+			enders[id] = sessionEnder{key: key, api: apiHost}
+		}
+	}
+	return enders
+}
+
+// sharedSessions are the stored sessions enders can end, and the ids of
+// the ones it must not: a session filed under a key's id at another API
+// than the one that key is good at. The key is never sent there, whatever
+// the sessions file says.
+func sharedSessions(store *sessionstore.Store, enders map[string]sessionEnder) (toEnd []sessionstore.Session, elsewhere []string) {
+	for _, sess := range store.All() {
+		ender, ok := enders[sess.TokenID]
+		switch {
+		case !ok || sess.API == "":
+		case sameAPI(sess.API, ender.api):
+			toEnd = append(toEnd, sess)
+		default:
+			elsewhere = append(elsewhere, sess.SessionID)
+		}
+	}
+	return toEnd, elsewhere
+}
+
+// endStoredSessions ends every session a sign-in's commands share, each
+// with the key enders gives for it (see sessionEnders), and forgets them
+// all. It is what `onecli logout` does before the keys go. A session that
+// cannot be ended runs out within the hour: its id is returned, so the
+// caller never says it ended.
+func (f *Factory) endStoredSessions(ctx context.Context, enders map[string]sessionEnder) (notEnded []string) {
 	dir, err := config.CredentialsDir()
 	if err != nil {
 		return nil
 	}
 	store := sessionstore.NewStore(dir)
-	if key != "" {
-		for _, sess := range store.All() {
-			if sess.API == "" || sess.TokenID != sessionstore.TokenID(key) {
-				continue
-			}
-			// Each is ended at the API that started it, with the key that
-			// started it. One that is gone already has ended.
-			if err := api.New(sess.API, key).EndSession(ctx, sess.SessionID); err != nil && !api.IsStatus(err, http.StatusNotFound) {
-				notEnded = append(notEnded, sess.SessionID)
-			}
+	toEnd, notEnded := sharedSessions(store, enders)
+	for _, sess := range toEnd {
+		// Each is ended with the key that started it, or one of the same
+		// identity. One that is gone already has ended.
+		ender := enders[sess.TokenID]
+		if err := api.New(ender.api, ender.key).EndSession(ctx, sess.SessionID); err != nil && !api.IsStatus(err, http.StatusNotFound) {
+			notEnded = append(notEnded, sess.SessionID)
 		}
 	}
 	_ = store.Clear()
@@ -632,10 +697,11 @@ func (f *Factory) openSession(ctx context.Context, vaultFlag string) (*sessionSo
 }
 
 // sessionSourceFor is the session source for the vault the person means:
-// the one they named (see namedVault), else the only one their key can
-// use. With several, a person at a terminal picks one for this run.
+// the one they named (see namedVault), else the only one the key that
+// starts the session can use. With several, a person at a terminal picks
+// one for this run.
 func (f *Factory) sessionSourceFor(ctx context.Context, vaultFlag string) (*sessionSource, error) {
-	key, err := f.ownerKey()
+	key, err := f.starterKey()
 	if err != nil {
 		return nil, err
 	}

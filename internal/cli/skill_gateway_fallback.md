@@ -57,7 +57,7 @@ anyway, or run `onecli request <app>`, and show the link it prints.
 
 `onecli request <service>` asks your person for a service your session
 lacks. `onecli request --more-time 2h` asks for a later end. A session
-you hold a token for is fixed by whoever started it: you ask and wait.
+you hold a token for is fixed by what started it: you ask and wait.
 Never widen, lengthen or restart it any other way.
 
 - Ask only for what the task needs: one service, the shortest time. Say why
@@ -72,8 +72,9 @@ Never widen, lengthen or restart it any other way.
 - On your person's own computer, where they ran `onecli login`,
   `onecli status`, `onecli services`, `onecli check` and `onecli exec`
   use a session the CLI starts with their sign-in (`--vault <vault>` names
-  the vault). Use the commands. Never read the stored key or session file,
-  and never call the API with them yourself.
+  the vault). Use the commands. `onecli login` keeps an auth key there
+  and, for a plain sign-in, an API key. Never read, print or pass on
+  either, or the session file, and never call the API with them yourself.
 - Run `onecli sessions`, `onecli vaults` or `onecli keys` commands only
   when your person asks you, in so many words, to manage OneCLI for them.
   Never give yourself or another agent what nobody asked you to give.
@@ -458,12 +459,12 @@ First classify the gateway error code, not just its HTTP status:
   (`onecli connect`. Inside `onecli run`, they start the agent again).
   The OneCLI API answers your session's own token with the same code once
   the session is over.
-- `session_paused` (401) means your agent session is paused: the person
-  who started it cannot use its vault now. Nobody ended it. The API answers
+- `session_paused` (401) means your agent session is paused: what
+  started it cannot use its vault now. Nobody ended it. The API answers
   it, and so does the gateway for a call that waited for approval or on a
   connection that stayed open. The call was not sent. Do not ask for a new
   session and do not retry in a loop. Tell your person: the same token
-  works again when they can use the vault.
+  works again when it can.
 - An open WebSocket is closed by the gateway when your session ends, runs
   out or is paused, usually within 10 seconds and at the latest 70 seconds
   after: close code 1008, with `session_over` or `session_paused` as

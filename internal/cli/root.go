@@ -16,8 +16,13 @@ import (
 
 // Command groups, in the order root help lists them.
 const (
+	// groupAgent: what an agent runs, with the agent session it holds.
 	groupAgent = "agent"
-	groupOwner = "owner"
+	// groupIdentity: signing a computer in, and starting agent sessions.
+	groupIdentity = "identity"
+	// groupManage: what a person does to their account, with an API key.
+	groupManage = "manage"
+	// groupOther: what manages this CLI, not OneCLI.
 	groupOther = "other"
 )
 
@@ -25,7 +30,7 @@ const (
 func Main(version string, args []string) int {
 	clientid.SetVersion(version)
 
-	// Before anything reads it: the person's key leaves this process's
+	// Before anything reads them: the keys leave this process's
 	// first environment, which other processes can read.
 	keepKeyOutOfProcessEnv()
 
@@ -103,16 +108,19 @@ func NewRootCmd(f *Factory) *cobra.Command {
 
 	root.AddGroup(
 		&cobra.Group{ID: groupAgent, Title: "Agent commands (run them where the agent runs):"},
-		&cobra.Group{ID: groupOwner, Title: "Owner commands (sign in first with onecli login):"},
+		&cobra.Group{ID: groupIdentity, Title: "Identity commands (start agent sessions: onecli login, or ONECLI_AUTH_KEY):"},
+		&cobra.Group{ID: groupManage, Title: "Manage OneCLI (a person, signed in with onecli login):"},
 		&cobra.Group{ID: groupOther, Title: "Other commands:"},
 	)
 	inGroup(groupAgent, root,
 		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f), newRequestCmd(f),
-		newExecCmd(f), newRunCmd(f), newAttachCmd(f), newDisconnectCmd(f),
+		newExecCmd(f), newAttachCmd(f), newDisconnectCmd(f),
 	)
-	inGroup(groupOwner, root,
-		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f),
-		newVaultsCmd(f), newSessionsCmd(f), newRequestsCmd(f), newKeysCmd(f), newDemoCmd(f),
+	inGroup(groupIdentity, root,
+		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f), newRunCmd(f), newSessionsCmd(f),
+	)
+	inGroup(groupManage, root,
+		newVaultsCmd(f), newIdentitiesCmd(f), newRequestsCmd(f), newKeysCmd(f), newDemoCmd(f),
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
 

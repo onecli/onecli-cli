@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
@@ -29,7 +31,9 @@ const (
 	// and which server it went to (see checkDoors).
 	testRunToken = "oc_agent_test_RUN456"
 	testKey      = "oc_key_person_KEY123"
-	testPEM      = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	// testAuthKey is the auth key of this computer's identity.
+	testAuthKey = "oc_auth_computer_AUTH789"
+	testPEM     = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 )
 
 // The two doors of the fake API. A person's calls and an agent's own calls
@@ -77,8 +81,8 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 }
 
 // checkDoors fails a test in which a credential reached the wrong server:
-// the token of the session held here at the person's door, or the
-// person's key at the session's.
+// the token of the session held here at the person's door, or a key (a
+// person's or an identity's) at the session's.
 func (f *fakeAPI) checkDoors(t *testing.T) {
 	t.Helper()
 	for _, c := range f.allCalls() {
@@ -87,6 +91,11 @@ func (f *fakeAPI) checkDoors(t *testing.T) {
 		}
 		if c.Door == doorSession && strings.Contains(c.Auth, testKey) {
 			t.Errorf("the person's key went to the session's API: %s %s", c.Method, c.Path)
+		}
+		for _, authKey := range []string{testAuthKey, testVaultAuthKey} {
+			if c.Door == doorSession && strings.Contains(c.Auth, authKey) {
+				t.Errorf("an auth key went to the session's API: %s %s", c.Method, c.Path)
+			}
 		}
 		if c.Door == doorSession && strings.Contains(c.Auth, testRunToken) {
 			t.Errorf("the token of a sign-in's session went to the held session's API: %s %s", c.Method, c.Path)
@@ -240,8 +249,9 @@ type harness struct {
 	t   *testing.T
 	api *fakeAPI
 
-	// key is the person's stored API key ("" for none).
-	key string
+	// key is the person's stored API key ("" for none), and authKey the
+	// auth key of this computer's identity ("" for none).
+	key, authKey string
 	// apiAs is the name the run reaches the stand-in API by, in place of
 	// 127.0.0.1 ("" for 127.0.0.1): localhost, which no name server is
 	// asked for.
@@ -315,7 +325,7 @@ func (h *harness) factory() *Factory {
 		OpenBrowser: h.openBrowser,
 		APIHost:     func() string { return h.reachedAs(h.api.srv.URL) },
 		SessionAPI:  func() *sessionapi.Client { return sessionapi.New(h.reachedAs(h.api.sessionSrv.URL)) },
-		PersonKey:   func() string { return h.key },
+		SignIn:      func() auth.SignIn { return auth.SignIn{APIKey: h.key, AuthKey: h.authKey} },
 		Updater:     h.newUpdater,
 		Exec: func(binary string, args, env []string) error {
 			h.execed = append(h.execed, execed{binary, args, env})
@@ -428,7 +438,9 @@ func sessionHome(t *testing.T) (home, dir string) {
 	t.Setenv(vaultEnvVar, "")
 	t.Setenv("SSL_CERT_FILE", "")
 	t.Setenv("ONECLI_API_HOST", "")
-	t.Setenv("ONECLI_API_KEY", "")
+	for _, name := range config.KeyVars {
+		t.Setenv(name, "")
+	}
 	t.Setenv("CI", "")
 	t.Setenv(update.ModeVar, "")
 	for _, k := range agentKindSigns {
