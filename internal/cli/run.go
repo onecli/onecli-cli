@@ -341,6 +341,25 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
 		}
 
+		if agentFramework == "hermes" {
+			// Hermes' background process makes every chat's calls with
+			// the environment it was first started with. One that is not
+			// on this gateway would skip it: stop here, before Hermes
+			// starts.
+			home, _ := os.UserHomeDir()
+			if err := checkHermesBackground(out.Stderr, c.Args[1:], os.Getenv, home, env); err != nil {
+				return err
+			}
+			// Hermes will not start a turn with no provider key. Set a
+			// placeholder for each model provider this vault holds a key
+			// for. Only this agent's own credential can list its items.
+			if fromAgentEnv {
+				if cred, _, err := agentCredential(); err == nil {
+					env = hermesProviderPlaceholders(ctx, f.AgentAPI(), cred, env)
+				}
+			}
+		}
+
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
 		// HTTPS_PROXY and show a native auth dialog. Inject proxy credentials
 		// into the app's VS Code-style settings.json instead.
