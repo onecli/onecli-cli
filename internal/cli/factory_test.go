@@ -130,10 +130,10 @@ func TestManagingNeedsAnAPIKey(t *testing.T) {
 		{"vaults", "services", "get", "svc_1"},
 		{"vaults", "services", "rename", "svc_1", "--name", "X"},
 		{"vaults", "services", "delete", "svc_1", "--yes"},
-		{"identities", "list", "--vault", "Team"},
-		{"identities", "create", "--vault", "Team", "--name", "X"},
-		{"identities", "keys", "create", "idn_1", "--name", "X"},
-		{"identities", "delete", "idn_1", "--yes"},
+		{"machines", "list", "--vault", "Team"},
+		{"machines", "create", "--vault", "Team", "--name", "X"},
+		{"machines", "keys", "create", "mch_1", "--name", "X"},
+		{"machines", "delete", "mch_1", "--yes"},
 		{"requests", "list"},
 		{"requests", "deny", "req_1"},
 		{"keys", "list"},
@@ -144,7 +144,7 @@ func TestManagingNeedsAnAPIKey(t *testing.T) {
 			h := ownerHarness(t)
 			h.key, h.authKey = "", testAuthKey
 			e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, args...)
-			if !strings.Contains(e.Error, "can only start agent sessions") || !strings.Contains(e.Action, "onecli login") {
+			if !strings.Contains(e.Error, "only starts agent sessions") || !strings.Contains(e.Action, "onecli login") {
 				t.Fatalf("error = %+v", e)
 			}
 			if calls := h.api.allCalls(); len(calls) != 0 {

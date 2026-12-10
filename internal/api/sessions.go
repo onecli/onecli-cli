@@ -14,8 +14,8 @@ type Gateway struct {
 
 // SessionStarter says what started an agent session, when known. Via is
 // "dashboard", "key" (a person's API key), "request" or "identity".
-// Identity is set only for the last. Person is then the computer's
-// person, and nil for a vault's identity.
+// Identity is set only for the last. Person is then the device's
+// person, and nil for a machine.
 type SessionStarter struct {
 	Via      string           `json:"via"`
 	Person   *string          `json:"person"`

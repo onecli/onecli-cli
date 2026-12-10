@@ -56,6 +56,9 @@ type Factory struct {
 	printer *output.Printer
 	// outputSet is true once --json and --fields were read.
 	outputSet bool
+	// helpErr is an unknown command word given with --help: help printed
+	// nothing, and the run fails with it.
+	helpErr error
 	// args is the command line, so a flag error can hide what it repeats.
 	args []string
 	// updates and updateMode are set when this run checks for updates, for
@@ -99,15 +102,17 @@ func (f *Factory) setPrinter(mode output.Mode, fields []string) {
 
 // Which credential a command uses is decided here and nowhere else:
 //
+//   - managing (ownerClient): the API key when one is held, else the
+//     device key. With a machine's auth key alone the command is refused
+//     before any call. A use-only device key is refused by the server
+//     (403 key_permission), and that is said in plain words (apiFail).
 //   - starting an agent session (starterKey): the auth key when one is
-//     held, else the API key, as a person by hand.
-//   - reading (readerClient): the API key when one is held, else the auth
-//     key, which reads what its identity reaches.
-//   - managing (ownerClient): the API key only. With an auth key alone
-//     the command is refused before any call.
+//     held, else the device key, else the API key, as a person by hand.
+//   - reading (readerClient): as managing, then the auth key, which reads
+//     what its machine reaches.
 
-// ownerClient is the client for a person's calls, with their API key.
-// Without one it fails with the command to sign in.
+// ownerClient is the client for a person's calls: their API key, else
+// this device's key. Without either it fails with the command to sign in.
 func (f *Factory) ownerClient() (*api.Client, error) {
 	key, err := f.ownerKey()
 	if err != nil {
@@ -116,29 +121,34 @@ func (f *Factory) ownerClient() (*api.Client, error) {
 	return api.New(f.APIHost(), key), nil
 }
 
-// ownerKey is the person's API key, checked for shape. An identity's auth
-// key manages nothing: with that alone the answer is FORBIDDEN.
+// ownerKey is the key a person's calls are made with, checked for shape.
+// A machine's auth key manages nothing: with that alone the answer is
+// FORBIDDEN.
 func (f *Factory) ownerKey() (string, error) {
 	in := f.SignIn()
 	switch {
 	case in.APIKey != "":
 		return checkedAPIKey(in.APIKey)
+	case in.DeviceKey != "":
+		return checkedDeviceKey(in.DeviceKey)
 	case in.AuthKey != "":
 		return "", &cliError{code: exitcode.CodeForbidden, exit: exitcode.Forbidden,
-			msg:    "this computer can only start agent sessions: its auth key manages nothing",
+			msg:    "this sign-in holds a machine's auth key, which only starts agent sessions and manages nothing",
 			action: actionManageAsPerson}
 	}
 	return "", f.notSignedIn()
 }
 
 // starterKey is the key that starts an agent session: the auth key when
-// one is held, so the session shows this computer as its starter, else
-// the API key.
+// one is held, so the session shows its machine as its starter, else the
+// device key, so it shows this device, else the API key.
 func (f *Factory) starterKey() (string, error) {
 	in := f.SignIn()
 	switch {
 	case in.AuthKey != "":
 		return checkedAuthKey(in.AuthKey)
+	case in.DeviceKey != "":
+		return checkedDeviceKey(in.DeviceKey)
 	case in.APIKey != "":
 		return checkedAPIKey(in.APIKey)
 	}
@@ -155,9 +165,9 @@ func (f *Factory) starterClient() (*api.Client, error) {
 	return api.New(f.APIHost(), key), nil
 }
 
-// readerClient is the client for a read both a person and an identity
-// may make, and for a change to a session either started: with the API
-// key when one is held, else the auth key.
+// readerClient is the client for a read a person, a device and a machine
+// may all make, and for a change to a session either started: with the
+// API key when one is held, else the device key, else the auth key.
 func (f *Factory) readerClient() (*api.Client, error) {
 	in := f.SignIn()
 	var key string
@@ -165,6 +175,8 @@ func (f *Factory) readerClient() (*api.Client, error) {
 	switch {
 	case in.APIKey != "":
 		key, err = checkedAPIKey(in.APIKey)
+	case in.DeviceKey != "":
+		key, err = checkedDeviceKey(in.DeviceKey)
 	case in.AuthKey != "":
 		key, err = checkedAuthKey(in.AuthKey)
 	default:
@@ -193,7 +205,7 @@ func keyVarOf(key string) string {
 func deadKeyAction(keyVar string) string {
 	switch keyVar {
 	case config.AuthKeyVar:
-		return "make a new auth key ('onecli identities keys create <identity>', or the vault's Identities page) and set " + keyVar + " to it"
+		return "make a new auth key ('onecli machines keys create <machine>', or the vault's machines in the dashboard) and set " + keyVar + " to it"
 	case config.APIKeyVar:
 		return "make a new API key in the dashboard (Settings > API keys) and set " + keyVar + " to it"
 	}
@@ -207,6 +219,16 @@ func checkedAPIKey(key string) (string, error) {
 		return "", &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
 			msg:    "the API key this run holds is not a OneCLI API key",
 			action: "sign in again: 'onecli login'. An auth key goes in " + config.AuthKeyVar + ", never " + config.APIKeyVar}
+	}
+	return key, nil
+}
+
+// checkedDeviceKey is key when it has the shape of a device key. Any
+// other value is never sent.
+func checkedDeviceKey(key string) (string, error) {
+	if validate.DeviceKey(key) != nil {
+		return "", &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg: "the device key this device holds is not a OneCLI device key", action: "sign in again: 'onecli login'"}
 	}
 	return key, nil
 }

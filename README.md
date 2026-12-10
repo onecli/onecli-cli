@@ -52,9 +52,10 @@ onecli vaults list                   # your vaults
 onecli run --vault Production -- claude
 ```
 
-`login` makes this computer an identity of yours and stores two keys: an
-auth key, which starts agent sessions as this computer, and an API key,
-which manages. `onecli login --use-only` keeps the auth key alone.
+`login` makes this computer one of your devices and stores one device key
+(`oc_device_...`, 90 days), which manages as you and starts agent
+sessions as this device. `onecli login --use-only` asks for a device key
+that only starts agent sessions. `onecli devices list` shows your devices.
 
 `run` starts an agent session for that run, for all the vault's services
 (`--services github,Stripe` picks some), keeps it alive while the agent
@@ -108,8 +109,8 @@ onecli disconnect                End this agent session
 ```
 
 Signed in with `onecli login` and with no session connected here, `status`,
-`services`, `check` and `exec` use a short agent session this computer's
-identity starts (you do, with an API key alone) on a vault it reaches
+`services`, `check` and `exec` use a short agent session this device
+starts (you do, with an API key alone) on a vault it reaches
 (`--vault`, `ONECLI_VAULT`, or `onecli vaults use`). `onecli logout` ends
 it.
 
@@ -142,11 +143,12 @@ With `--enforce` over an agent session this place already holds (after
 `services`, `check`, `request`) cannot reach a OneCLI API at this
 machine's own address. Its calls through the gateway work.
 
-**Identity commands** start agent sessions. They use this computer's
-sign-in (`onecli login`), or an auth key in `ONECLI_AUTH_KEY`:
+**Device commands** start agent sessions. They use this device's sign-in
+(`onecli login`), or a machine's auth key in `ONECLI_AUTH_KEY`:
 
 ```
 onecli login | logout | whoami
+onecli devices list | rename <device> <name> | sign-out <device>
 onecli run -- <command>
 onecli sessions list | get | create | rename | extend | end
 onecli sessions services add <session> <service> | remove <session> <service>
@@ -157,26 +159,27 @@ onecli sessions services add <session> <service> | remove <session> <service>
 ```
 onecli vaults list | get | create | rename | delete | use
 onecli vaults services list | get | add | rename | move | delete
-onecli identities list | get | create | update | pause | resume | delete
-onecli identities keys list <identity> | create <identity> | revoke <identity> <key>
+onecli machines list --vault <vault> | get | create | update | pause | resume | delete
+onecli machines keys list <machine> | create <machine> | revoke <machine> <key>
 onecli requests list | allow | deny
 onecli keys list | get | revoke
 ```
 
-## Identities and auth keys
+## Devices, machines and auth keys
 
-An identity is what starts agent sessions: a CI job, a server, a computer.
-It holds auth keys (`oc_auth_...`), and an auth key does one thing: it
-starts agent sessions on the vaults its identity reaches, and changes and
-ends the sessions it started. It manages nothing. A person's API key
-(`oc_key_...`) manages.
+A **device** is a computer a person ran `onecli login` on. It holds one
+device key, which acts as its person: it manages (unless it signed in with
+`--use-only`) and starts agent sessions as that device. `onecli devices
+sign-out <device>` revokes its key, ends its agent sessions and removes it.
 
-There are two kinds of identity. A **computer** is made by `onecli login`
-on it, and reaches the vaults its person can use. A **vault** identity is
-made for one vault, for a place with no person at it:
+A **machine** belongs to one vault, for a place with no person at it: a
+CI job, a server. It holds auth keys
+(`oc_auth_...`), and an auth key does one thing: it starts agent sessions
+on its machine's vault, and changes and ends the sessions it started. It
+manages nothing.
 
 ```bash
-onecli identities create --vault Production --name ci-runner   # prints its auth key once
+onecli machines create --vault Production --name ci-runner   # prints its auth key once
 ```
 
 The key is printed once. Put it in the job's or the server's secret
@@ -194,19 +197,19 @@ onecli login --auth-key - < key-file
 ```
 
 An auth key always ends (90 days unless `--for` says otherwise, in whole
-days like `--for 30d`, at most `365d`). An identity holds several at
-once, so a key is replaced with no downtime: `onecli identities keys
+days like `--for 30d`, at most `365d`). A machine holds several at
+once, so a key is replaced with no downtime: `onecli machines keys
 create`, switch, `keys revoke`.
-`onecli identities pause <identity>` stops an identity and its sessions at
+`onecli machines pause <machine>` stops a machine and its sessions at
 once, and `resume` brings the same keys and sessions back.
 
 Which key a command uses, of the ones the run holds:
 
 | The command | Uses |
 |-------------|------|
-| Starts an agent session (`run`, `exec`, `sessions create`, `connect --vault`) | the auth key, else the API key |
-| Reads, or changes a session | the API key, else the auth key (which sees the vaults its identity reaches and the sessions it started) |
-| Manages (vaults, services, identities, requests, API keys) | the API key. With an auth key alone it is refused: `FORBIDDEN`, exit 5 |
+| Starts an agent session (`run`, `exec`, `sessions create`, `connect --vault`) | the auth key, else the device key, else the API key |
+| Reads, or changes a session | the API key, else the device key, else the auth key (which sees its machine's vault and the sessions it started) |
+| Manages (vaults, services, machines, devices, requests, API keys) | the API key, else the device key. With an auth key alone it is refused: `FORBIDDEN`, exit 5. A use-only device key is refused by the server: `FORBIDDEN` |
 
 A key in the environment (`ONECLI_AUTH_KEY`, `ONECLI_API_KEY`, or both) is
 the whole sign-in of that run: nothing `onecli login` stored is used with
@@ -351,7 +354,7 @@ sandbox at once; `start`, `open` and `end` take `--dry-run`.
 | Setting | Variable | `onecli config` key |
 |---------|----------|---------------------|
 | The OneCLI API (default `https://api.onecli.sh`) | `ONECLI_API_HOST` | `api-host` |
-| An identity's auth key (`oc_auth_...`): starts agent sessions, for a CI job or a server | `ONECLI_AUTH_KEY` | |
+| A machine's auth key (`oc_auth_...`): starts agent sessions, for a CI job or a server | `ONECLI_AUTH_KEY` | |
 | A person's API key (`oc_key_...`): manages | `ONECLI_API_KEY` | |
 | This agent session's token, instead of agent.env | `ONECLI_AGENT_TOKEN` | |
 | The vault the sign-in uses (id, name or slug) | `ONECLI_VAULT` | `vault` |
@@ -362,8 +365,9 @@ sandbox at once; `start`, `open` and `end` take `--dry-run`.
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 
 The variable wins over the setting. A sign-in is stored in
-`~/.onecli/credentials` (mode 0700), each file mode 0600: `auth-key`,
-`api-key`, `identity` (the identity's id), `api-host` (the API the keys
+`~/.onecli/credentials` (mode 0700), each file mode 0600: `device-key`,
+`device` (the device's id), `api-key` or `auth-key` (a key pasted with
+`onecli login --api-key -` or `--auth-key -`), `api-host` (the API the keys
 were made at, the only one they are sent to), and `sessions.json` (the
 sessions the sign-in's commands share). Settings are in
 `~/.onecli/config.json`.

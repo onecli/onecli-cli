@@ -32,8 +32,8 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
-// Client calls the OneCLI API with a key (a person's API key or an
-// identity's auth key), or none.
+// Client calls the OneCLI API with a key (a person's API key, a device
+// key or a machine's auth key), or none.
 type Client struct {
 	baseURL    string
 	apiKey     string
@@ -184,15 +184,24 @@ func isLoopback(host string) bool {
 type APIError struct {
 	StatusCode int
 	Message    string
+	// Code is the /v2 error code (forbidden, key_permission, ...), "" for
+	// another shape.
+	Code string
 	// Issues are the /v2 details' issues (demo_sandbox_limit, ...), which
 	// say why when one code has several reasons.
 	Issues []string
 	// RetryAfter is the Retry-After header in seconds, 0 when absent.
 	RetryAfter int
-	// AuthKey says the call was made with an identity's auth key, not a
-	// person's API key: what to do about a refusal depends on it.
-	AuthKey bool
+	// AuthKey says the call was made with a machine's auth key,
+	// and DeviceKey with a device key, not a person's API key: what to do
+	// about a refusal depends on it.
+	AuthKey   bool
+	DeviceKey bool
 }
+
+// HasCode reports whether the answer's code, or one of its issues, is
+// code.
+func (e *APIError) HasCode(code string) bool { return e.Code == code || e.HasIssue(code) }
 
 func (e *APIError) Error() string { return e.Message }
 
@@ -212,6 +221,7 @@ func IsStatus(err error, status int) bool {
 func parseAPIError(status int, body []byte) *APIError {
 	var envelope struct {
 		Error struct {
+			Code    string `json:"code"`
 			Message string `json:"message"`
 			Details []struct {
 				Issue string `json:"issue"`
@@ -222,6 +232,7 @@ func parseAPIError(status int, body []byte) *APIError {
 		e := &APIError{
 			StatusCode: status,
 			Message:    envelope.Error.Message,
+			Code:       envelope.Error.Code,
 		}
 		for _, d := range envelope.Error.Details {
 			if d.Issue != "" {
@@ -372,6 +383,7 @@ func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload
 	if resp.StatusCode >= 400 {
 		e := parseAPIError(resp.StatusCode, data)
 		e.AuthKey = strings.HasPrefix(c.apiKey, validate.AuthKeyPrefix)
+		e.DeviceKey = strings.HasPrefix(c.apiKey, validate.DeviceKeyPrefix)
 		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
 			e.RetryAfter = n
 		}

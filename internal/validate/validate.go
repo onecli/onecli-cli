@@ -67,16 +67,18 @@ func URL(u string) error {
 	return nil
 }
 
-// The prefixes of the keys a computer may hold, each <prefix><id>_<secret>.
+// The prefixes of the keys a device may hold, each <prefix><id>_<secret>.
 // A session's token has its own (sessionenv.TokenPrefix) and is never
 // taken as either. A new kind of key is added here and nowhere else.
 const (
 	APIKeyPrefix  = "oc_key_"
 	AuthKeyPrefix = "oc_auth_"
+	// DeviceKeyPrefix is the key onecli login stores: a person's device.
+	DeviceKeyPrefix = "oc_device_"
 )
 
-// KeyPrefixes are the prefixes of every key a computer may hold.
-var KeyPrefixes = [...]string{APIKeyPrefix, AuthKeyPrefix}
+// KeyPrefixes are the prefixes of every key a device may hold.
+var KeyPrefixes = [...]string{APIKeyPrefix, AuthKeyPrefix, DeviceKeyPrefix}
 
 // APIKey validates that a string looks like a person's API key: oc_key_,
 // or one of the two shapes made before keys had an id, which the server
@@ -91,7 +93,19 @@ func APIKey(key string) error {
 	return fmt.Errorf("must start with '%s'", APIKeyPrefix)
 }
 
-// AuthKey validates that a string looks like an identity's auth key.
+// DeviceKey validates that a string looks like a device's key, the one
+// onecli login stores.
+func DeviceKey(key string) error {
+	if err := keyText(key); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(key, DeviceKeyPrefix) {
+		return fmt.Errorf("must start with '%s'", DeviceKeyPrefix)
+	}
+	return nil
+}
+
+// AuthKey validates that a string looks like a machine's auth key.
 func AuthKey(key string) error {
 	if err := keyText(key); err != nil {
 		return err

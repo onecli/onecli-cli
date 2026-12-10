@@ -20,9 +20,9 @@ func TestSessionsListAndGet(t *testing.T) {
 		l[0]["started_by"].(map[string]any)["by"] != "ada@example.com" {
 		t.Fatalf("sessions = %v", l)
 	}
-	// One an identity started names it, with the computer's person.
+	// One a device started names it, with the device's person.
 	if got := string(mustJSON(t, l[1]["started_by"])); l[1]["id"] != "ses_4" ||
-		got != `{"by":"ada-mbp","identity":{"deleted":false,"id":"idn_2","kind":"computer","name":"ada-mbp","paused":false},"key_name":null,"person":"ada@example.com","via":"identity"}` {
+		got != `{"by":"ada-mbp","identity":{"deleted":false,"id":"dev_1","kind":"device","name":"ada-mbp","paused":false},"key_name":null,"person":"ada@example.com","via":"identity"}` {
 		t.Fatalf("started_by = %s", got)
 	}
 	if q := h.api.callsTo("GET /v2/agent-sessions")[0].Query; !strings.Contains(q, "status=live") || strings.Contains(q, "vault=") {
@@ -112,13 +112,13 @@ func TestPausedWordsSayWhy(t *testing.T) {
 		by   *sessionStarterOut
 		want string
 	}{
-		"a person":   {&sessionStarterOut{Person: new("Grace Hopper")}, "Grace Hopper" + lost},
+		"a person":   {&sessionStarterOut{Person: new("Ada")}, "Ada" + lost},
 		"no person":  {&sessionStarterOut{Via: "key"}, "the person who started it" + lost},
 		"no starter": {nil, "the person who started it" + lost},
-		"a paused identity": {&sessionStarterOut{Via: "identity", Person: new("Grace Hopper"), Identity: &starterIdentityOut{Name: "ci-runner", Paused: true}},
-			"the identity ci-runner is paused. It works again when the identity is turned on."},
-		"a computer whose person lost the vault": {&sessionStarterOut{Via: "identity", Person: new("Grace Hopper"), Identity: &starterIdentityOut{Name: "grace-laptop"}},
-			"Grace Hopper" + lost},
+		"a paused machine": {&sessionStarterOut{Via: "identity", Identity: &starterIdentityOut{Name: "ci-runner", Kind: "machine", Paused: true}},
+			"ci-runner is paused. It works again when it is turned on."},
+		"a device whose person lost the vault": {&sessionStarterOut{Via: "identity", Person: new("Ada"), Identity: &starterIdentityOut{Name: "ada-laptop", Kind: "device"}},
+			"Ada" + lost},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := pausedWords(tt.by); got != tt.want {

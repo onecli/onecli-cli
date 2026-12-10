@@ -28,5 +28,5 @@ which shows what it would send and changes nothing.
 Secret values are never printed. A key's value is read from standard
 input or typed without echo, never taken as an argument. Two secrets are
 printed, each once, when it is made: the token of a new agent session
-('onecli sessions create'), and a new auth key ('onecli identities
-create' and 'onecli identities keys create').
+('onecli sessions create'), and a new auth key ('onecli machines
+create' and 'onecli machines keys create').

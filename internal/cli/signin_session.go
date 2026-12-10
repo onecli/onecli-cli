@@ -1,6 +1,6 @@
 package cli
 
-// A sign-in's agent sessions: a computer signed in with `onecli login`
+// A sign-in's agent sessions: a device signed in with `onecli login`
 // (or with a key in ONECLI_AUTH_KEY or ONECLI_API_KEY) runs agent
 // commands through a vault it can use, with no `onecli connect`. Its key
 // (see Factory.starterKey) starts a short agent session on that vault
@@ -577,7 +577,7 @@ func namedSessionFail(err error) error {
 // sessionEnd reads the end the server gave a sign-in's session, which
 // must be far enough to use. A session an API key started never outlasts
 // that key, so its end too near means the key itself is about to expire.
-// An auth key's end never moves its sessions' end.
+// An auth key's or a device key's end never moves its sessions' end.
 func (s *sessionSource) sessionEnd(expiresAt *string) (time.Time, error) {
 	if expiresAt == nil {
 		return time.Time{}, errors.New("the server's answer had no end date for the session")
@@ -589,7 +589,7 @@ func (s *sessionSource) sessionEnd(expiresAt *string) (time.Time, error) {
 	if time.Until(t) >= sessionstore.MinRemaining {
 		return t, nil
 	}
-	if validate.AuthKey(s.key) == nil {
+	if validate.APIKey(s.key) != nil {
 		return time.Time{}, errors.New("the server gave the agent session an end too near to use")
 	}
 	return time.Time{}, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
@@ -630,7 +630,7 @@ type sessionEnder struct{ key, api string }
 // key that started it. apiHost is the API the sign-in's keys are good at.
 func sessionEnders(in auth.SignIn, apiHost string) map[string]sessionEnder {
 	enders := map[string]sessionEnder{}
-	for _, key := range []string{in.APIKey, in.AuthKey} {
+	for _, key := range []string{in.APIKey, in.AuthKey, in.DeviceKey} {
 		if id := sessionstore.TokenID(key); id != "" {
 			enders[id] = sessionEnder{key: key, api: apiHost}
 		}

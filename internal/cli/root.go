@@ -18,9 +18,9 @@ import (
 const (
 	// groupAgent: what an agent runs, with the agent session it holds.
 	groupAgent = "agent"
-	// groupIdentity: signing a computer in, and starting agent sessions.
+	// groupIdentity: signing a device in, and starting agent sessions.
 	groupIdentity = "identity"
-	// groupManage: what a person does to their account, with an API key.
+	// groupManage: what a person does to their account, with a device key or an API key.
 	groupManage = "manage"
 	// groupOther: what manages this CLI, not OneCLI.
 	groupOther = "other"
@@ -63,6 +63,9 @@ func Run(ctx context.Context, f *Factory, args []string) int {
 	root := NewRootCmd(f)
 	root.SetArgs(args)
 	cmd, err := root.ExecuteContextC(ctx)
+	if err == nil && f.helpErr != nil {
+		err = f.helpErr
+	}
 	if err != nil && cmd != nil && !f.outputSet {
 		// The command failed before its hooks ran (a bad argument): its
 		// --json still says how the error is written.
@@ -108,7 +111,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 
 	root.AddGroup(
 		&cobra.Group{ID: groupAgent, Title: "Agent commands (run them where the agent runs):"},
-		&cobra.Group{ID: groupIdentity, Title: "Identity commands (start agent sessions: onecli login, or ONECLI_AUTH_KEY):"},
+		&cobra.Group{ID: groupIdentity, Title: "Device commands (start agent sessions: onecli login, or ONECLI_AUTH_KEY):"},
 		&cobra.Group{ID: groupManage, Title: "Manage OneCLI (a person, signed in with onecli login):"},
 		&cobra.Group{ID: groupOther, Title: "Other commands:"},
 	)
@@ -117,10 +120,10 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		newExecCmd(f), newAttachCmd(f), newDisconnectCmd(f),
 	)
 	inGroup(groupIdentity, root,
-		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f), newRunCmd(f), newSessionsCmd(f),
+		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f), newDevicesCmd(f), newRunCmd(f), newSessionsCmd(f),
 	)
 	inGroup(groupManage, root,
-		newVaultsCmd(f), newIdentitiesCmd(f), newRequestsCmd(f), newKeysCmd(f), newDemoCmd(f),
+		newVaultsCmd(f), newMachinesCmd(f), newRequestsCmd(f), newKeysCmd(f), newDemoCmd(f),
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
 
@@ -134,6 +137,14 @@ func NewRootCmd(f *Factory) *cobra.Command {
 	root.SetHelpCommand(newHelpCmd())
 	root.SetHelpCommandGroupID(groupOther)
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
+		// "onecli identities --help" finds the root with an unknown word:
+		// say so, never print the root's help as if the word were known.
+		if cmd.HasAvailableSubCommands() {
+			if err := noSuchCommand(cmd, cmd.Flags().Args()); err != nil {
+				f.helpErr = err
+				return
+			}
+		}
 		_, _ = cmd.OutOrStdout().Write([]byte(renderHelp(cmd, f.Streams.OutStyle())))
 	})
 	return root

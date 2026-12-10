@@ -21,7 +21,7 @@ func TestStoreReplaceReturnsWhatItReplaced(t *testing.T) {
 	if err != nil || !old.Empty() || oldHost != "" {
 		t.Fatalf("the first sign-in replaced %v at %q (%v)", old, oldHost, err)
 	}
-	next := SignIn{AuthKey: "oc_auth_next12345678_SECRET", IdentityID: "idn_2"}
+	next := SignIn{AuthKey: "oc_auth_next12345678_SECRET", DeviceID: "dev_2"}
 	old, oldHost, err = store.Replace(next, "https://two.example.test")
 	if err != nil || old != both || oldHost != "https://one.example.test" {
 		t.Fatalf("the second sign-in replaced %v at %q (%v)", old, oldHost, err)
@@ -39,7 +39,7 @@ func TestStoreRemoveLeavesASignInStoredMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, _, _ := store.Read()
-	next := SignIn{APIKey: "oc_key_next12345678_SECRET", AuthKey: "oc_auth_next12345678_SECRET", IdentityID: "idn_2"}
+	next := SignIn{APIKey: "oc_key_next12345678_SECRET", AuthKey: "oc_auth_next12345678_SECRET", DeviceID: "dev_2"}
 	if _, _, err := store.Replace(next, "https://two.example.test"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,10 +80,10 @@ func TestStoreRemoveSaysAFileItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A folder where a key file is cannot be read as one.
-	if err := os.Remove(filepath.Join(dir, "identity")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "device")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, "identity"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "device"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if removed, err := store.Remove(both); err == nil || removed {
@@ -97,7 +97,7 @@ func TestStoreRemoveSaysAFileItCannotRead(t *testing.T) {
 // signInOf is the n-th sign-in a test makes: its three values and its API
 // all carry n, so a mix of two sign-ins shows.
 func signInOf(n string) (SignIn, string) {
-	return SignIn{APIKey: "oc_key_" + n, AuthKey: "oc_auth_" + n, IdentityID: "idn_" + n}, "https://" + n + ".example.test"
+	return SignIn{APIKey: "oc_key_" + n, AuthKey: "oc_auth_" + n, DeviceID: "dev_" + n}, "https://" + n + ".example.test"
 }
 
 // whole fails the test unless in and host are one sign-in of signInOf,
@@ -107,7 +107,7 @@ func whole(t *testing.T, in SignIn, host string) string {
 	if in.Empty() && host == "" {
 		return ""
 	}
-	n := strings.TrimPrefix(in.IdentityID, "idn_")
+	n := strings.TrimPrefix(in.DeviceID, "dev_")
 	if want, wantHost := signInOf(n); in != want || host != wantHost {
 		// Errorf: a caller may be on another goroutine than the test's.
 		t.Errorf("a mix of sign-ins: %#v with keys of %q and %q at %q", in, in.APIKey, in.AuthKey, host)
@@ -207,8 +207,8 @@ func replaceHelper(spec string) int {
 			return 1
 		}
 		// The line holds no key: only what tells one sign-in from another.
-		mixed := old != SignIn{} && old != func() SignIn { s, _ := signInOf(strings.TrimPrefix(old.IdentityID, "idn_")); return s }()
-		_, _ = fmt.Fprintf(out, "%s %q %q %t\n", n, old.IdentityID, oldHost, mixed)
+		mixed := old != SignIn{} && old != func() SignIn { s, _ := signInOf(strings.TrimPrefix(old.DeviceID, "dev_")); return s }()
+		_, _ = fmt.Fprintf(out, "%s %q %q %t\n", n, old.DeviceID, oldHost, mixed)
 	}
 	return 0
 }
@@ -249,7 +249,7 @@ func TestStoreReplaceIsOneStepForTwoProcesses(t *testing.T) {
 			if _, err := fmt.Sscanf(line, "%s %q %q %t", &n, &identity, &host, &mixed); err != nil {
 				t.Fatalf("line %q: %v", line, err)
 			}
-			old := strings.TrimPrefix(identity, "idn_")
+			old := strings.TrimPrefix(identity, "dev_")
 			if _, wantHost := signInOf(old); mixed || (old != "" && host != wantHost) || (old == "" && host != "") {
 				t.Fatalf("a process replaced a mix of sign-ins: %q", line)
 			}

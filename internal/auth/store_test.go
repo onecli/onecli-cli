@@ -10,13 +10,14 @@ import (
 )
 
 const (
-	testAPIKey  = "oc_key_abc123def456_APISECRET"
-	testAuthKey = "oc_auth_abc123def456_AUTHSECRET"
-	testAPI     = "https://api.example.test"
+	testAPIKey    = "oc_key_abc123def456_APISECRET"
+	testAuthKey   = "oc_auth_abc123def456_AUTHSECRET"
+	testDeviceKey = "oc_device_abc123def456_DEVSECRET"
+	testAPI       = "https://api.example.test"
 )
 
 // both is a plain sign-in: an API key, an auth key and the identity's id.
-var both = SignIn{APIKey: testAPIKey, AuthKey: testAuthKey, IdentityID: "idn_1"}
+var both = SignIn{APIKey: testAPIKey, AuthKey: testAuthKey, DeviceKey: testDeviceKey, DeviceID: "dev_1"}
 
 // files lists the names in dir.
 func files(t *testing.T, dir string) []string {
@@ -42,8 +43,9 @@ func TestStoreSaveAndLoad(t *testing.T) {
 		in    SignIn
 		files string
 	}{
-		{name: "both keys", in: both, files: "api-host api-key auth-key identity"},
-		{name: "auth key only", in: SignIn{AuthKey: testAuthKey, IdentityID: "idn_1"}, files: "api-host auth-key identity"},
+		{name: "every key", in: both, files: "api-host api-key auth-key device device-key"},
+		{name: "a browser sign-in", in: SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}, files: "api-host device device-key"},
+		{name: "auth key only", in: SignIn{AuthKey: testAuthKey, DeviceID: "dev_1"}, files: "api-host auth-key device"},
 		{name: "API key only", in: SignIn{APIKey: testAPIKey}, files: "api-host api-key"},
 		{name: "a pasted auth key, no identity recorded", in: SignIn{AuthKey: testAuthKey}, files: "api-host auth-key"},
 	}
@@ -254,5 +256,32 @@ func TestSignInHidesItsKeys(t *testing.T) {
 		if got := fmt.Sprintf(verb, both); strings.Contains(got, "SECRET") {
 			t.Errorf("%s shows a key: %s", verb, got)
 		}
+	}
+}
+
+// A sign-in removes the identity file an older onecli stored, and a
+// sign-out does too.
+func TestStoreRemovesTheOlderIdentityFile(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	old := []byte("idn_old")
+	if err := os.WriteFile(filepath.Join(dir, "identity"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}
+	if _, _, err := store.Replace(in, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(files(t, dir), " "); got != "api-host device device-key" {
+		t.Fatalf("after a sign-in, files = %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "identity"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.Remove(in); err != nil || !removed {
+		t.Fatalf("Remove: %v, %v", removed, err)
+	}
+	if got := files(t, dir); len(got) != 0 {
+		t.Fatalf("after a sign-out, files = %q", got)
 	}
 }

@@ -5,8 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v3/internal/api"
-	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -29,48 +27,46 @@ func TestWhoami(t *testing.T) {
 	}
 }
 
-// A plain login holds both keys: whoami shows the person and the identity
-// this computer starts agent sessions as, each asked with its own key.
-func TestWhoamiWithBothKeys(t *testing.T) {
+// A browser sign-in holds one device key: whoami shows the person
+// (GET /v2/me) and the device (GET /v2/identity), both asked with it.
+func TestWhoamiWithADeviceKey(t *testing.T) {
 	h := ownerHarness(t)
-	h.authKey = testAuthKey
+	h.key, h.deviceKey = "", testDeviceKey
 	h.ok("whoami")
 	got := h.object()
-	identity, _ := got["identity"].(map[string]any)
-	if got["id"] != "usr_1" || got["name"] != "Ada" || got["email"] != "ada@example.com" || identity["id"] != "idn_2" || identity["name"] != "ada-mbp" || identity["kind"] != "computer" ||
-		identity["owner"] != "ada@example.com" || identity["auth_key_expires_at"] != "2027-02-19T10:00:00Z" || got["vaults"] != nil {
+	device, _ := got["identity"].(map[string]any)
+	if got["id"] != "usr_1" || got["name"] != "Ada" || got["email"] != "ada@example.com" || device["id"] != "dev_1" || device["kind"] != "device" ||
+		device["name"] != "ada-mbp" || device["expires_at"] != "2027-03-01T08:00:00Z" || device["vault_id"] != nil || got["vaults"] != nil {
 		t.Fatalf("whoami = %v", got)
 	}
-	if c := h.api.callsTo("GET /v2/me"); len(c) != 1 || c[0].Auth != "Bearer "+testKey {
-		t.Fatalf("the person was asked with %+v", c)
+	for _, route := range []string{"GET /v2/me", "GET /v2/identity"} {
+		if c := h.api.callsTo(route); len(c) != 1 || c[0].Auth != "Bearer "+testDeviceKey {
+			t.Fatalf("%s was asked with %+v", route, c)
+		}
 	}
-	if c := h.api.callsTo("GET /v2/identity"); len(c) != 1 || c[0].Auth != "Bearer "+testAuthKey {
-		t.Fatalf("the identity was asked with %+v", c)
-	}
-	h.mustNotContain(testKey, testAuthKey)
+	h.mustNotContain(testDeviceKey)
 	h.terminal().ok("whoami")
-	if out := h.stdout.String(); !strings.Contains(out, "ada@example.com") || !strings.Contains(out, "ada-mbp") {
+	if out := h.stdout.String(); !strings.Contains(out, "ada@example.com") || !strings.Contains(out, "ada-mbp") || !strings.Contains(out, "Key ends") {
 		t.Fatalf("detail = %s", out)
 	}
 }
 
-// With an auth key alone there is no person: the identity, its
+// With an auth key alone there is no person: the machine, its
 // organization, and the vaults it starts agent sessions on.
 func TestWhoamiWithAnAuthKeyAlone(t *testing.T) {
 	h := ownerHarness(t)
 	h.key, h.authKey = "", testVaultAuthKey
 	h.ok("whoami")
 	got := h.object()
-	identity, _ := got["identity"].(map[string]any)
+	machine, _ := got["identity"].(map[string]any)
 	vaults, _ := got["vaults"].([]any)
 	for _, field := range []string{"id", "email", "name"} {
 		if _, there := got[field]; there {
 			t.Fatalf("half a person: %q is in %v", field, got)
 		}
 	}
-	if identity["id"] != "idn_1" || identity["kind"] != "vault" || identity["vault_id"] != "vlt_1" ||
-		identity["paused"] != false || got["organization"].(map[string]any)["name"] != "Acme" || len(vaults) == 0 ||
-		vaults[0].(map[string]any)["name"] != "Team" {
+	if machine["id"] != "mch_1" || machine["vault_id"] != "vlt_1" || machine["kind"] != "machine" ||
+		got["organization"].(map[string]any)["name"] != "Acme" || len(vaults) == 0 || vaults[0].(map[string]any)["name"] != "Team" {
 		t.Fatalf("whoami = %v", got)
 	}
 	if c := h.api.callsTo("GET /v2/me"); len(c) != 0 {
@@ -79,15 +75,37 @@ func TestWhoamiWithAnAuthKeyAlone(t *testing.T) {
 	h.mustNotContain(testVaultAuthKey)
 	h.terminal().ok("whoami")
 	out := h.stdout.String()
-	for _, want := range []string{"ci-runner", "vault", "Acme", "Auth key ends", "It starts agent sessions on: Team"} {
+	for _, want := range []string{"ci-runner", "Machine", "Acme", "Auth key ends", "It starts agent sessions on: Team"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("detail lacks %q:\n%s", want, out)
 		}
 	}
 }
 
-// What the API says to an identity has a next step an identity can take.
-func TestAnIdentitysRefusalsSayWhatToDo(t *testing.T) {
+// Both keys in the environment: the person, and the machine.
+func TestWhoamiWithBothKeysOfTheEnvironment(t *testing.T) {
+	h := ownerHarness(t)
+	h.authKey = testAuthKey
+	h.ok("whoami")
+	got := h.object()
+	machine, _ := got["identity"].(map[string]any)
+	if got["email"] != "ada@example.com" || machine["id"] != "mch_2" || got["vaults"] != nil {
+		t.Fatalf("whoami = %v", got)
+	}
+}
+
+// A device key that no longer works says to sign in again.
+func TestWhoamiWithADeadDeviceKey(t *testing.T) {
+	h := ownerHarness(t)
+	h.key, h.deviceKey = "", "oc_device_gone_KEY000"
+	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "whoami")
+	if !strings.Contains(e.Action, "onecli login") {
+		t.Fatalf("error = %+v", e)
+	}
+}
+
+// What the API says to a machine has a next step a machine can take.
+func TestAMachinesRefusalsSayWhatToDo(t *testing.T) {
 	h := ownerHarness(t)
 	h.key, h.authKey = "", testAuthKey
 	// Paused: nothing to replace, it works again when turned on.
@@ -95,7 +113,7 @@ func TestAnIdentitysRefusalsSayWhatToDo(t *testing.T) {
 		writeV2Error(w, 403, "forbidden", "This identity is paused.", map[string]string{"issue": wireIdentityPaused})
 	})
 	e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "vaults", "list")
-	if e.Error != "This identity is paused." || !strings.Contains(e.Action, "onecli identities resume <identity>") ||
+	if e.Error != "This identity is paused." || !strings.Contains(e.Action, "onecli machines resume <machine>") ||
 		strings.Contains(e.Action, "onecli login") {
 		t.Fatalf("paused = %+v", e)
 	}
@@ -114,77 +132,4 @@ func TestAnIdentitysRefusalsSayWhatToDo(t *testing.T) {
 	if e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "vaults", "list"); e.Action != "" {
 		t.Fatalf("plain 403 = %+v", e)
 	}
-}
-
-// A paused identity's own key reads nothing (403). With the person's API
-// key stored beside it, whoami still answers: the person, and the
-// identity read with their key, paused. With the auth key alone there is
-// nobody to ask, and the refusal stands.
-func TestWhoamiWithAPausedIdentity(t *testing.T) {
-	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"})
-	paused := func(w http.ResponseWriter, _ *http.Request) {
-		writeV2Error(w, 403, "forbidden", "This identity is paused.", map[string]string{"issue": wireIdentityPaused})
-	}
-	h.api.on("GET /v2/identity", paused)
-	h.api.on("GET /v2/identities/idn_2", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, api.Identity{ID: "idn_2", Kind: api.IdentityKindComputer, Name: "ada-mbp", Paused: true})
-	})
-	if code := Run(t.Context(), realHosts(h), []string{"whoami"}); code != exitcode.Success {
-		t.Fatalf("whoami: exit %d: %s", code, h.stderr)
-	}
-	got := h.object()
-	identity, _ := got["identity"].(map[string]any)
-	if got["email"] != "ada@example.com" || identity["id"] != "idn_2" || identity["paused"] != true {
-		t.Fatalf("whoami = %s", h.stdout)
-	}
-	if c := h.api.callsTo("GET /v2/identities/idn_2"); len(c) != 1 || c[0].Auth != "Bearer "+testKey {
-		t.Fatalf("the paused identity was read with %+v", c)
-	}
-	// A person is told how to turn it on.
-	h.terminal()
-	if code := Run(t.Context(), realHosts(h), []string{"whoami"}); code != exitcode.Success {
-		t.Fatalf("whoami: exit %d: %s", code, h.stderr)
-	}
-	if out := h.stdout.String(); !strings.Contains(out, "is paused") || !strings.Contains(out, "onecli identities resume idn_2") {
-		t.Fatalf("detail = %s", out)
-	}
-	h.inTTY, h.outTTY, h.errTTY = false, false, false
-
-	alone := ownerHarness(t)
-	alone.key, alone.authKey = "", testAuthKey
-	alone.api.on("GET /v2/identity", paused)
-	alone.fails(exitcode.CodeForbidden, exitcode.Forbidden, "whoami")
-}
-
-// A dead auth key beside a live API key does not hide the person: whoami
-// answers for them, with no identity, and says the key no longer works.
-// With the auth key alone the refusal stands.
-func TestWhoamiWithADeadAuthKey(t *testing.T) {
-	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"})
-	dead := func(w http.ResponseWriter, _ *http.Request) {
-		writeV2Error(w, 401, "unauthenticated", "This key is not valid.")
-	}
-	h.api.on("GET /v2/identity", dead)
-	if code := Run(t.Context(), realHosts(h), []string{"whoami"}); code != exitcode.Success {
-		t.Fatalf("whoami: exit %d: %s", code, h.stderr)
-	}
-	got := h.object()
-	if got["email"] != "ada@example.com" || got["identity"] != nil || got["auth_key_refused"] != true {
-		t.Fatalf("whoami = %s", h.stdout)
-	}
-	h.terminal()
-	if code := Run(t.Context(), realHosts(h), []string{"whoami"}); code != exitcode.Success {
-		t.Fatalf("whoami: exit %d: %s", code, h.stderr)
-	}
-	if out := h.stdout.String(); !strings.Contains(out, "auth key no longer works") || !strings.Contains(out, "onecli login") {
-		t.Fatalf("detail = %s", out)
-	}
-	h.inTTY, h.outTTY, h.errTTY = false, false, false
-
-	alone := ownerHarness(t)
-	alone.key, alone.authKey = "", testAuthKey
-	alone.api.on("GET /v2/identity", dead)
-	alone.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "whoami")
 }

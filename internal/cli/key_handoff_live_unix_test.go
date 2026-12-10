@@ -76,7 +76,7 @@ func TestKeysThatCannotBeReadBackUseNoStoredSignIn(t *testing.T) {
 func TestLiveNoKeyReachesTheBrowserOpener(t *testing.T) {
 	bin := builtOnecli(t)
 	h := ownerHarness(t)
-	browserSignIn(h, signInAnswer(testKey, testAuthKey))
+	browserSignIn(h, signInAnswer(testDeviceKey, true))
 	const marker = "MARKER_OF_THE_PARENT=seen"
 	stubs, seen := t.TempDir(), filepath.Join(t.TempDir(), "opener-env")
 	// The opener of each system, found before the real one.

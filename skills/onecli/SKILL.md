@@ -236,24 +236,28 @@ onecli sessions list --vault <vault>
 onecli sessions create --vault <vault> --services <services> --for <long>   # prints its token once
 onecli sessions end <session> --yes
 onecli requests list                                    # what waits for your person
-onecli identities list --vault <vault>                  # what starts agent sessions on a vault
+onecli machines list --vault <vault>                    # the machines of a vault
+onecli devices list                                     # your person's devices
 onecli keys list                                        # metadata only
 onecli run --vault <vault> -- <agent>     # your person runs this: an agent with a session for that run
 ```
 
 - `onecli sessions --help` lists the rest.
-- An identity is what starts agent sessions: a CI job, a server, a
-  computer (`onecli login` makes that one). It holds auth keys
-  (`oc_auth_...`), which start agent sessions and manage nothing. A place
+- A machine starts agent sessions for a CI job or a
+  server, on one vault. It holds auth keys (`oc_auth_...`), which start
+  agent sessions and manage nothing. A device is where your person
+  ran `onecli login`: its one device key (`oc_device_...`) acts as
+  them. A place
   that holds an auth key alone, in `ONECLI_AUTH_KEY` or stored, can run
   `onecli run`, `exec`, `sessions create` and `whoami`. Every managing
   command there answers `FORBIDDEN`: tell your person, never look for
   another key.
-- `onecli identities create` and `onecli identities keys create` print an
+- `onecli machines create` and `onecli machines keys create` print an
   auth key once. Treat it as a session's token: to the place that starts
   the agents through its secrets or standard input
   (`onecli login --auth-key -`), never in an argument, a chat, a file or a
-  commit. `identities pause`, `delete` and `keys revoke` stop real work:
+  commit. `machines pause`, `delete`, `keys revoke` and `devices sign-out`
+  stop real work:
   only when your person asked for that exact change.
 - A `<vault>` is its id, or its exact name or slug. A name two vaults share
   is a `CONFLICT` that lists their ids: use an id.
@@ -289,10 +293,9 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
 - On your person's own computer, where they signed in with `onecli login`
   and no session is connected, `onecli status`, `services`, `check`, `exec`
   and `onecli run` use a session the CLI starts with that sign-in, as that
-  computer's identity (`--vault` names the vault). They signed in for
+  device (`--vault` names the vault). They signed in for
   exactly that. `onecli logout` ends it. Use the commands. `onecli login`
-  keeps an auth key there and, for a plain sign-in, an API key. Never read,
-  print or pass on either, or the session file, and never call the API with
+  keeps a device key there. Never read, print or pass it on, or the session file, and never call the API with
   them yourself.
 - Started by your person's `onecli run`, you hold no token and no key:
   `onecli status`, `services`, `check`, `request` and `exec` speak for
