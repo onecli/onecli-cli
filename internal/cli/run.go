@@ -351,12 +351,10 @@ func (c *runOptions) run(ctx context.Context) error {
 				return err
 			}
 			// Hermes will not start a turn with no provider key. Set a
-			// placeholder for each model provider this vault holds a key
-			// for. Only this agent's own credential can list its items.
-			if fromAgentEnv {
-				if cred, _, err := agentCredential(); err == nil {
-					env = hermesProviderPlaceholders(ctx, out, f.AgentAPI(), cred, env)
-				}
+			// placeholder for each model provider the session has a
+			// service for. A dry run holds no session to ask.
+			if session.client != nil {
+				env = hermesProviderPlaceholders(ctx, out, session.client, session.token, env)
 			}
 		}
 

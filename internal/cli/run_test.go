@@ -1349,7 +1349,7 @@ func TestApplyHermesManagedDir(t *testing.T) {
 	}
 	home := t.TempDir()
 	sandbox := hermesSandboxEnv(hermesConfig{}, "/ca.pem", "", "https://t@gw.example:443")
-	streams, _, _ := output.Buffers("")
+	streams, _, _ := bufferStreams("")
 	out := output.NewPrinter(streams, output.ModeJSON, nil)
 
 	env := applyHermesManagedDir(out, []string{"A=b"}, home, sandbox)

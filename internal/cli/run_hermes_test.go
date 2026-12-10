@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v3/internal/agentapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 )
 
 func TestHermesPlaceholderEnv(t *testing.T) {
-	items := []agentapi.Item{
+	items := []sessionapi.Service{
 		{Name: "Stripe", Hosts: []string{"api.stripe.com"}},
 		{Name: "Anthropic", Hosts: []string{"api.anthropic.com"}},
 		{Name: "OpenRouter", Hosts: []string{"openrouter.ai"}},

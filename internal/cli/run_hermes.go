@@ -14,19 +14,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/agentapi"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 )
 
 // hermesProviderKeys maps a model provider's host to the variables Hermes
 // reads its key from (the first is the one a placeholder goes in). Hermes
 // refuses to start a turn with no provider key ("not connected to any AI
-// provider"), so a placeholder is set for each provider the vault holds a
-// key for; the gateway puts the real key on the call. Only the vault's
-// providers get one: with a placeholder for a provider the vault has no key
-// for, Hermes may pick that provider and the gateway would refuse every
-// model call.
+// provider"), so a placeholder is set for each provider the agent session
+// has a service for; the gateway puts the real key on the call. Only the
+// session's providers get one: with a placeholder for a provider the
+// session has no service for, Hermes may pick that provider and the
+// gateway would refuse every model call.
 var hermesProviderKeys = []struct {
 	host        string
 	envs        []string
@@ -40,24 +40,24 @@ var hermesProviderKeys = []struct {
 	{"api.deepseek.com", []string{"DEEPSEEK_API_KEY"}, "sk-onecli-gateway-placeholder"},
 }
 
-// hermesItemsTimeout bounds the one call that lists the vault's items, so a
-// slow API never holds Hermes back for long.
-const hermesItemsTimeout = 4 * time.Second
+// hermesServicesTimeout bounds the one call that lists the session's
+// services, so a slow API never holds Hermes back for long.
+const hermesServicesTimeout = 4 * time.Second
 
 // hermesPlaceholderEnv adds a placeholder key to env for every model
-// provider one of items serves. A key already in env for such a provider is
-// left as it is.
+// provider one of the session's services serves. A key already in env for
+// such a provider is left as it is.
 //
-// When the vault holds at least one provider, keys in env for the providers
-// it does not hold are taken out and their names returned. Hermes picks its
+// When the session has at least one provider, keys in env for the providers
+// it does not have are taken out and their names returned. Hermes picks its
 // provider from whichever key it finds first, so a key left over in the
-// user's shell would send the model calls to a provider the gateway has no
-// key for, and the first message would fail.
-func hermesPlaceholderEnv(env []string, items []agentapi.Item) (out []string, dropped []string) {
+// user's shell would send the model calls to a provider the session has no
+// service for, and the first message would fail.
+func hermesPlaceholderEnv(env []string, services []sessionapi.Service) (out []string, dropped []string) {
 	held := make([]bool, len(hermesProviderKeys))
 	any := false
 	for i, p := range hermesProviderKeys {
-		for _, it := range items {
+		for _, it := range services {
 			if slices.Contains(it.Hosts, p.host) {
 				held[i], any = true, true
 				break
@@ -103,24 +103,24 @@ func hermesHasProviderKey(env []string) bool {
 	return false
 }
 
-// hermesProviderPlaceholders lists the agent's items and sets the
+// hermesProviderPlaceholders lists the session's services and sets the
 // placeholders. Any failure leaves env as it is: Hermes then says what it
 // is missing in its own words.
-func hermesProviderPlaceholders(ctx context.Context, out *output.Printer, client *agentapi.Client, credential string, env []string) []string {
-	ctx, cancel := context.WithTimeout(ctx, hermesItemsTimeout)
+func hermesProviderPlaceholders(ctx context.Context, out *output.Printer, client *sessionapi.Client, token string, env []string) []string {
+	ctx, cancel := context.WithTimeout(ctx, hermesServicesTimeout)
 	defer cancel()
-	items, err := client.Items(ctx, credential)
+	services, err := client.Services(ctx, token)
 	if err != nil {
 		return env
 	}
-	env, dropped := hermesPlaceholderEnv(env, items)
+	env, dropped := hermesPlaceholderEnv(env, services)
 	if !hermesHasProviderKey(env) {
-		out.Stderr("onecli: the vault holds no model provider key. If Hermes says it has no AI provider, " +
-			"add the key to the vault, not to Hermes.")
+		out.Stderr("onecli: this agent session has no model provider service. If Hermes says it has no AI provider, " +
+			"ask for one with 'onecli request <service>': do not add a key to Hermes.")
 	}
 	if len(dropped) > 0 {
 		out.Stderr("onecli: not passing " + strings.Join(dropped, ", ") +
-			" to Hermes: the vault has no key for that provider, and Hermes would pick it over the vault's.")
+			" to Hermes: this agent session has no service for that provider, and Hermes would pick it over the session's.")
 	}
 	return env
 }
