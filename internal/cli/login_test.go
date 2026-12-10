@@ -390,6 +390,80 @@ func TestLoginWithAnAuthKeyFromStdin(t *testing.T) {
 	}
 }
 
+// A paused computer stays paused when it signs in again, and its new auth
+// key reads nothing until it is turned on. The approval made that key for
+// this computer: it is stored, and the answer says the computer is paused.
+func TestLoginUseOnlyOnAPausedComputer(t *testing.T) {
+	h := ownerHarness(t)
+	storeSignIn(t, h, auth.SignIn{AuthKey: "oc_auth_computer_OLD456", IdentityID: "idn_2"})
+	browserSignIn(h, signInAnswer("", testAuthKey))
+	h.api.on("GET /v2/identity", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 403, "forbidden", "This identity is paused.", map[string]string{"issue": wireIdentityPaused})
+	})
+	h.ok("login", "--no-open", "--use-only")
+	if got := h.object(); got["status"] != "ok" || got["paused"] != true || got["manages"] != false {
+		t.Fatalf("login = %s", h.stdout)
+	}
+	if stored(t, "auth-key") != testAuthKey || stored(t, "identity") != "idn_2" {
+		t.Fatal("the new auth key was not stored")
+	}
+	for _, c := range h.api.callsTo("DELETE /v2/identity/auth-key") {
+		if c.Auth == "Bearer "+testAuthKey {
+			t.Fatal("the new auth key was revoked")
+		}
+	}
+	h.mustNotContain(testAuthKey)
+}
+
+// Keys an approval just made that cannot be checked are held by nobody:
+// they are revoked, each with itself, nothing is stored, and the answer
+// says the stored auth key of the identity the approval kept is off.
+func TestABrowserSignInThatCannotBeCheckedRevokesItsKeys(t *testing.T) {
+	const oldAuthKey = "oc_auth_computer_OLD456"
+	h := ownerHarness(t)
+	storeSignIn(t, h, auth.SignIn{APIKey: testKey, AuthKey: oldAuthKey, IdentityID: "idn_2"})
+	const newKey = "oc_key_person_NEW789"
+	browserSignIn(h, signInAnswer(newKey, testAuthKey))
+	h.api.on("GET /v2/me", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 503, "unavailable", "Try again later.")
+	})
+	for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
+		h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	}
+	e := h.fails(exitcode.CodeUnavailable, exitcode.Error, "login", "--no-open")
+	if !strings.Contains(e.Error, "could not check the key") || !strings.Contains(e.Error, "the new keys were revoked") ||
+		!strings.Contains(e.Error, "stored auth key was replaced") {
+		t.Fatalf("error = %+v", e)
+	}
+	for route, key := range map[string]string{"DELETE /v2/me/key": newKey, "DELETE /v2/identity/auth-key": testAuthKey} {
+		if c := h.api.callsTo(route); len(c) != 1 || c[0].Auth != "Bearer "+key {
+			t.Fatalf("%s calls = %+v, want one with the new key", route, c)
+		}
+	}
+	if stored(t, "api-key") != testKey || stored(t, "auth-key") != oldAuthKey {
+		t.Fatal("the stored sign-in changed")
+	}
+	h.mustNotContain(newKey, testAuthKey, oldAuthKey)
+}
+
+// A pasted auth key of a paused identity is refused as what it is, with
+// how to turn the identity on, and is not stored.
+func TestLoginWithAPausedIdentitysAuthKey(t *testing.T) {
+	h := ownerHarness(t)
+	h.api.on("GET /v2/identity", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 403, "forbidden", "This identity is paused.", map[string]string{"issue": wireIdentityPaused})
+	})
+	h.in = testVaultAuthKey + "\n"
+	e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "login", "--auth-key", "-")
+	if !strings.Contains(e.Error, "This identity is paused.") || !strings.Contains(e.Action, "onecli identities resume") {
+		t.Fatalf("error = %+v", e)
+	}
+	if stored(t, "auth-key") != "" {
+		t.Fatal("the paused key was stored")
+	}
+	h.mustNotContain(testVaultAuthKey)
+}
+
 // Each flag takes its own kind of key and no other, from standard input
 // and never the command line. A key the server rejects is not stored.
 func TestLoginRefusesTheWrongKey(t *testing.T) {

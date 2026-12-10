@@ -39,6 +39,9 @@ type loginResult struct {
 	// PreviousKeyRevoked says the keys this computer held before that
 	// onecli login made were revoked (see retireKeys).
 	PreviousKeyRevoked bool `json:"previous_key_revoked,omitempty"`
+	// Paused says this computer's identity is paused: its auth key starts
+	// nothing until the identity is turned on.
+	Paused bool `json:"paused,omitempty"`
 }
 
 // identityRefOut names an identity.
@@ -76,6 +79,10 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 	}
 	if r.PreviousKeyRevoked {
 		text += st.Dim("The keys onecli login stored here before are revoked.") + "\n"
+	}
+	if r.Paused {
+		text += st.Yellow("This computer's identity is paused: it starts no agent session until it is turned on "+
+			"(Turn on in the dashboard, Settings > API keys, under Your computers).") + "\n"
 	}
 	return text
 })
@@ -309,6 +316,9 @@ func (f *Factory) loginWithBrowser(ctx context.Context, store *auth.Store, host 
 		return loginResult{}, err
 	}
 	in := auth.SignIn{AuthKey: p.AuthKey}
+	if p.Identity != nil {
+		in.IdentityID = p.Identity.ID
+	}
 	if p.APIKey != nil {
 		in.APIKey = *p.APIKey
 	}
@@ -345,13 +355,22 @@ func rejectedKeyAction(in auth.SignIn) string {
 // that sign-in are turned off when onecli login made them (retireKeys).
 func (f *Factory) storeVerified(ctx context.Context, s signIn, res loginResult) (loginResult, error) {
 	host, in := s.host, s.keys
-	if err := f.identify(ctx, host, in, &res); err != nil {
-		if api.IsStatus(err, http.StatusUnauthorized) {
-			// ERROR, not AUTH_REQUIRED: signing in again would not help.
-			return loginResult{}, &cliError{code: exitcode.CodeError, exit: exitcode.Error,
-				msg: "invalid key: the server rejected this key", action: rejectedKeyAction(in)}
-		}
-		return loginResult{}, fmt.Errorf("could not check the key: %w", err)
+	err := f.identify(ctx, host, in, &res)
+	switch {
+	case err == nil:
+	case s.browser && identityPaused(err):
+		// A computer that was paused stays paused when it signs in again,
+		// and its new auth key reads nothing until it is turned on. The
+		// approval named the identity: the keys are good, and stored.
+		res.Paused = true
+	case s.browser:
+		return loginResult{}, f.checkFailed(ctx, s, err)
+	case api.IsStatus(err, http.StatusUnauthorized):
+		// ERROR, not AUTH_REQUIRED: signing in again would not help.
+		return loginResult{}, &cliError{code: exitcode.CodeError, exit: exitcode.Error,
+			msg: "invalid key: the server rejected this key", action: rejectedKeyAction(in)}
+	default:
+		return loginResult{}, keyCheckFail(err)
 	}
 	if res.Identity != nil {
 		in.IdentityID = res.Identity.ID
@@ -432,6 +451,40 @@ func (f *Factory) signInNotStored(ctx context.Context, s signIn, old auth.SignIn
 		e.action += ". OneCLI did not confirm that every key is off (" + strings.Join(left, ", ") + "): " + turnOffInDashboard(left)
 	}
 	return e
+}
+
+// keyCheckFail is the error of a key check the API refused or never
+// answered: a refusal in the API's words and with its next step (the key
+// of a paused identity says how to turn it on).
+func keyCheckFail(err error) *cliError {
+	if e, ok := errors.AsType[*api.APIError](err); ok {
+		ce, _ := errors.AsType[*cliError](apiFail(e))
+		ce.msg = "could not check the key: " + ce.msg
+		return ce
+	}
+	return &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
+		msg: "could not check the key: " + err.Error(), action: "run 'onecli login' again"}
+}
+
+// checkFailed is the end of a browser sign-in whose new keys could not be
+// checked. They were made just now for this computer and nobody holds
+// them, so they are revoked and nothing is stored. The sign-in stored
+// before stays, but when the approval kept this computer's identity it
+// revoked that identity's earlier auth keys: the stored one is then off,
+// and the answer says so.
+func (f *Factory) checkFailed(ctx context.Context, s signIn, err error) error {
+	ce := keyCheckFail(err)
+	if _, notRevoked := f.revokeKeys(ctx, s.host, s.keys, func(error) bool { return false }); len(notRevoked) > 0 {
+		ce.msg += ", so nothing was saved"
+		ce.action = "the new keys could not be revoked: " + turnOffInDashboard(notRevoked) + ". Then run 'onecli login' again"
+	} else {
+		ce.msg += ", so nothing was saved and the new keys were revoked"
+	}
+	if stored, storedHost, rerr := s.store.Read(); rerr == nil && stored.AuthKey != "" &&
+		stored.IdentityID == s.keys.IdentityID && sameAPI(storedHost, s.host) {
+		ce.msg += ". This computer's stored auth key was replaced by the approval and no longer works"
+	}
+	return ce
 }
 
 // identify checks the keys of in with one call and fills res with who
