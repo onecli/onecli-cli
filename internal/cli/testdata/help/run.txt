@@ -9,13 +9,13 @@ A person runs it once, to start the agent. Inside it, the agent uses
 Signed in with 'onecli login' and no session connected here (or with
 --vault), it starts an agent session for this run on a vault the sign-in
 reaches, picked as for 'onecli exec': for all the vault's services, or
-the ones --services names. This computer's identity starts the session
+the ones --services names. This device starts the session
 (you do, with an API key alone), and it is named for the command and this
 machine ("claude · my-laptop"; a second one at the same time gets " 2",
 up to " 9"). It is kept alive while the agent runs and ends when it exits.
 
 In a CI job or on a server there is no login: set ONECLI_AUTH_KEY to an
-auth key of an identity of the vault ('onecli identities create'), and
+auth key of a machine of the vault ('onecli machines create'), and
 'onecli run -- <agent>' is the whole job.
 
 The agent's proxy is a local one that adds the session's token; the agent
@@ -36,12 +36,12 @@ them.
 
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while
-the run lives, other programs on this machine can use the session through
+the run lives, other programs on this computer can use the session through
 that port.
 
 With --enforce over an agent session this place already holds (after
 'onecli connect'), the agent's own onecli commands (status, services,
-check, request) cannot reach a OneCLI API at this machine's own address.
+check, request) cannot reach a OneCLI API at this computer's own address.
 Its calls through the gateway work.
 
 Usage:

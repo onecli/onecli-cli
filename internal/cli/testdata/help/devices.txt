@@ -1,0 +1,30 @@
+Manage your devices. A device is where you ran 'onecli login'. It
+holds one device key, which manages as you and starts agent sessions as
+that device (only starts them, after 'onecli login --use-only'). Signing
+a device out revokes its key, ends its agent sessions and removes it.
+
+A <device> is its id or its exact name. A name two of your devices share
+is refused: name that device by its id.
+
+Usage:
+  onecli devices <command> [flags]
+
+Commands:
+  list      List your devices
+  rename    Rename one of your devices
+  sign-out  Sign one of your devices out
+
+Examples:
+  onecli devices list
+  onecli devices rename <device> work-laptop
+  onecli devices sign-out <device>
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  onecli devices <command> --help  Flags and examples for one command

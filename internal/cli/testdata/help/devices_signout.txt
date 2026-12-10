@@ -1,0 +1,32 @@
+Sign one of your devices out, for good: its device key is revoked, its
+agent sessions end, and the device is removed. Its next 'onecli login'
+makes a new device. Use it for a device that is lost, or that you no
+longer use. On this device, 'onecli logout' does it and removes the
+stored files too.
+
+It asks first. Where no one can be asked, it needs --yes.
+
+A <device> is its id or its exact name. A name two of your devices share
+is refused: name that device by its id.
+
+Usage:
+  onecli devices sign-out <device> [flags]
+
+Examples:
+  onecli devices sign-out old-laptop
+  onecli devices sign-out <device> --yes
+  onecli devices sign-out <device> --dry-run
+
+Flags:
+      --dry-run   Show the request that would be sent, without sending it
+  -y, --yes       Do not ask for confirmation (needed when no one can be asked)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

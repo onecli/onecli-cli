@@ -44,9 +44,3 @@ func RevokeKeyPath(id string, revokeAuthKeys bool) string {
 	}
 	return path
 }
-
-// RevokeOwnKey turns off the key the client calls with, when onecli login
-// made it: 409 for any other key, which may be in use somewhere else.
-func (c *Client) RevokeOwnKey(ctx context.Context) error {
-	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/me/key"}, nil)
-}

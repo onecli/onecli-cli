@@ -19,7 +19,7 @@ const (
 	envVar = "ONECLI_ENV"
 	// APIKeyVar holds a person's API key: it manages.
 	APIKeyVar = "ONECLI_API_KEY"
-	// AuthKeyVar holds an identity's auth key: it starts agent sessions.
+	// AuthKeyVar holds a machine's auth key: it starts agent sessions.
 	AuthKeyVar = "ONECLI_AUTH_KEY"
 	apiHostVar = "ONECLI_API_HOST"
 

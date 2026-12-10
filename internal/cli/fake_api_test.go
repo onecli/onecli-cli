@@ -51,36 +51,48 @@ var (
 		{ID: "ses_2", Name: "old run", VaultID: "vlt_2", Vault: &api.SessionVault{ID: "vlt_2", Name: "Production"},
 			Status: "ended", CreatedAt: "2026-11-09T10:00:00Z", EndedAt: new("2026-11-10T10:00:00Z"),
 			StartedBy: &api.SessionStarter{Via: "dashboard", Person: new("ada@example.com")}},
-		// One this computer's identity started: the only one its auth key
-		// is shown.
+		// One this device started: the only one its device key is shown.
 		{ID: "ses_4", Name: "claude · ada-mbp", VaultID: "vlt_1", Vault: &api.SessionVault{ID: "vlt_1", Name: "Team"}, Runtime: new("macos"),
 			Kind: new("claude"), Status: "live", CreatedAt: "2026-12-01T08:00:00Z", ExpiresAt: new("2026-12-08T10:00:00Z"),
 			StartedBy: &api.SessionStarter{Via: "identity", Person: new("ada@example.com"),
-				Identity: &api.StarterIdentity{ID: "idn_2", Name: "ada-mbp", Kind: api.IdentityKindComputer}},
+				Identity: &api.StarterIdentity{ID: "dev_1", Name: "ada-mbp", Kind: api.SelfKindDevice}},
 			Services:     []api.SessionService{{ID: "svc_1", Kind: "app", Name: "GitHub", App: new("github")}},
 			ServiceCount: 1},
 	}
-	// The identities: one of the vault Team, the person's own computer
-	// (the identity of testAuthKey), and a computer of someone else who can
-	// use that vault, which the person sees and cannot change.
-	fixIdentities = []api.Identity{
-		{ID: "idn_1", Kind: api.IdentityKindVault, Name: "ci-runner", Description: new("Runs the nightly agents"), VaultID: new("vlt_1"),
+	// The machines of the vault Team: ci-runner (testVaultAuthKey)
+	// and build-box (testAuthKey).
+	fixMachines = []api.Machine{
+		{ID: "mch_1", Name: "ci-runner", Description: new("Runs the nightly agents"), VaultID: "vlt_1",
 			CanChange: true, CreatedAt: "2026-11-20T10:00:00Z", LastUsedAt: new("2026-12-01T03:00:00Z"), AuthKeyCount: 1, LiveSessionCount: 0,
-			CreatedBy: &api.IdentityAuthor{Person: new("ada@example.com")}},
-		{ID: "idn_2", Kind: api.IdentityKindComputer, Name: "ada-mbp", Owner: &api.IdentityOwner{ID: "usr_1", Name: new("Ada"), Email: "ada@example.com"},
+			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com")}},
+		{ID: "mch_2", Name: "build-box", VaultID: "vlt_1",
 			CanChange: true, CreatedAt: "2026-11-21T10:00:00Z", LastUsedAt: new("2026-12-01T08:00:00Z"), AuthKeyCount: 1, LiveSessionCount: 1,
-			CreatedBy: &api.IdentityAuthor{Person: new("ada@example.com")}},
-		{ID: "idn_3", Kind: api.IdentityKindComputer, Name: "grace-laptop", Owner: &api.IdentityOwner{ID: "usr_2", Name: new("Grace"), Email: "grace@example.com"},
-			CreatedAt: "2026-11-22T10:00:00Z", AuthKeyCount: 1, CreatedBy: &api.IdentityAuthor{Person: new("grace@example.com")}},
+			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com")}},
 	}
 	fixAuthKeys = map[string][]api.AuthKey{
-		"idn_1": {{ID: "akey_1", Name: "nightly", CreatedAt: "2026-11-20T10:00:00Z", ExpiresAt: "2027-02-18T10:00:00Z", LastUsedAt: new("2026-12-01T03:00:00Z")}},
-		"idn_2": {{ID: "akey_2", Name: "onecli login", CreatedAt: "2026-11-21T10:00:00Z", ExpiresAt: "2027-02-19T10:00:00Z"}},
+		"mch_1": {{ID: "akey_1", Name: "nightly", CreatedAt: "2026-11-20T10:00:00Z", ExpiresAt: "2027-02-18T10:00:00Z", LastUsedAt: new("2026-12-01T03:00:00Z")}},
+		"mch_2": {{ID: "akey_2", Name: "First key", CreatedAt: "2026-11-21T10:00:00Z", ExpiresAt: "2027-02-19T10:00:00Z"}},
+	}
+	// The person's devices: this one (testDeviceKey), a use-only one
+	// (testUseOnlyDeviceKey), one signed out, and two that share a name.
+	fixDevices = []api.Device{
+		{ID: "dev_1", Name: "ada-mbp", Organization: api.DeviceOrganization{ID: "org_1", Name: "Acme"}, AgentKind: new("claude"),
+			Status: api.DeviceSignedIn, Manages: new(true), SignedInAt: new("2026-12-01T08:00:00Z"), ExpiresAt: new("2027-03-01T08:00:00Z"),
+			LastUsedAt: new("2026-12-01T09:00:00Z"), LiveSessionCount: 1, CreatedAt: "2026-11-02T09:00:00Z"},
+		{ID: "dev_2", Name: "ada-phone", Organization: api.DeviceOrganization{ID: "org_1", Name: "Acme"},
+			Status: api.DeviceSignedIn, Manages: new(false), SignedInAt: new("2026-12-01T08:00:00Z"), ExpiresAt: new("2027-03-01T08:00:00Z"),
+			CreatedAt: "2026-11-03T09:00:00Z"},
+		{ID: "dev_3", Name: "old-laptop", Organization: api.DeviceOrganization{ID: "org_1", Name: "Acme"},
+			Status: api.DeviceSignedOut, CreatedAt: "2026-10-01T09:00:00Z"},
+		{ID: "dev_4", Name: "twin", Organization: api.DeviceOrganization{ID: "org_1", Name: "Acme"}, Status: api.DeviceSignedOut, CreatedAt: "2026-09-01T09:00:00Z"},
+		{ID: "dev_5", Name: "twin", Organization: api.DeviceOrganization{ID: "org_1", Name: "Acme"}, Status: api.DeviceSignedOut, CreatedAt: "2026-09-02T09:00:00Z"},
 	}
 	fixOrganization = api.SelfOrganization{ID: "org_1", Name: "Acme", Slug: "acme"}
-	// identityKeys says which identity each auth key the fake knows is of.
-	identityKeys = map[string]string{testAuthKey: "idn_2", testVaultAuthKey: "idn_1", testVaultAuthKeyNext: "idn_1"}
-	fixRequests  = []api.AccessRequest{
+	// machineKeys says which machine each auth key the fake knows is of,
+	// and deviceKeys which device each device key is of.
+	machineKeys = map[string]string{testAuthKey: "mch_2", testVaultAuthKey: "mch_1", testVaultAuthKeyNext: "mch_1"}
+	deviceKeys  = map[string]string{testDeviceKey: "dev_1", testUseOnlyDeviceKey: "dev_2"}
+	fixRequests = []api.AccessRequest{
 		{ID: "req_1", VaultID: "vlt_1", SessionID: "ses_1", SessionName: "laptop", Kind: "service",
 			Service: &api.SessionService{ID: "svc_2", Kind: "api_key", Name: "Stripe"}, Reason: new("to read invoices"), Status: "pending",
 			URL: "https://app.example.com/v/vlt_1?request=req_1", CreatedAt: "2026-12-01T10:00:00Z", ExpiresAt: "2026-12-01T10:15:00Z"},
@@ -90,7 +102,7 @@ var (
 			URL: "https://app.example.com/v/vlt_2?request=req_3", CreatedAt: "2026-12-01T10:02:00Z", ExpiresAt: "2026-12-01T10:17:00Z"},
 	}
 	fixKeys = []api.Key{
-		{ID: "key_1", Name: "CLI", Permissions: []string{"manage"}, CreatedVia: "cli_login", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z"), AuthKeyCount: 2},
+		{ID: "key_1", Name: "CLI", Permissions: []string{"manage"}, CreatedVia: "dashboard", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z"), AuthKeyCount: 2},
 	}
 	fixMe = api.Me{
 		User:          api.MeUser{ID: "usr_1", Email: "ada@example.com", Name: new("Ada")},
@@ -108,13 +120,12 @@ var (
 // assert it shows where it must and nowhere else.
 const sessionCanary = "oc_agent_fresh_CANARY456"
 
-// testVaultAuthKey is an auth key of the vault's identity ci-runner, made
-// in the dashboard: testAuthKey is the one onecli login made for this
-// computer.
+// testVaultAuthKey is an auth key of the machine ci-runner, made
+// in the dashboard.
 const testVaultAuthKey = "oc_auth_cirunner_AUTH456"
 
 // testVaultAuthKeyNext is a second auth key of ci-runner, live beside the
-// first: an identity holds several at once.
+// first: a machine holds several at once.
 const testVaultAuthKeyNext = "oc_auth_cirunner_NEXT654"
 
 // authKeyCanary is the auth key the fake makes: a canary too.
@@ -124,35 +135,75 @@ const authKeyCanary = "oc_auth_fresh_CANARY789"
 const (
 	wireIdentityNotAllowed = "identity_not_allowed"
 	wireIdentityPaused     = "identity_paused"
+	wireKeyPermission      = "key_permission"
 )
 
-// callerIdentity is the identity of the auth key a call carries, if the
-// fake knows that key.
-func callerIdentity(r *http.Request) (api.Identity, bool) {
-	id, ok := identityKeys[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
-	if !ok {
-		return api.Identity{}, false
-	}
-	return findBy(fixIdentities, func(i api.Identity) bool { return i.ID == id })
+// caller is who a call's key belongs to, when it is not a person's API
+// key: a machine, or a device.
+type caller struct {
+	machine *api.Machine
+	device  *api.Device
 }
 
-// asPerson serves a route only a person may call: testKey. An auth key is
-// refused with the API's 403, and anything else with a 401.
+// id is the id of the identity the caller is.
+func (c caller) id() string {
+	if c.machine != nil {
+		return c.machine.ID
+	}
+	return c.device.ID
+}
+
+// self is what GET /v2/identity answers the caller.
+func (c caller) self() api.Self {
+	if c.machine != nil {
+		key := fixAuthKeys[c.machine.ID][0]
+		return api.Self{Identity: api.SelfIdentity{ID: c.machine.ID, Kind: api.SelfKindMachine, Name: c.machine.Name, VaultID: new(c.machine.VaultID)},
+			Organization: fixOrganization, Key: api.SelfKey{ID: key.ID, Name: key.Name, ExpiresAt: key.ExpiresAt}}
+	}
+	return api.Self{Identity: api.SelfIdentity{ID: c.device.ID, Kind: api.SelfKindDevice, Name: c.device.Name},
+		Organization: fixOrganization, Key: api.SelfKey{ID: "k_" + c.device.ID, Name: "onecli login", ExpiresAt: *c.device.ExpiresAt}}
+}
+
+// callerOf is the machine or the device of the key a call carries, if
+// the fake knows that key.
+func callerOf(r *http.Request) (caller, bool) {
+	key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if id, ok := machineKeys[key]; ok {
+		m, found := findBy(fixMachines, func(m api.Machine) bool { return m.ID == id })
+		return caller{machine: &m}, found
+	}
+	if id, ok := deviceKeys[key]; ok {
+		d, found := findBy(fixDevices, func(d api.Device) bool { return d.ID == id })
+		return caller{device: &d}, found
+	}
+	return caller{}, false
+}
+
+// asPerson serves a route a person may call: testKey, or a device key,
+// which acts as its person. A machine's auth key is refused with the
+// API's 403, a use-only device key on a change too (key_permission), and
+// anything else with a 401.
 func asPerson(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := callerIdentity(r); ok {
-			writeV2Error(w, 403, "forbidden", "An identity cannot do this.", map[string]string{"issue": wireIdentityNotAllowed})
-			return
+		c, ok := callerOf(r)
+		switch {
+		case !ok:
+			bearer(testKey, next)(w, r)
+		case c.machine != nil:
+			writeV2Error(w, 403, "forbidden", "A machine cannot do this.", map[string]string{"issue": wireIdentityNotAllowed})
+		case r.Method != http.MethodGet && !*c.device.Manages:
+			writeV2Error(w, 403, wireKeyPermission, "This key cannot manage.")
+		default:
+			next(w, r)
 		}
-		bearer(testKey, next)(w, r)
 	}
 }
 
-// asPersonOrIdentity serves a route the API lets an identity call, for an
-// identity: the vault reads and the agent session routes.
+// asPersonOrIdentity serves a route the API lets a machine call too: the
+// vault reads and the agent session routes.
 func asPersonOrIdentity(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := callerIdentity(r); ok {
+		if _, ok := callerOf(r); ok {
 			next(w, r)
 			return
 		}
@@ -160,12 +211,12 @@ func asPersonOrIdentity(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// asIdentity serves a route only an auth key may call.
-func asIdentity(next func(http.ResponseWriter, *http.Request, api.Identity)) http.HandlerFunc {
+// asIdentity serves a route only a machine's or a device's key may call.
+func asIdentity(next func(http.ResponseWriter, *http.Request, caller)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		me, ok := callerIdentity(r)
+		me, ok := callerOf(r)
 		if !ok {
-			writeV2Error(w, 401, "unauthenticated", "Not signed in.")
+			writeV2Error(w, 401, "unauthenticated", "Invalid API key or token.")
 			return
 		}
 		next(w, r, me)
@@ -173,25 +224,20 @@ func asIdentity(next func(http.ResponseWriter, *http.Request, api.Identity)) htt
 }
 
 // startedByCaller reports whether the caller may see the session a: a
-// person sees every one, an identity only the ones it started.
+// person sees every one, a machine or a device only the ones it started.
 func startedByCaller(r *http.Request, a api.AgentSession) bool {
-	me, ok := callerIdentity(r)
+	me, ok := callerOf(r)
 	if !ok {
 		return true
 	}
-	return a.StartedBy != nil && a.StartedBy.Identity != nil && a.StartedBy.Identity.ID == me.ID
+	return a.StartedBy != nil && a.StartedBy.Identity != nil && a.StartedBy.Identity.ID == me.id()
 }
 
-// signInAnswer is the one ok answer of the sign-in poll, as the API
-// has it. apiKey "" is a use-only sign-in: api_key is null.
-func signInAnswer(apiKey, authKey string) string {
-	answer := map[string]any{"status": "ok", "api_key": nil, "api_key_expires_at": nil,
-		"auth_key": authKey, "auth_key_expires_at": "2027-03-09T10:00:00Z",
-		"identity": map[string]any{"id": "idn_2", "name": "ada-mbp"}, "workspace_id": "org_1"}
-	if apiKey != "" {
-		answer["api_key"], answer["api_key_expires_at"] = apiKey, "2027-06-07T10:00:00Z"
-	}
-	data, _ := json.Marshal(answer)
+// signInAnswer is the one ok answer of the sign-in poll, as the API has
+// it: the device key of the device dev_1, ada-mbp.
+func signInAnswer(deviceKey string, manages bool) string {
+	data, _ := json.Marshal(map[string]any{"status": "ok", "device_key": deviceKey, "device_key_expires_at": "2027-03-09T10:00:00Z",
+		"device": map[string]any{"id": "dev_1", "name": "ada-mbp"}, "manages": manages, "workspace_id": "org_1"})
 	return string(data)
 }
 
@@ -339,15 +385,17 @@ func (f *fakeAPI) serveOwner() {
 		vault, _ := b["vaultId"].(string)
 		a := api.AgentSession{ID: "ses_new", Name: "session-ab12", VaultID: vault, Status: "live", CreatedAt: "2026-12-01T10:00:00Z",
 			StartedBy: &api.SessionStarter{Via: "key", Person: new("ada@example.com"), KeyName: new("CLI")}}
-		if me, ok := callerIdentity(r); ok {
-			// An identity's start: no copy of the answer is kept for it.
+		if me, ok := callerOf(r); ok {
+			// A machine's or a device's start: no copy of the answer is
+			// kept for it.
 			if r.Header.Get("Idempotency-Key") != "" {
 				writeV2Error(w, 400, "bad_request", "Idempotency-Key is not accepted on this call.")
 				return
 			}
-			a.StartedBy = &api.SessionStarter{Via: "identity", Identity: &api.StarterIdentity{ID: me.ID, Name: me.Name, Kind: me.Kind}}
-			if me.Owner != nil {
-				a.StartedBy.Person = &me.Owner.Email
+			self := me.self()
+			a.StartedBy = &api.SessionStarter{Via: "identity", Identity: &api.StarterIdentity{ID: self.Identity.ID, Name: self.Identity.Name, Kind: self.Identity.Kind}}
+			if me.device != nil {
+				a.StartedBy.Person = new(fixMe.User.Email)
 			}
 		}
 		if name, ok := b["name"].(string); ok {
@@ -483,31 +531,24 @@ func (f *fakeAPI) serveOwner() {
 		writeJSON(w, 200, q)
 	})
 
-	identity := func(r *http.Request) (api.Identity, bool) {
-		// The identity POST /v2/vaults/{id}/identities answers with.
-		if r.PathValue("id") == "idn_new" {
-			return api.Identity{ID: "idn_new", Kind: api.IdentityKindVault, CanChange: true}, true
+	machine := func(r *http.Request) (api.Machine, bool) {
+		// The machine POST /v2/vaults/{id}/machines answers with.
+		if r.PathValue("id") == "mch_new" {
+			return api.Machine{ID: "mch_new", CanChange: true}, true
 		}
-		return findBy(fixIdentities, func(i api.Identity) bool { return i.ID == r.PathValue("id") })
+		return findBy(fixMachines, func(m api.Machine) bool { return m.ID == r.PathValue("id") })
 	}
-	handle("GET /v2/vaults/{id}/identities", func(w http.ResponseWriter, r *http.Request) {
-		kind := r.URL.Query().Get("kind")
-		if kind == "" {
-			kind = api.IdentityKindVault
-		}
-		var out []api.Identity
-		for _, i := range fixIdentities {
-			// A vault's own identities, or the computers of the people
-			// who can use it: here, everyone's.
-			if i.Kind == kind && (i.VaultID == nil || *i.VaultID == r.PathValue("id")) {
-				out = append(out, i)
+	handle("GET /v2/vaults/{id}/machines", func(w http.ResponseWriter, r *http.Request) {
+		var out []api.Machine
+		for _, m := range fixMachines {
+			if m.VaultID == r.PathValue("id") {
+				out = append(out, m)
 			}
 		}
 		page(w, out)
 	})
-	// The body is strict: a field the route does not have is refused, so
-	// nobody believes a computer was made.
-	handle("POST /v2/vaults/{id}/identities", func(w http.ResponseWriter, r *http.Request) {
+	// The body is strict: a field the route does not have is refused.
+	handle("POST /v2/vaults/{id}/machines", func(w http.ResponseWriter, r *http.Request) {
 		b := body(r)
 		for field := range b {
 			if field != "name" && field != "description" {
@@ -516,65 +557,64 @@ func (f *fakeAPI) serveOwner() {
 			}
 		}
 		name, _ := b["name"].(string)
-		if _, taken := findBy(fixIdentities, func(i api.Identity) bool { return i.Name == name && i.VaultID != nil }); taken {
-			writeV2Error(w, 409, "conflict", "An identity of this vault already has this name.", map[string]string{"field": "name", "issue": issueNameTaken})
+		if _, taken := findBy(fixMachines, func(m api.Machine) bool { return m.Name == name }); taken {
+			writeV2Error(w, 409, "conflict", "A machine of this vault already has this name.", map[string]string{"field": "name", "issue": issueNameTaken})
 			return
 		}
-		i := api.Identity{ID: "idn_new", Kind: api.IdentityKindVault, Name: name, VaultID: new(r.PathValue("id")), CanChange: true,
-			CreatedAt: "2026-12-01T10:00:00Z", CreatedBy: &api.IdentityAuthor{Person: new("ada@example.com"), KeyName: new("CLI")}}
+		m := api.Machine{ID: "mch_new", Name: name, VaultID: r.PathValue("id"), CanChange: true,
+			CreatedAt: "2026-12-01T10:00:00Z", CreatedBy: &api.MachineAuthor{Person: new("ada@example.com"), KeyName: new("CLI")}}
 		if d, ok := b["description"].(string); ok {
-			i.Description = &d
+			m.Description = &d
 		}
-		writeJSON(w, 201, i)
+		writeJSON(w, 201, m)
 	})
-	handle("GET /v2/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if i, ok := identity(r); ok {
-			writeJSON(w, 200, i)
+	handle("GET /v2/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if m, ok := machine(r); ok {
+			writeJSON(w, 200, m)
 			return
 		}
 		notFound(w)
 	})
-	handle("PATCH /v2/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
-		i, ok := identity(r)
+	handle("PATCH /v2/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
+		m, ok := machine(r)
 		switch {
 		case !ok:
 			notFound(w)
 			return
-		case !i.CanChange:
-			writeV2Error(w, 403, "forbidden", "You cannot change this identity.")
+		case !m.CanChange:
+			writeV2Error(w, 403, "forbidden", "You cannot change this machine.")
 			return
 		}
 		b := body(r)
 		if name, ok := b["name"].(string); ok {
-			i.Name = name
+			m.Name = name
 		}
 		if d, ok := b["description"].(string); ok {
-			i.Description = &d
+			m.Description = &d
 		}
 		if paused, ok := b["paused"].(bool); ok {
-			i.Paused = paused
+			m.Paused = paused
 		}
-		writeJSON(w, 200, i)
+		writeJSON(w, 200, m)
 	})
-	handle("DELETE /v2/identities/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := identity(r); !ok {
+	handle("DELETE /v2/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := machine(r); !ok {
 			notFound(w)
 			return
 		}
 		w.WriteHeader(204)
 	})
-	handle("GET /v2/identities/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := identity(r); !ok {
+	handle("GET /v2/machines/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := machine(r); !ok {
 			notFound(w)
 			return
 		}
 		page(w, fixAuthKeys[r.PathValue("id")])
 	})
 	// The key comes back once, so no copy of the answer is kept: an
-	// Idempotency-Key is refused. A computer's auth key is made by onecli
-	// login alone.
-	handle("POST /v2/identities/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
-		i, ok := identity(r)
+	// Idempotency-Key is refused.
+	handle("POST /v2/machines/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
+		_, ok := machine(r)
 		b := body(r)
 		days, hasDays := b["expiresInDays"].(float64)
 		switch {
@@ -582,8 +622,6 @@ func (f *fakeAPI) serveOwner() {
 			notFound(w)
 		case r.Header.Get("Idempotency-Key") != "":
 			writeV2Error(w, 400, "bad_request", "Idempotency-Key is not accepted on this call.")
-		case i.Kind == api.IdentityKindComputer:
-			writeV2Error(w, 409, "conflict", "A computer's auth key is made by onecli login.")
 		case hasDays && (days < 1 || days > 365):
 			writeV2Error(w, 422, "validation_failed", "expiresInDays must be 1 to 365.", map[string]string{"field": "expiresInDays", "issue": "out_of_range"})
 		default:
@@ -595,38 +633,55 @@ func (f *fakeAPI) serveOwner() {
 				CreatedAt: at.Format(time.RFC3339), ExpiresAt: at.AddDate(0, 0, int(days)).Format(time.RFC3339)}})
 		}
 	})
-	handle("DELETE /v2/identities/{id}/auth-keys/{keyId}", func(w http.ResponseWriter, r *http.Request) {
+	handle("DELETE /v2/machines/{id}/auth-keys/{keyId}", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := findBy(fixAuthKeys[r.PathValue("id")], func(k api.AuthKey) bool { return k.ID == r.PathValue("keyId") }); !ok {
 			notFound(w)
 			return
 		}
 		w.WriteHeader(204)
 	})
-	handle("GET /v2/computers", func(w http.ResponseWriter, _ *http.Request) {
-		var out []api.Identity
-		for _, i := range fixIdentities {
-			if i.Owner != nil && i.Owner.ID == fixMe.User.ID {
-				out = append(out, i)
-			}
+
+	// The person's devices. current is the one whose key calls.
+	handle("GET /v2/me/devices", func(w http.ResponseWriter, r *http.Request) {
+		me, _ := callerOf(r)
+		out := append([]api.Device{}, fixDevices...)
+		for i := range out {
+			out[i].Current = me.device != nil && out[i].ID == me.device.ID
 		}
 		page(w, out)
 	})
-	// What an auth key learns about itself, and how it turns itself off:
-	// only a computer's, which onecli login made.
-	mux.HandleFunc("GET /v2/identity", asIdentity(func(w http.ResponseWriter, _ *http.Request, me api.Identity) {
-		key := fixAuthKeys[me.ID][0]
-		writeJSON(w, 200, api.Self{Identity: me, Organization: fixOrganization,
-			AuthKey: api.SelfAuthKey{ID: key.ID, Name: key.Name, ExpiresAt: key.ExpiresAt}})
+	device := func(r *http.Request) (api.Device, bool) {
+		return findBy(fixDevices, func(d api.Device) bool { return d.ID == r.PathValue("id") })
+	}
+	handle("PATCH /v2/me/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		d, ok := device(r)
+		if !ok {
+			notFound(w)
+			return
+		}
+		d.Name, _ = body(r)["name"].(string)
+		writeJSON(w, 200, d)
+	})
+	handle("DELETE /v2/me/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := device(r); !ok {
+			notFound(w)
+			return
+		}
+		w.WriteHeader(204)
+	})
+
+	// What a machine's or a device's key learns about itself, and how a
+	// device signs itself out (a use-only one too).
+	mux.HandleFunc("GET /v2/identity", asIdentity(func(w http.ResponseWriter, _ *http.Request, me caller) {
+		writeJSON(w, 200, me.self())
 	}))
-	mux.HandleFunc("DELETE /v2/identity/auth-key", asIdentity(func(w http.ResponseWriter, _ *http.Request, me api.Identity) {
-		if me.Kind != api.IdentityKindComputer {
-			writeV2Error(w, 409, "conflict", "This auth key was not made by onecli login.")
+	mux.HandleFunc("DELETE /v2/me/device", asIdentity(func(w http.ResponseWriter, _ *http.Request, me caller) {
+		if me.device == nil {
+			writeV2Error(w, 403, "forbidden", "Only a device key signs its device out.")
 			return
 		}
 		w.WriteHeader(204)
 	}))
-	// The key of the fixtures was made by onecli login: it may turn itself off.
-	handle("DELETE /v2/me/key", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 
 	handle("GET /v2/keys", func(w http.ResponseWriter, _ *http.Request) { page(w, fixKeys) })
 	handle("GET /v2/keys/{id}", func(w http.ResponseWriter, r *http.Request) {

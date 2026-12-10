@@ -1,31 +1,24 @@
-Sign this computer out, in three steps:
+Sign this device out, in three steps:
 
   1. End the agent sessions your sign-in's commands shared here
      ('onecli exec' and the like).
-  2. Turn off the stored keys that 'onecli login' made, at the API that
-     made them, so a copy of them works nowhere. A key you stored
-     yourself (--auth-key -, --api-key -) may be in use somewhere else:
-     it is only removed from this computer, and stays valid.
-  3. Remove the keys and the identity's id from this computer.
+  2. Sign the device out at the API that made its device key: the key is
+     revoked, the device's agent sessions end, and the device is removed.
+  3. Remove the stored files from this device.
 
-Agent sessions this computer's identity started for other places with
-'onecli sessions create' go on: they belong to the identity, which stays
-in the dashboard (Settings > API keys, under Your computers) until you
-remove it there. Sessions started with an API key that is turned off end
-with that key.
+A key you stored yourself (--auth-key -, --api-key -) may be in use
+somewhere else: it is only removed from this device, never revoked. The
+answer names it in keys_removed_only.
 
 A key in ONECLI_AUTH_KEY or ONECLI_API_KEY is not stored, so it is not
 turned off: unset the variable.
 
-The keys are removed from this computer also when OneCLI cannot be
-reached. The answer then names what was not confirmed: keys_not_revoked
-(api_key, auth_key), keys that may still work, and sessions_not_ended.
-Both are empty when all went well. A key is also named there when its
-identity is paused (it works again when the identity is turned on), and
-when an older onecli stored it with no API beside it. An API key left on
-is revoked in the dashboard, in Settings > API keys. This computer's auth
-key has no button of its own: remove the computer there, under Your
-computers.
+The files are removed also when OneCLI cannot be reached. The answer then
+names what was not confirmed: keys_not_revoked (device_key), a key that
+may still work, and sessions_not_ended. Both are empty when all went well.
+A device left signed in is signed out with 'onecli devices sign-out
+<device>' from another signed-in device, or in the dashboard under
+Account > Devices.
 
 Usage:
   onecli logout [flags]

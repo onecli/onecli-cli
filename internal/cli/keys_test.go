@@ -10,7 +10,7 @@ import (
 func TestKeysShowNoKey(t *testing.T) {
 	h := ownerHarness(t)
 	h.ok("keys", "list")
-	if l := h.list(); len(l) != 1 || l[0]["name"] != "CLI" || l[0]["created_via"] != "cli_login" {
+	if l := h.list(); len(l) != 1 || l[0]["name"] != "CLI" || l[0]["created_via"] != "dashboard" {
 		t.Fatalf("keys = %v", l)
 	}
 	h.ok("keys", "get", "key_1")
@@ -53,7 +53,7 @@ func TestKeysRevokeCountsTheAuthKeysTheKeyMade(t *testing.T) {
 		t.Fatal("a dry run revoked")
 	}
 	h.terminal().ok("keys", "revoke", "key_1", "--yes")
-	if out := h.stdout.String(); !strings.Contains(out, "The 2 auth keys it made are left on") || !strings.Contains(out, "onecli identities keys revoke <identity> <key>") {
+	if out := h.stdout.String(); !strings.Contains(out, "The 2 auth keys it made are left on") || !strings.Contains(out, "onecli machines keys revoke <machine> <key>") {
 		t.Fatalf("text = %s", out)
 	}
 	h.ok("keys", "revoke", "key_1", "--revoke-auth-keys", "--yes")

@@ -1,17 +1,17 @@
 Revoke an auth key for good: it starts nothing from now on. The agent
-sessions it started go on: they belong to the identity. For a key that
+sessions it started go on: they belong to the machine. For a key that
 leaked, add --end-sessions to end the sessions it started too.
 
-A <key> is its id (see 'onecli identities keys list'), never the key.
+A <key> is its id (see 'onecli machines keys list'), never the key.
 
 It asks first. Where no one can be asked, it needs --yes.
 
 Usage:
-  onecli identities keys revoke <identity> <key> [flags]
+  onecli machines keys revoke <machine> <key> [flags]
 
 Examples:
-  onecli identities keys revoke <identity> <key>
-  onecli identities keys revoke <identity> <key> --end-sessions --yes
+  onecli machines keys revoke <machine> <key>
+  onecli machines keys revoke <machine> <key> --end-sessions --yes
 
 Flags:
       --dry-run        Show the request that would be sent, without sending it

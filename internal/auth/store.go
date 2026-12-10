@@ -1,5 +1,6 @@
-// Package auth stores this computer's sign-in: the person's API key, its
-// identity's auth key, or both.
+// Package auth stores this device's sign-in: the device key onecli login
+// made, or a key the person pasted (an API key, a machine's auth
+// key).
 package auth
 
 import (
@@ -18,13 +19,19 @@ var ErrNotSignedIn = errors.New("no sign-in is stored")
 
 // The files of the credentials folder a sign-in owns.
 const (
-	// apiKeyFile holds the person's API key.
+	// apiKeyFile holds a person's API key, pasted with --api-key -.
 	apiKeyFile = "api-key"
-	// authKeyFile holds the auth key of this computer's identity.
+	// authKeyFile holds a machine's auth key, pasted with
+	// --auth-key -.
 	authKeyFile = "auth-key"
-	// identityFile holds that identity's id, which is not a secret: a new
-	// sign-in sends it, so the computer stays one identity.
-	identityFile = "identity"
+	// deviceKeyFile holds the device key a browser sign-in made.
+	deviceKeyFile = "device-key"
+	// deviceFile holds that device's id, which is not a secret: a new
+	// sign-in sends it, so this device stays one device.
+	deviceFile = "device"
+	// oldIdentityFile is what an older onecli stored beside its keys.
+	// Nothing reads it: a sign-in and a sign-out remove it.
+	oldIdentityFile = "identity"
 	// apiHostFile holds the API the stored keys were made at: the only
 	// API they are ever sent to.
 	apiHostFile = "api-host"
@@ -33,22 +40,25 @@ const (
 	lockName = "sign-in.lock"
 )
 
-// SignIn is what a computer holds to call OneCLI with: an API key (a
-// person: it manages), an auth key (an identity: it starts agent
-// sessions), or both. IdentityID names the identity of AuthKey when the
-// sign-in recorded it.
+// SignIn is what a device holds to call OneCLI with: the device key of a
+// browser sign-in (it manages, unless it signed in with --use-only, and
+// starts agent sessions), an API key (a person: it manages), an auth key
+// (a machine: it starts agent sessions), or an API key and an
+// auth key from the environment. DeviceID names the device of DeviceKey.
 type SignIn struct {
-	APIKey     string
-	AuthKey    string
-	IdentityID string
+	APIKey    string
+	AuthKey   string
+	DeviceKey string
+	DeviceID  string
 }
 
 // Empty reports whether the sign-in holds no key.
-func (s SignIn) Empty() bool { return s.APIKey == "" && s.AuthKey == "" }
+func (s SignIn) Empty() bool { return s.APIKey == "" && s.AuthKey == "" && s.DeviceKey == "" }
 
 // String hides the keys from %v and %s.
 func (s SignIn) String() string {
-	return fmt.Sprintf("sign-in{api key:%t auth key:%t identity:%s}", s.APIKey != "", s.AuthKey != "", s.IdentityID)
+	return fmt.Sprintf("sign-in{api key:%t auth key:%t device key:%t device:%s}",
+		s.APIKey != "", s.AuthKey != "", s.DeviceKey != "", s.DeviceID)
 }
 
 // GoString hides the keys from %#v.
@@ -107,7 +117,7 @@ func (s *Store) read() (in SignIn, apiHost string, err error) {
 	for _, file := range []struct {
 		name string
 		into *string
-	}{{apiKeyFile, &in.APIKey}, {authKeyFile, &in.AuthKey}, {identityFile, &in.IdentityID}, {apiHostFile, &apiHost}} {
+	}{{apiKeyFile, &in.APIKey}, {authKeyFile, &in.AuthKey}, {deviceKeyFile, &in.DeviceKey}, {deviceFile, &in.DeviceID}, {apiHostFile, &apiHost}} {
 		if *file.into, err = s.readFile(file.name); err != nil {
 			return SignIn{}, "", err
 		}
@@ -188,7 +198,7 @@ func (s *Store) Remove(was SignIn) (removed bool, err error) {
 		return false, nil
 	}
 	// The keys go first, for the reason save gives.
-	return true, s.remove(apiKeyFile, authKeyFile, identityFile, apiHostFile)
+	return true, s.remove(append(signInFiles, apiHostFile)...)
 }
 
 // save stores in, made at apiHost, over any sign-in stored before. Called
@@ -196,11 +206,12 @@ func (s *Store) Remove(was SignIn) (removed bool, err error) {
 // Every key of the sign-in before goes first and the API is written
 // next: a key is never there with another sign-in's API beside it.
 func (s *Store) save(in SignIn, apiHost string) error {
-	if err := s.remove(apiKeyFile, authKeyFile, identityFile); err != nil {
+	if err := s.remove(signInFiles...); err != nil {
 		return err
 	}
 	for _, file := range []struct{ name, content string }{
-		{apiHostFile, apiHost}, {apiKeyFile, in.APIKey}, {authKeyFile, in.AuthKey}, {identityFile, in.IdentityID},
+		{apiHostFile, apiHost}, {apiKeyFile, in.APIKey}, {authKeyFile, in.AuthKey},
+		{deviceKeyFile, in.DeviceKey}, {deviceFile, in.DeviceID},
 	} {
 		if file.content == "" && file.name != apiHostFile {
 			continue
@@ -211,6 +222,10 @@ func (s *Store) save(in SignIn, apiHost string) error {
 	}
 	return nil
 }
+
+// signInFiles are the files of a sign-in besides its API: a new sign-in
+// and a sign-out remove all of them, the ones an older onecli wrote too.
+var signInFiles = []string{apiKeyFile, authKeyFile, deviceKeyFile, deviceFile, oldIdentityFile}
 
 // remove deletes the named files. One that is not there is not an error.
 func (s *Store) remove(names ...string) error {

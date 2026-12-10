@@ -1,37 +1,34 @@
-Sign this computer in. It shows a code, then opens the dashboard in your
+Sign this device in. It shows a code, then opens the dashboard in your
 browser a few seconds later: check that the page shows the same code. Once
-you confirm there, the server makes this computer an identity of yours and
-hands over two keys, once:
+you confirm there, the server makes this a device of yours and
+hands over its device key, once. The device key manages your vaults,
+services, agent sessions and keys, and starts agent sessions as this
+device ('onecli run'). It lasts 90 days.
 
-  an auth key   starts agent sessions, as this computer ('onecli run')
-  an API key    manages your vaults, services, agent sessions and keys
+It is stored in ~/.onecli/credentials (device-key, mode 0600), with the
+device's id (device). ONECLI_AUTH_KEY or ONECLI_API_KEY, when set, is the
+whole sign-in of a run: nothing stored is used with it.
 
-They are stored in ~/.onecli/credentials (auth-key and api-key, mode 0600),
-with the identity's id (identity). ONECLI_AUTH_KEY or ONECLI_API_KEY, when
-set, is the whole sign-in of a run: nothing stored is used with it.
+With --use-only, the device key only starts agent sessions: this device
+manages nothing.
 
-With --use-only, no API key is made: this computer starts agent sessions
-and manages nothing.
-
-The API you sign in at is stored beside the keys (api-host), and they are
+The API you sign in at is stored beside the key (api-host), and it is
 sent only there. A later command with no API named goes to that API. With
-another API named, in ONECLI_API_HOST or the config file, the stored keys
-are not sent: sign in there.
+another API named, in ONECLI_API_HOST or the config file, the stored key
+is not sent: sign in there.
 
 With --auth-key -, it stores an auth key you already have instead (one made
-for a vault's identity, for a server or a CI runner), read from standard
-input. With --api-key -, an API key, and no identity: that computer starts
-agent sessions as you, by hand. A key is never an argument: ps and your
-shell history would show it.
+for a machine, for a server or a CI runner), read from standard
+input. With --api-key -, an API key of yours. A key is never an argument:
+ps and your shell history would show it.
 
 The browser sign-in says which agent signs in (--kind, else guessed from
-the environment), so the dashboard can name the API key: "Dana's Claude".
-It names this computer by its hostname.
+the environment), and names this device by its hostname.
 
-Signing in again keeps this computer's identity and replaces its auth key.
-It ends the agent sessions your sign-in's commands shared on this machine,
-and revokes the keys stored before if onecli login made them. A key made
-in the dashboard is left as it is.
+Signing in again keeps this device and replaces its device key. It ends
+the agent sessions your sign-in's commands shared on this computer, and
+signs out the device stored here before if it was another one. A key you
+pasted is only removed, never revoked.
 
 Usage:
   onecli login [flags]
@@ -55,8 +52,8 @@ Flags:
       --no-open            Print the sign-in link without opening a browser
       --timeout duration   How long to wait for the browser sign-in
                            (default 5m0s)
-      --use-only           Keep no API key: this computer only starts
-                           agent sessions
+      --use-only           Ask for a device key that only starts agent
+                           sessions, and manages nothing
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies

@@ -1,13 +1,7 @@
-Show what this computer is signed in as: you and your organization (its API
-key), and the identity it starts agent sessions as (its auth key). A
-computer that holds an auth key alone shows the identity, and the vaults
-it can start agent sessions on.
-
-A paused identity's auth key is refused. With your API key stored beside
-it, whoami still answers, with identity.paused true and how to turn the
-identity on. With the auth key alone it fails with FORBIDDEN. An auth key
-that no longer works beside your API key reads auth_key_refused true and
-identity null: 'onecli login' gives this computer an identity again.
+Show what this device is signed in as: you and your organization
+(GET /v2/me), and the device (GET /v2/identity) when it signed in with
+'onecli login'. A sign-in that holds a machine's auth key alone
+shows the machine, and the vaults it can start agent sessions on.
 
 Usage:
   onecli whoami [flags]

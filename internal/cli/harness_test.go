@@ -31,9 +31,15 @@ const (
 	// and which server it went to (see checkDoors).
 	testRunToken = "oc_agent_test_RUN456"
 	testKey      = "oc_key_person_KEY123"
-	// testAuthKey is the auth key of this computer's identity.
-	testAuthKey = "oc_auth_computer_AUTH789"
-	testPEM     = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	// testAuthKey is the auth key of the machine build-box.
+	testAuthKey = "oc_auth_buildbox_AUTH789"
+	// testDeviceKey is the device key of this device, ada-mbp: it
+	// manages and starts agent sessions.
+	testDeviceKey = "oc_device_adambp_DEVICE123"
+	// testUseOnlyDeviceKey is the device key of ada-phone, which signed in
+	// with --use-only: it only starts agent sessions.
+	testUseOnlyDeviceKey = "oc_device_adaphone_USEONLY456"
+	testPEM              = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 )
 
 // The two doors of the fake API. A person's calls and an agent's own calls
@@ -92,7 +98,7 @@ func (f *fakeAPI) checkDoors(t *testing.T) {
 		if c.Door == doorSession && strings.Contains(c.Auth, testKey) {
 			t.Errorf("the person's key went to the session's API: %s %s", c.Method, c.Path)
 		}
-		for _, authKey := range []string{testAuthKey, testVaultAuthKey} {
+		for _, authKey := range []string{testAuthKey, testVaultAuthKey, testDeviceKey, testUseOnlyDeviceKey} {
 			if c.Door == doorSession && strings.Contains(c.Auth, authKey) {
 				t.Errorf("an auth key went to the session's API: %s %s", c.Method, c.Path)
 			}
@@ -250,8 +256,10 @@ type harness struct {
 	api *fakeAPI
 
 	// key is the person's stored API key ("" for none), and authKey the
-	// auth key of this computer's identity ("" for none).
+	// auth key of a machine ("" for none).
 	key, authKey string
+	// deviceKey is the stored device key ("" for none).
+	deviceKey string
 	// apiAs is the name the run reaches the stand-in API by, in place of
 	// 127.0.0.1 ("" for 127.0.0.1): localhost, which no name server is
 	// asked for.
@@ -325,7 +333,7 @@ func (h *harness) factory() *Factory {
 		OpenBrowser: h.openBrowser,
 		APIHost:     func() string { return h.reachedAs(h.api.srv.URL) },
 		SessionAPI:  func() *sessionapi.Client { return sessionapi.New(h.reachedAs(h.api.sessionSrv.URL)) },
-		SignIn:      func() auth.SignIn { return auth.SignIn{APIKey: h.key, AuthKey: h.authKey} },
+		SignIn:      func() auth.SignIn { return auth.SignIn{APIKey: h.key, AuthKey: h.authKey, DeviceKey: h.deviceKey} },
 		Updater:     h.newUpdater,
 		Exec: func(binary string, args, env []string) error {
 			h.execed = append(h.execed, execed{binary, args, env})

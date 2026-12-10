@@ -62,7 +62,7 @@ func TestLoginCountsDownOnlyForAPersonWatching(t *testing.T) {
 				_, _ = w.Write([]byte(cliSession))
 			})
 			h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(signInAnswer(testKey, testAuthKey)))
+				_, _ = w.Write([]byte(signInAnswer(testDeviceKey, true)))
 			})
 			h.ok(append([]string{"login"}, tc.args...)...)
 			if got := h.stderr.String(); got != tc.want {
@@ -86,8 +86,8 @@ func (oneSession) StartCLIAuth(context.Context, api.CLIAuthStart) (*api.CLIAuthS
 }
 
 func (oneSession) PollCLIAuth(context.Context, string) (*api.CLIAuthPoll, error) {
-	return &api.CLIAuthPoll{Status: "ok", APIKey: new(testKey), AuthKey: testAuthKey,
-		Identity: &api.CLIAuthIdentity{ID: "idn_2", Name: "ada-mbp"}}, nil
+	return &api.CLIAuthPoll{Status: "ok", DeviceKey: testDeviceKey, Manages: true,
+		Device: &api.CLIAuthDevice{ID: "dev_1", Name: "ada-mbp"}}, nil
 }
 
 // The three seconds before the browser opens are counted down on one line,
@@ -112,7 +112,7 @@ func TestLoginCountsDownBeforeTheBrowser(t *testing.T) {
 				open:   func(string) error { events = append(events, "open"); return tc.openErr },
 			}
 			got, err := b.run(t.Context())
-			if err != nil || got.AuthKey != testAuthKey || *got.APIKey != testKey {
+			if err != nil || got.DeviceKey != testDeviceKey {
 				t.Fatalf("answer = %v, err = %v", got, err)
 			}
 			want := []string{
@@ -140,8 +140,8 @@ func TestLoginCountsDownBeforeTheBrowser(t *testing.T) {
 	}
 }
 
-// storedFile is the path of a file of the stored sign-in: api-key,
-// auth-key, identity or api-host.
+// storedFile is the path of a file of the stored sign-in: device-key,
+// device, api-key, auth-key or api-host.
 func storedFile(t *testing.T, name string) string {
 	t.Helper()
 	home, _ := os.UserHomeDir()
@@ -182,15 +182,20 @@ func browserSignIn(h *harness, answer string) *api.CLIAuthStart {
 	return &start
 }
 
-// A plain sign-in stores both keys the approval made, the identity's id
-// and the API, each for its owner alone. The keys go nowhere but a Bearer
-// header of that API, and are in no output.
-func TestLoginStoresBothKeysAndTheIdentity(t *testing.T) {
+// A browser sign-in stores the one device key the approval made, the
+// device's id and the API, each for its owner alone, and removes what an
+// older onecli stored. The key goes nowhere but a Bearer header of that
+// API, and is in no output.
+func TestLoginStoresTheDeviceKey(t *testing.T) {
 	h := ownerHarness(t)
-	start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
+	storeSignIn(t, h, auth.SignIn{APIKey: "oc_key_person_OLD456", AuthKey: "oc_auth_computer_OLD456"})
+	if err := os.WriteFile(storedFile(t, "identity"), []byte("idn_old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := browserSignIn(h, signInAnswer(testDeviceKey, true))
 	h.ok("login", "--no-open")
-	h.mustNotContain(testKey, testAuthKey)
-	want := map[string]string{"api-key": testKey, "auth-key": testAuthKey, "identity": "idn_2", "api-host": h.api.srv.URL}
+	h.mustNotContain(testDeviceKey)
+	want := map[string]string{"device-key": testDeviceKey, "device": "dev_1", "api-host": h.api.srv.URL}
 	for name, content := range want {
 		st, err := os.Stat(storedFile(t, name))
 		if err != nil || st.Mode().Perm() != 0o600 {
@@ -200,175 +205,161 @@ func TestLoginStoresBothKeysAndTheIdentity(t *testing.T) {
 			t.Fatalf("%s does not hold what the sign-in gave", name)
 		}
 	}
+	for _, name := range []string{"api-key", "auth-key", "identity"} {
+		if _, err := os.Stat(storedFile(t, name)); !os.IsNotExist(err) {
+			t.Fatalf("the older %s file is still there", name)
+		}
+	}
 	got := h.object()
-	if got["email"] != "ada@example.com" || got["manages"] != true || got["expires_at"] != "2027-06-07T10:00:00Z" ||
-		got["auth_key_expires_at"] != "2027-03-09T10:00:00Z" || string(mustJSON(t, got["identity"])) != `{"id":"idn_2","name":"ada-mbp"}` {
+	if got["email"] != "ada@example.com" || got["manages"] != true || got["expires_at"] != "2027-03-01T08:00:00Z" ||
+		string(mustJSON(t, got["device"])) != `{"id":"dev_1","name":"ada-mbp"}` {
 		t.Fatalf("login = %s", h.stdout)
 	}
-	// The computer is named by its hostname, and nothing was stored to keep.
-	if start.ComputerName != machineName() || start.IdentityID != "" || start.UseOnly {
+	// The device is named by its hostname, and nothing was stored to keep.
+	if start.DeviceName != machineName() || start.DeviceID != "" || start.UseOnly {
 		t.Fatalf("the sign-in asked for %+v", *start)
 	}
 	for _, c := range h.api.allCalls() {
-		if strings.Contains(c.Raw, testKey) || strings.Contains(c.Raw, testAuthKey) || strings.Contains(c.Query, "oc_") {
+		if strings.Contains(c.Raw, testDeviceKey) || strings.Contains(c.Query, "oc_") {
 			t.Fatalf("a key was sent outside a header: %s %s", c.Method, c.Path)
 		}
 	}
-	if c := h.api.callsTo("GET /v2/me"); len(c) != 1 || c[0].Auth != "Bearer "+testKey {
-		t.Fatalf("the API key was not checked: %+v", c)
+	if c := h.api.callsTo("GET /v2/identity"); len(c) != 1 || c[0].Auth != "Bearer "+testDeviceKey {
+		t.Fatalf("the device key was not checked: %+v", c)
+	}
+	// The keys an older onecli stored were pasted or made by its login:
+	// none is revoked here.
+	for _, c := range h.api.writes() {
+		if !strings.HasPrefix(c.Path, "/v1/auth/cli/") {
+			t.Fatalf("write = %+v", c)
+		}
 	}
 }
 
-// --use-only keeps the auth key alone: no API key is stored, and the key
-// is checked as what it is, an identity's.
-func TestLoginUseOnlyStoresTheAuthKeyAlone(t *testing.T) {
+// --use-only asks for a device key that only starts agent sessions, and
+// says so.
+func TestLoginUseOnlyAsksForAStartOnlyKey(t *testing.T) {
 	h := ownerHarness(t)
-	start := browserSignIn(h, signInAnswer("", testAuthKey))
+	start := browserSignIn(h, signInAnswer(testUseOnlyDeviceKey, false))
+	h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
+		data, _ := json.Marshal(map[string]any{"status": "ok", "device_key": testUseOnlyDeviceKey, "device_key_expires_at": "2027-03-09T10:00:00Z",
+			"device": map[string]any{"id": "dev_2", "name": "ada-phone"}, "manages": false, "workspace_id": "org_1"})
+		_, _ = w.Write(data)
+	})
 	h.ok("login", "--no-open", "--use-only")
-	h.mustNotContain(testAuthKey)
+	h.mustNotContain(testUseOnlyDeviceKey)
 	if !start.UseOnly {
-		t.Fatal("the sign-in did not ask for no API key")
+		t.Fatal("the sign-in did not ask for a use-only key")
 	}
-	if stored(t, "auth-key") != testAuthKey || stored(t, "identity") != "idn_2" {
-		t.Fatal("the auth key and its identity were not stored")
+	if stored(t, "device-key") != testUseOnlyDeviceKey || stored(t, "device") != "dev_2" {
+		t.Fatal("the device key and its device were not stored")
 	}
-	if _, err := os.Stat(storedKeyFile(t)); !os.IsNotExist(err) {
-		t.Fatal("an API key file exists after a use-only sign-in")
-	}
-	got := h.object()
-	if got["manages"] != false || got["email"] != "ada@example.com" || got["expires_at"] != nil {
+	if got := h.object(); got["manages"] != false || got["email"] != "ada@example.com" {
 		t.Fatalf("login = %s", h.stdout)
 	}
-	if c := h.api.callsTo("GET /v2/identity"); len(c) != 1 || c[0].Auth != "Bearer "+testAuthKey {
-		t.Fatalf("the auth key was not checked: %+v", c)
-	}
-	if c := h.api.callsTo("GET /v2/me"); len(c) != 0 {
-		t.Fatal("a use-only sign-in called a route for a person")
-	}
 }
 
-// What was asked for is what is stored, or nothing. An answer with other
-// keys is refused: each key it gave is revoked with itself, never stored,
-// and what was stored before stays.
-func TestLoginTakesOnlyTheKeysItAskedFor(t *testing.T) {
-	const newKey, newAuthKey = "oc_key_person_NEW789", "oc_auth_computer_NEW789"
+// An answer that names no device is refused: its key is turned off with
+// itself, never stored, and what was stored before stays.
+func TestLoginRefusesAnAnswerWithNoDevice(t *testing.T) {
+	const newKey = "oc_device_newdev_NEW789"
 	for _, tc := range []struct {
 		name   string
-		args   []string
-		answer string
-		revoke int // what the two revoke routes answer
-		// revoked are the keys that must be revoked, each with itself.
-		revokedAPIKey, revokedAuthKey bool
-		want                          string
+		status int // what DELETE /v2/me/device answers
+		want   string
 	}{
-		{name: "use-only, and the server also gave an API key", args: []string{"--use-only"}, answer: signInAnswer(newKey, newAuthKey),
-			revoke: 204, revokedAPIKey: true, revokedAuthKey: true, want: "nothing was saved and what it gave was revoked"},
-		{name: "use-only, and it cannot be revoked", args: []string{"--use-only"}, answer: signInAnswer(newKey, newAuthKey),
-			revoke: 500, revokedAPIKey: true, revokedAuthKey: true, want: "so nothing was saved"},
-		{name: "plain, and the server gave no API key", answer: signInAnswer("", newAuthKey),
-			revoke: 204, revokedAuthKey: true, want: "the server gave no API key"},
-		{name: "a server from before identities", answer: `{"status":"ok","api_key":"` + newKey + `","expires_at":null,"permissions":["manage"]}`,
-			revoke: 204, revokedAPIKey: true, want: "it is older than this onecli"},
+		{name: "turned off", status: 204, want: "nothing was saved and the device key it gave was turned off"},
+		{name: "it cannot be turned off", status: 500, want: "so nothing was saved"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := ownerHarness(t)
 			storeSignIn(t, h, auth.SignIn{APIKey: testKey})
-			browserSignIn(h, tc.answer)
-			for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
-				h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.revoke) })
-			}
-			e := h.fails(exitcode.CodeError, exitcode.Error, append([]string{"login", "--no-open"}, tc.args...)...)
-			if !strings.Contains(e.Error, tc.want) {
+			browserSignIn(h, `{"status":"ok","device_key":"`+newKey+`","manages":true}`)
+			h.api.on("DELETE /v2/me/device", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) })
+			e := h.fails(exitcode.CodeError, exitcode.Error, "login", "--no-open")
+			if !strings.Contains(e.Error, tc.want) || !strings.Contains(e.Error, "older than this onecli") {
 				t.Fatalf("error = %+v", e)
 			}
-			if (tc.revoke != 204) != strings.Contains(e.Action, "dashboard") {
-				t.Fatalf("action = %q", e.Action)
+			if c := h.api.callsTo("DELETE /v2/me/device"); len(c) != 1 || c[0].Auth != "Bearer "+newKey {
+				t.Fatalf("calls = %+v", c)
 			}
-			for route, key := range map[string]string{"DELETE /v2/me/key": newKey, "DELETE /v2/identity/auth-key": newAuthKey} {
-				calls := h.api.callsTo(route)
-				want := (route == "DELETE /v2/me/key" && tc.revokedAPIKey) || (route == "DELETE /v2/identity/auth-key" && tc.revokedAuthKey)
-				if (len(calls) == 1) != want || (want && calls[0].Auth != "Bearer "+key) {
-					t.Fatalf("%s calls = %+v, want one with the key it gave: %v", route, calls, want)
-				}
-			}
-			if stored(t, "api-key") != testKey || stored(t, "auth-key") != "" {
+			if stored(t, "api-key") != testKey || stored(t, "device-key") != "" {
 				t.Fatal("the stored sign-in changed")
 			}
-			h.mustNotContain(newKey, newAuthKey)
+			h.mustNotContain(newKey)
 		})
 	}
 }
 
-// Signing in again sends the identity this computer was, so it stays one
-// identity. The server then revokes that identity's earlier auth keys
-// itself: the CLI revokes the replaced auth key, with that key, only when
-// the sign-in made another identity. The replaced API key is revoked with
-// itself either way.
-func TestLoginAgainKeepsTheIdentity(t *testing.T) {
-	const oldKey, oldAuthKey = "oc_key_person_OLD456", "oc_auth_computer_OLD456"
+// Signing in again sends the device this was, so it stays one device. The
+// server then replaces that device's key itself. Another device stored
+// before (the server made a new one) is signed out with its own key.
+func TestLoginAgainKeepsTheDevice(t *testing.T) {
+	const oldKey = "oc_device_olddev_OLD456"
 	for _, tc := range []struct {
-		name string
-		// storedIdentity is the identity recorded before, and elsewhere
-		// says that sign-in was made at another API.
-		storedIdentity string
-		elsewhere      bool
-		wantHint       string
-		// selfRevoked says the CLI revokes the replaced auth key itself.
-		selfRevoked bool
+		name         string
+		storedDevice string
+		// signedOut says the CLI signs the device before out itself.
+		signedOut bool
 	}{
-		{name: "the identity is kept", storedIdentity: "idn_2", wantHint: "idn_2"},
-		{name: "the server made another identity", storedIdentity: "idn_gone", wantHint: "idn_gone", selfRevoked: true},
-		{name: "an auth key stored with no identity", selfRevoked: true},
+		{name: "the device is kept", storedDevice: "dev_1"},
+		{name: "the server made another device", storedDevice: "dev_gone", signedOut: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := ownerHarness(t)
-			storeSignIn(t, h, auth.SignIn{APIKey: oldKey, AuthKey: oldAuthKey, IdentityID: tc.storedIdentity})
-			start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
-			for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
-				h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-			}
+			storeSignIn(t, h, auth.SignIn{DeviceKey: oldKey, DeviceID: tc.storedDevice})
+			shareSession(t, h.api.srv.URL, oldKey, "ses_shared")
+			h.api.on("DELETE /v2/agent-sessions/ses_shared", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+			start := browserSignIn(h, signInAnswer(testDeviceKey, true))
+			h.api.on("DELETE /v2/me/device", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 			h.ok("login", "--no-open")
-			if start.IdentityID != tc.wantHint {
-				t.Fatalf("identity_id = %q, want %q", start.IdentityID, tc.wantHint)
+			if start.DeviceID != tc.storedDevice {
+				t.Fatalf("device_id = %q, want %q", start.DeviceID, tc.storedDevice)
 			}
-			if c := h.api.callsTo("DELETE /v2/me/key"); len(c) != 1 || c[0].Auth != "Bearer "+oldKey {
-				t.Fatalf("the replaced API key was not revoked with itself: %+v", c)
+			c := h.api.callsTo("DELETE /v2/me/device")
+			if (len(c) == 1) != tc.signedOut || (tc.signedOut && c[0].Auth != "Bearer "+oldKey) {
+				t.Fatalf("sign-outs of the device before = %+v, want by the CLI: %v", c, tc.signedOut)
 			}
-			c := h.api.callsTo("DELETE /v2/identity/auth-key")
-			if (len(c) == 1) != tc.selfRevoked || (tc.selfRevoked && c[0].Auth != "Bearer "+oldAuthKey) {
-				t.Fatalf("revokes of the replaced auth key = %+v, want by the CLI: %v", c, tc.selfRevoked)
+			// The kept device's old key is off: its session is ended with
+			// the new one.
+			wantEnder := oldKey
+			if !tc.signedOut {
+				wantEnder = testDeviceKey
+			}
+			if e := h.api.callsTo("DELETE /v2/agent-sessions/ses_shared"); len(e) != 1 || e[0].Auth != "Bearer "+wantEnder {
+				t.Fatalf("the shared session was ended with %+v", e)
 			}
 			if h.object()["previous_key_revoked"] != true {
 				t.Fatalf("login = %s", h.stdout)
 			}
-			if stored(t, "api-key") != testKey || stored(t, "auth-key") != testAuthKey || stored(t, "identity") != "idn_2" {
+			if stored(t, "device-key") != testDeviceKey || stored(t, "device") != "dev_1" {
 				t.Fatal("the new sign-in was not stored")
 			}
-			h.mustNotContain(testKey, testAuthKey, oldKey, oldAuthKey)
+			h.mustNotContain(testDeviceKey, oldKey)
 		})
 	}
 }
 
-// The identity recorded at one API is never sent to another: it is a hint
+// The device recorded at one API is never sent to another: it is a hint
 // for the server that made it.
-func TestLoginSendsTheIdentityOnlyToItsOwnAPI(t *testing.T) {
+func TestLoginSendsTheDeviceOnlyToItsOwnAPI(t *testing.T) {
 	h := ownerHarness(t)
 	store, err := auth.Default()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := store.Replace(auth.SignIn{AuthKey: "oc_auth_computer_OLD456", IdentityID: "idn_elsewhere"}, "http://127.0.0.1:1"); err != nil {
+	if _, _, err := store.Replace(auth.SignIn{DeviceKey: "oc_device_olddev_OLD456", DeviceID: "dev_elsewhere"}, "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
-	start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
+	start := browserSignIn(h, signInAnswer(testDeviceKey, true))
 	h.ok("login", "--no-open")
-	if start.IdentityID != "" {
-		t.Fatalf("identity_id = %q was sent to another API", start.IdentityID)
+	if start.DeviceID != "" {
+		t.Fatalf("device_id = %q was sent to another API", start.DeviceID)
 	}
 }
 
-// --auth-key - stores an auth key made in the dashboard: one line of
-// standard input, checked as an identity's, with the identity it is of.
+// --auth-key - stores a machine's auth key: one line of standard
+// input, checked as a machine's.
 func TestLoginWithAnAuthKeyFromStdin(t *testing.T) {
 	h := ownerHarness(t)
 	h.in = testVaultAuthKey + "\nnot read\n"
@@ -376,11 +367,11 @@ func TestLoginWithAnAuthKeyFromStdin(t *testing.T) {
 	h.mustNotContain(testVaultAuthKey)
 	got := h.object()
 	if got["status"] != "ok" || got["manages"] != false || got["email"] != nil ||
-		string(mustJSON(t, got["identity"])) != `{"id":"idn_1","name":"ci-runner"}` || got["auth_key_expires_at"] != "2027-02-18T10:00:00Z" {
+		string(mustJSON(t, got["machine"])) != `{"id":"mch_1","name":"ci-runner"}` || got["expires_at"] != "2027-02-18T10:00:00Z" {
 		t.Fatalf("login = %s", h.stdout)
 	}
-	if stored(t, "auth-key") != testVaultAuthKey || stored(t, "identity") != "idn_1" || stored(t, "api-key") != "" {
-		t.Fatal("the auth key was not stored alone, with its identity")
+	if stored(t, "auth-key") != testVaultAuthKey || stored(t, "device") != "" || stored(t, "api-key") != "" {
+		t.Fatal("the auth key was not stored alone")
 	}
 	if c := h.api.callsTo("GET /v2/identity"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
 		t.Fatalf("the auth key was not checked: %+v", c)
@@ -390,72 +381,42 @@ func TestLoginWithAnAuthKeyFromStdin(t *testing.T) {
 	}
 }
 
-// A paused computer stays paused when it signs in again, and its new auth
-// key reads nothing until it is turned on. The approval made that key for
-// this computer: it is stored, and the answer says the computer is paused.
-func TestLoginUseOnlyOnAPausedComputer(t *testing.T) {
+// A device key an approval just made that cannot be checked is held by
+// nobody: the device is signed out with it, nothing is stored, and the
+// answer says the stored key of the device the approval kept is off.
+func TestABrowserSignInThatCannotBeCheckedSignsTheDeviceOut(t *testing.T) {
+	const oldKey = "oc_device_adambp_OLD456"
 	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{AuthKey: "oc_auth_computer_OLD456", IdentityID: "idn_2"})
-	browserSignIn(h, signInAnswer("", testAuthKey))
+	storeSignIn(t, h, auth.SignIn{DeviceKey: oldKey, DeviceID: "dev_1"})
+	browserSignIn(h, signInAnswer(testDeviceKey, true))
 	h.api.on("GET /v2/identity", func(w http.ResponseWriter, _ *http.Request) {
-		writeV2Error(w, 403, "forbidden", "This identity is paused.", map[string]string{"issue": wireIdentityPaused})
-	})
-	h.ok("login", "--no-open", "--use-only")
-	if got := h.object(); got["status"] != "ok" || got["paused"] != true || got["manages"] != false {
-		t.Fatalf("login = %s", h.stdout)
-	}
-	if stored(t, "auth-key") != testAuthKey || stored(t, "identity") != "idn_2" {
-		t.Fatal("the new auth key was not stored")
-	}
-	for _, c := range h.api.callsTo("DELETE /v2/identity/auth-key") {
-		if c.Auth == "Bearer "+testAuthKey {
-			t.Fatal("the new auth key was revoked")
-		}
-	}
-	h.mustNotContain(testAuthKey)
-}
-
-// Keys an approval just made that cannot be checked are held by nobody:
-// they are revoked, each with itself, nothing is stored, and the answer
-// says the stored auth key of the identity the approval kept is off.
-func TestABrowserSignInThatCannotBeCheckedRevokesItsKeys(t *testing.T) {
-	const oldAuthKey = "oc_auth_computer_OLD456"
-	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{APIKey: testKey, AuthKey: oldAuthKey, IdentityID: "idn_2"})
-	const newKey = "oc_key_person_NEW789"
-	browserSignIn(h, signInAnswer(newKey, testAuthKey))
-	h.api.on("GET /v2/me", func(w http.ResponseWriter, _ *http.Request) {
 		writeV2Error(w, 503, "unavailable", "Try again later.")
 	})
-	for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
-		h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-	}
+	h.api.on("DELETE /v2/me/device", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	e := h.fails(exitcode.CodeUnavailable, exitcode.Error, "login", "--no-open")
-	if !strings.Contains(e.Error, "could not check the key") || !strings.Contains(e.Error, "the new keys were revoked") ||
-		!strings.Contains(e.Error, "stored auth key was replaced") {
+	if !strings.Contains(e.Error, "could not check the key") || !strings.Contains(e.Error, "the new device was signed out") ||
+		!strings.Contains(e.Error, "stored key was replaced") {
 		t.Fatalf("error = %+v", e)
 	}
-	for route, key := range map[string]string{"DELETE /v2/me/key": newKey, "DELETE /v2/identity/auth-key": testAuthKey} {
-		if c := h.api.callsTo(route); len(c) != 1 || c[0].Auth != "Bearer "+key {
-			t.Fatalf("%s calls = %+v, want one with the new key", route, c)
-		}
+	if c := h.api.callsTo("DELETE /v2/me/device"); len(c) != 1 || c[0].Auth != "Bearer "+testDeviceKey {
+		t.Fatalf("calls = %+v, want one with the new key", c)
 	}
-	if stored(t, "api-key") != testKey || stored(t, "auth-key") != oldAuthKey {
+	if stored(t, "device-key") != oldKey {
 		t.Fatal("the stored sign-in changed")
 	}
-	h.mustNotContain(newKey, testAuthKey, oldAuthKey)
+	h.mustNotContain(testDeviceKey, oldKey)
 }
 
-// A pasted auth key of a paused identity is refused as what it is, with
-// how to turn the identity on, and is not stored.
-func TestLoginWithAPausedIdentitysAuthKey(t *testing.T) {
+// A pasted auth key of a paused machine is refused as what it is, with
+// how to turn the machine on, and is not stored.
+func TestLoginWithAPausedMachinesAuthKey(t *testing.T) {
 	h := ownerHarness(t)
 	h.api.on("GET /v2/identity", func(w http.ResponseWriter, _ *http.Request) {
 		writeV2Error(w, 403, "forbidden", "This identity is paused.", map[string]string{"issue": wireIdentityPaused})
 	})
 	h.in = testVaultAuthKey + "\n"
 	e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "login", "--auth-key", "-")
-	if !strings.Contains(e.Error, "This identity is paused.") || !strings.Contains(e.Action, "onecli identities resume") {
+	if !strings.Contains(e.Error, "This identity is paused.") || !strings.Contains(e.Action, "onecli machines resume") {
 		t.Fatalf("error = %+v", e)
 	}
 	if stored(t, "auth-key") != "" {
@@ -477,6 +438,8 @@ func TestLoginRefusesTheWrongKey(t *testing.T) {
 		{name: "an API key as an auth key", args: []string{"--auth-key", "-"}, stdin: testKey, code: exitcode.CodeValidation},
 		{name: "a session token as an auth key", args: []string{"--auth-key", "-"}, stdin: testToken, code: exitcode.CodeValidation},
 		{name: "an auth key as an API key", args: []string{"--api-key", "-"}, stdin: testAuthKey, code: exitcode.CodeValidation},
+		{name: "a device key as an API key", args: []string{"--api-key", "-"}, stdin: testDeviceKey, code: exitcode.CodeValidation},
+		{name: "a device key as an auth key", args: []string{"--auth-key", "-"}, stdin: testDeviceKey, code: exitcode.CodeValidation},
 		{name: "a session token as an API key", args: []string{"--api-key", "-"}, stdin: testToken, code: exitcode.CodeValidation},
 		{name: "nothing on standard input", args: []string{"--auth-key", "-"}, code: exitcode.CodeValidation},
 		{name: "an auth key on the command line", args: []string{"--auth-key", testAuthKey}, code: exitcode.CodeValidation},
@@ -489,11 +452,11 @@ func TestLoginRefusesTheWrongKey(t *testing.T) {
 			h := ownerHarness(t)
 			h.in = tc.stdin + "\n"
 			h.fails(tc.code, exitcode.Error, append([]string{"login"}, tc.args...)...)
-			h.mustNotContain(testKey, testAuthKey, testToken, "oc_auth_unknown_KEY000")
+			h.mustNotContain(testKey, testAuthKey, testDeviceKey, testToken, "oc_auth_unknown_KEY000")
 			if len(h.api.allCalls()) != tc.calls {
 				t.Fatalf("calls = %+v, want %d", h.api.allCalls(), tc.calls)
 			}
-			for _, name := range []string{"api-key", "auth-key", "identity"} {
+			for _, name := range []string{"api-key", "auth-key", "device-key", "device"} {
 				if stored(t, name) != "" {
 					t.Fatalf("%s was stored", name)
 				}
@@ -522,9 +485,9 @@ func TestLoginWithAKeyFromStdin(t *testing.T) {
 		t.Fatalf("the key was not checked: %+v", c)
 	}
 
-	// A stored API key and no identity: the computer starts agent sessions
-	// as the person, by hand.
-	if got := h.object(); got["identity"] != nil || got["manages"] != true || stored(t, "auth-key") != "" {
+	// A stored API key and no device: this starts agent sessions as the
+	// person, by hand.
+	if got := h.object(); got["device"] != nil || got["manages"] != true || stored(t, "auth-key") != "" {
 		t.Fatalf("login = %s", h.stdout)
 	}
 }
@@ -577,20 +540,20 @@ func TestLoginInTheBrowser(t *testing.T) {
 		wantNote string
 	}{
 		{name: "pending then ok", session: cliSession, opened: true, wantNote: "Your browser opens in a moment. Check that the page shows this code:\n\n    abcd-ef01\n\nBrowser did not open? Use this link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
-			polls: []string{`{"status":"pending"}`, `{"status":"pending"}`, signInAnswer(testKey, testAuthKey)}},
+			polls: []string{`{"status":"pending"}`, `{"status":"pending"}`, signInAnswer(testDeviceKey, true)}},
 		{name: "no open only prints", session: cliSession, args: []string{"--no-open"}, wantNote: "Open the sign-in link below. Check that the page shows this code:\n\n    abcd-ef01\n\nSign-in link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
-			polls: []string{signInAnswer(testKey, testAuthKey)}},
+			polls: []string{signInAnswer(testDeviceKey, true)}},
 		{name: "no browser starts", session: cliSession, openErr: errors.New("no xdg-open"), wantNote: "http://localhost:1/auth/cli?code=abcdef0123456789\nNo browser could be opened here. Open the sign-in link above.\n",
-			polls: []string{signInAnswer(testKey, testAuthKey)}},
+			polls: []string{signInAnswer(testDeviceKey, true)}},
 		// The wait for the person can last minutes. A connection lost in the
 		// middle is not an answer: the wait goes on, and says so once.
 		{name: "a lost connection is ridden out", session: cliSession, opened: true, wantNote: "Lost the connection to OneCLI. Still waiting: trying again\n",
-			polls: []string{dropConnection, dropConnection, signInAnswer(testKey, testAuthKey)}},
+			polls: []string{dropConnection, dropConnection, signInAnswer(testDeviceKey, true)}},
 		{name: "expired", session: cliSession, polls: []string{`{"status":"expired"}`}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
 		{name: "times out", session: cliSession, polls: []string{`{"status":"pending"}`}, args: []string{"--timeout", "1s"}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
 		{name: "unknown status", session: cliSession, polls: []string{`{"status":"weird"}`}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
-		{name: "a bad API key", session: cliSession, polls: []string{signInAnswer("nope", testAuthKey)}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
-		{name: "a bad auth key", session: cliSession, polls: []string{signInAnswer(testKey, "oc_key_not_an_auth_key")}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
+		{name: "a bad device key", session: cliSession, polls: []string{signInAnswer("oc_key_not_a_device_key", true)}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
+		{name: "no device key", session: cliSession, polls: []string{`{"status":"ok","manages":true}`}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
 		{name: "a link that is not http", session: `{"code":"c","auth_url":"file:///etc/passwd"}`, polls: []string{`{"status":"pending"}`}, code: exitcode.CodeError, exit: exitcode.Error},
 		{name: "no code", session: `{"code":"","auth_url":"http://x/auth/cli"}`, polls: []string{`{"status":"pending"}`}, code: exitcode.CodeError, exit: exitcode.Error},
 	}
@@ -629,8 +592,8 @@ func TestLoginInTheBrowser(t *testing.T) {
 				if h.object()["email"] != "ada@example.com" {
 					t.Fatalf("login = %s", h.stdout)
 				}
-				if stored(t, "api-key") != testKey || stored(t, "auth-key") != testAuthKey {
-					t.Fatal("the keys were not stored")
+				if stored(t, "device-key") != testDeviceKey {
+					t.Fatal("the device key was not stored")
 				}
 			}
 			if (len(h.opened) == 1) != tc.opened {
@@ -642,14 +605,14 @@ func TestLoginInTheBrowser(t *testing.T) {
 			if n := strings.Count(h.stderr.String(), "trying again"); n > 1 {
 				t.Fatalf("said it is trying again %d times", n)
 			}
-			h.mustNotContain(testKey, testAuthKey)
+			h.mustNotContain(testDeviceKey)
 		})
 	}
 }
 
 // The sign-in says which agent runs it, so the dashboard can name the key
 // "Dana's Claude": --kind first, else the one guessed from the environment,
-// else nothing at all. It always names the computer.
+// else nothing at all. It always names the device.
 func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 	cases := []struct {
 		name string
@@ -667,81 +630,73 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 			if tc.env != "" {
 				t.Setenv(tc.env, "1")
 			}
-			start := browserSignIn(h, signInAnswer(testKey, testAuthKey))
+			start := browserSignIn(h, signInAnswer(testDeviceKey, true))
 			h.ok(append([]string{"login", "--no-open"}, tc.args...)...)
-			if start.Kind != tc.want || start.ComputerName != machineName() {
+			if start.Kind != tc.want || start.DeviceName != machineName() {
 				t.Fatalf("the sign-in said %+v, want kind %q", *start, tc.want)
 			}
 			// Nothing is sent that the sign-in does not have: no empty field.
 			raw := h.api.callsTo("POST /v1/auth/cli/session")[0].Raw
-			if strings.Contains(raw, `""`) || strings.Contains(raw, "use_only") || strings.Contains(raw, "identity_id") {
+			if strings.Contains(raw, `""`) || strings.Contains(raw, "use_only") || strings.Contains(raw, "device_id") {
 				t.Fatalf("session body = %s", raw)
 			}
 		})
 	}
 }
 
-// A new sign-in revokes the key this computer held before, with that key,
-// once the new one is stored: the server ends it only when onecli login
-// made it, so a computer holds one login key. Any refusal leaves it as it
-// is; only a failure the person can act on is a warning, and the sign-in
-// still works.
-func TestLoginRevokesTheKeyItReplaces(t *testing.T) {
-	const oldKey = "oc_key_person_OLD456"
-	const warning = "could not revoke the API key this computer held"
+// A new sign-in signs out the device this one was before, with its own
+// key, once the new sign-in is stored. A key the server no longer takes is
+// left as it is; only a failure the person can act on is a warning, and
+// the sign-in still works. A pasted key stored before is only replaced,
+// never revoked.
+func TestLoginSignsOutTheDeviceItReplaces(t *testing.T) {
+	const oldKey = "oc_device_olddev_OLD456"
+	const warning = "could not sign out the device this device key is of"
 	for _, tc := range []struct {
 		name   string
-		stored string
-		// noAPI: the key was stored by an older onecli, with no API
-		// recorded beside it.
+		stored auth.SignIn
+		// noAPI: no API was recorded beside the key.
 		noAPI   bool
-		status  int // what DELETE /v2/me/key answers
+		status  int // what DELETE /v2/me/device answers
 		called  bool
 		revoked bool
 		warned  bool
 		// oldWarned: the warning that the old key's API is not known.
 		oldWarned bool
 	}{
-		{name: "a login key is revoked", stored: oldKey, status: 204, called: true, revoked: true},
-		{name: "another key is left alone", stored: oldKey, status: 409, called: true},
-		{name: "a key the server no longer takes", stored: oldKey, status: 401, called: true},
-		{name: "a server error warns", stored: oldKey, status: 500, called: true, warned: true},
+		{name: "the device is signed out", stored: auth.SignIn{DeviceKey: oldKey, DeviceID: "dev_old"}, status: 204, called: true, revoked: true},
+		{name: "a key the server no longer takes", stored: auth.SignIn{DeviceKey: oldKey, DeviceID: "dev_old"}, status: 401, called: true},
+		{name: "a server error warns", stored: auth.SignIn{DeviceKey: oldKey, DeviceID: "dev_old"}, status: 500, called: true, warned: true},
 		// Nothing says which API the old key is for: it is sent nowhere,
-		// and the person is told to revoke it.
-		{name: "a key an older onecli stored", stored: oldKey, noAPI: true, status: 204, oldWarned: true},
-		{name: "the same key again", stored: testKey},
+		// and the person is told to sign it out.
+		{name: "a key with no API", stored: auth.SignIn{DeviceKey: oldKey, DeviceID: "dev_old"}, noAPI: true, status: 204, oldWarned: true},
+		{name: "a pasted API key", stored: auth.SignIn{APIKey: "oc_key_person_OLD456"}},
 		{name: "nothing stored"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := ownerHarness(t)
-			if tc.stored != "" {
-				if err := os.MkdirAll(filepath.Dir(storedKeyFile(t)), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(storedKeyFile(t), []byte(tc.stored), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if !tc.noAPI {
-					apiFile := filepath.Join(filepath.Dir(storedKeyFile(t)), "api-host")
-					if err := os.WriteFile(apiFile, []byte(h.api.srv.URL), 0o600); err != nil {
+			if !tc.stored.Empty() {
+				storeSignIn(t, h, tc.stored)
+				if tc.noAPI {
+					if err := os.Remove(storedFile(t, "api-host")); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			if tc.status != 0 {
-				h.api.on("DELETE /v2/me/key", func(w http.ResponseWriter, _ *http.Request) {
+				h.api.on("DELETE /v2/me/device", func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(tc.status)
 				})
 			}
 			h.in = testKey + "\n"
 			h.ok("login", "--api-key", "-")
 
-			calls := h.api.callsTo("DELETE /v2/me/key")
+			calls := h.api.callsTo("DELETE /v2/me/device")
 			if called := len(calls) == 1; called != tc.called || len(calls) > 1 {
-				t.Fatalf("revoke calls = %+v, want called %v", calls, tc.called)
+				t.Fatalf("sign-out calls = %+v, want called %v", calls, tc.called)
 			}
 			if tc.called && calls[0].Auth != "Bearer "+oldKey {
-				t.Fatalf("revoked with %q, not the replaced key", calls[0].Auth)
+				t.Fatalf("signed out with %q, not the replaced key", calls[0].Auth)
 			}
 			if got := h.object()["previous_key_revoked"] == true; got != tc.revoked {
 				t.Fatalf("previous_key_revoked = %v, want %v", got, tc.revoked)
@@ -749,15 +704,14 @@ func TestLoginRevokesTheKeyItReplaces(t *testing.T) {
 			if warned := strings.Contains(h.stderr.String(), warning); warned != tc.warned {
 				t.Fatalf("warned = %v, want %v\nstderr: %s", warned, tc.warned, h.stderr)
 			}
-			if warned := strings.Contains(h.stderr.String(), "did not record its API, so it was not revoked"); warned != tc.oldWarned {
+			if warned := strings.Contains(h.stderr.String(), "did not record its API"); warned != tc.oldWarned {
 				t.Fatalf("warned of an old key with no API = %v, want %v\nstderr: %s", warned, tc.oldWarned, h.stderr)
 			}
-			if data, _ := os.ReadFile(storedKeyFile(t)); string(data) != testKey {
-				t.Fatal("the new key was not stored")
+			if stored(t, "api-key") != testKey || stored(t, "device-key") != "" {
+				t.Fatal("the new key was not stored alone")
 			}
-			// The API of the new sign-in is beside it.
-			if data, _ := os.ReadFile(filepath.Join(filepath.Dir(storedKeyFile(t)), "api-host")); string(data) != h.api.srv.URL {
-				t.Fatalf("the API recorded is %q", data)
+			if stored(t, "api-host") != h.api.srv.URL {
+				t.Fatalf("the API recorded is %q", stored(t, "api-host"))
 			}
 			h.mustNotContain(testKey, oldKey)
 		})
@@ -780,14 +734,14 @@ func TestLoginRefusesKindWithAnAPIKey(t *testing.T) {
 // given, and sends nothing. For a key to store it does not read the key.
 func TestLoginDryRunShowsWhatItWouldSend(t *testing.T) {
 	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{AuthKey: testAuthKey, IdentityID: "idn_2"})
+	storeSignIn(t, h, auth.SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"})
 	t.Setenv("CLAUDECODE", "1")
 	h.ok("login", "--dry-run", "--use-only")
 	payload, _ := h.object()["payload"].(map[string]any)
 	request, _ := payload["request"].(map[string]any)
 	body, _ := request["body"].(map[string]any)
 	if payload["browser"] != true || request["path"] != "/v1/auth/cli/session" || body["kind"] != "claude" ||
-		body["use_only"] != true || body["identity_id"] != "idn_2" {
+		body["use_only"] != true || body["device_id"] != "dev_1" {
 		t.Fatalf("dry-run payload = %v", payload)
 	}
 	if len(h.api.allCalls()) != 0 {
@@ -795,14 +749,12 @@ func TestLoginDryRunShowsWhatItWouldSend(t *testing.T) {
 	}
 }
 
-// A pasted auth key of the identity stored before revoked nothing: the
-// key before is another live key of that identity. Only an approval in
-// the browser turns the earlier keys off. So the answer does not say the
-// key before was revoked, and the session filed under it is ended with
-// that key, the one that started it.
-func TestPastingAnotherAuthKeyOfTheIdentityRevokesNothing(t *testing.T) {
+// A pasted auth key of the machine stored before turns nothing off: a
+// pasted key may be in use somewhere else. The session filed under the key
+// before is ended with that key, the one that started it.
+func TestPastingAnotherAuthKeyOfTheMachineRevokesNothing(t *testing.T) {
 	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{AuthKey: testVaultAuthKey, IdentityID: "idn_1"})
+	storeSignIn(t, h, auth.SignIn{AuthKey: testVaultAuthKey})
 	shareSession(t, h.api.srv.URL, testVaultAuthKey, "ses_shared")
 	h.api.on("DELETE /v2/agent-sessions/ses_shared", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	h.in = testVaultAuthKeyNext + "\n"
@@ -813,10 +765,8 @@ func TestPastingAnotherAuthKeyOfTheIdentityRevokesNothing(t *testing.T) {
 	if c := h.api.callsTo("DELETE /v2/agent-sessions/ses_shared"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
 		t.Fatalf("the session of the key before was ended with %+v", c)
 	}
-	// The key before is asked to turn itself off, as any replaced key is.
-	// The server refuses one onecli login did not make.
-	if c := h.api.callsTo("DELETE /v2/identity/auth-key"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
-		t.Fatalf("revokes = %+v", c)
+	if w := h.api.writes(); len(w) != 1 {
+		t.Fatalf("writes = %+v, want the session's end alone", w)
 	}
 	if stored(t, "auth-key") != testVaultAuthKeyNext {
 		t.Fatal("the pasted key was not stored")
@@ -824,21 +774,19 @@ func TestPastingAnotherAuthKeyOfTheIdentityRevokesNothing(t *testing.T) {
 	h.mustNotContain(testVaultAuthKey, testVaultAuthKeyNext)
 }
 
-// A sign-in whose keys cannot be written leaves the computer signed out,
-// and nothing would ever turn off what it held: the keys before are
-// retired, and the keys the approval just made, which nobody holds, are
-// revoked too.
-func TestLoginThatCannotBeStoredTurnsItsKeysOff(t *testing.T) {
+// A sign-in whose key cannot be written leaves this device signed out,
+// and nothing would ever turn off what it held: the device before is
+// signed out, and so is the one the approval just made, which nobody
+// holds.
+func TestLoginThatCannotBeStoredSignsTheDevicesOut(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes to any folder")
 	}
-	const oldKey, oldAuthKey = "oc_key_person_OLD456", "oc_auth_computer_OLD456"
+	const oldKey = "oc_device_olddev_OLD456"
 	h := ownerHarness(t)
-	storeSignIn(t, h, auth.SignIn{APIKey: oldKey, AuthKey: oldAuthKey, IdentityID: "idn_gone"})
-	browserSignIn(h, signInAnswer(testKey, testAuthKey))
-	for _, route := range []string{"DELETE /v2/me/key", "DELETE /v2/identity/auth-key"} {
-		h.api.on(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-	}
+	storeSignIn(t, h, auth.SignIn{DeviceKey: oldKey, DeviceID: "dev_gone"})
+	browserSignIn(h, signInAnswer(testDeviceKey, true))
+	h.api.on("DELETE /v2/me/device", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	dir := filepath.Dir(storedKeyFile(t))
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
@@ -848,24 +796,22 @@ func TestLoginThatCannotBeStoredTurnsItsKeysOff(t *testing.T) {
 	if !strings.Contains(e.Error, "could not be stored") || !strings.Contains(e.Error, "signed out") || !strings.Contains(e.Action, "onecli login") {
 		t.Fatalf("error = %+v", e)
 	}
-	for route, keys := range map[string][]string{"DELETE /v2/me/key": {oldKey, testKey}, "DELETE /v2/identity/auth-key": {oldAuthKey, testAuthKey}} {
-		var got []string
-		for _, c := range h.api.callsTo(route) {
-			got = append(got, strings.TrimPrefix(c.Auth, "Bearer "))
-		}
-		if !slices.Equal(got, keys) {
-			t.Errorf("%s was called by %d keys, want the old key then the new one", route, len(got))
-		}
+	var got []string
+	for _, c := range h.api.callsTo("DELETE /v2/me/device") {
+		got = append(got, strings.TrimPrefix(c.Auth, "Bearer "))
 	}
-	if stored(t, "api-key") == testKey || stored(t, "auth-key") == testAuthKey {
+	if !slices.Equal(got, []string{oldKey, testDeviceKey}) {
+		t.Errorf("DELETE /v2/me/device was called by %d keys, want the old key then the new one", len(got))
+	}
+	if stored(t, "device-key") == testDeviceKey {
 		t.Fatal("a key was stored")
 	}
-	h.mustNotContain(testKey, testAuthKey, oldKey, oldAuthKey)
+	h.mustNotContain(testDeviceKey, oldKey)
 }
 
 // The line a person reads never needs a part of the answer that a
 // sign-in may lack.
-func TestLoginViewWithNoIdentityAndNoPerson(t *testing.T) {
+func TestLoginViewWithNoDeviceAndNoPerson(t *testing.T) {
 	h := newHarness(t).terminal()
 	f := h.factory()
 	if err := f.Printer().Print(loginResult{Status: "ok"}, loginView); err != nil {

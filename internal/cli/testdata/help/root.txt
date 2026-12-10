@@ -15,16 +15,17 @@ Agent commands (run them where the agent runs):
   attach      Add the OneCLI skill and proxy settings to an agent
   disconnect  End this agent session
 
-Identity commands (start agent sessions: onecli login, or ONECLI_AUTH_KEY):
-  login       Sign this computer in with your browser
-  logout      Sign this computer out and turn off the keys login made
-  whoami      Show who this computer is signed in as
+Device commands (start agent sessions: onecli login, or ONECLI_AUTH_KEY):
+  login       Sign this device in with your browser
+  logout      Sign this device out
+  whoami      Show who this device is signed in as
+  devices     List, rename and sign out your devices
   run         Start an agent through the gateway (a person runs this)
   sessions    Manage agent sessions
 
 Manage OneCLI (a person, signed in with onecli login):
   vaults      Manage vaults and their services
-  identities  Manage what starts agent sessions on a vault
+  machines    Manage the machines that start agent sessions on a vault
   requests    Answer what agent sessions ask for
   keys        See and revoke your API keys
   demo        Try OneCLI in a free hosted demo sandbox (preview)

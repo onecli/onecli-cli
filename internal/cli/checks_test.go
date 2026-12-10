@@ -24,10 +24,10 @@ func TestTextLengthCountsAsTheServerDoes(t *testing.T) {
 			}
 		})
 	}
-	if err := checkIdentityName(strings.Repeat("🚀", 32)); err != nil {
+	if err := checkMachineName(strings.Repeat("🚀", 32)); err != nil {
 		t.Fatalf("a name of 32 emoji is at the limit: %v", err)
 	}
-	if err := checkIdentityName(strings.Repeat("🚀", 33)); err == nil {
+	if err := checkMachineName(strings.Repeat("🚀", 33)); err == nil {
 		t.Fatal("a name of 33 emoji, 66 units, was taken")
 	}
 	if err := checkDescription(strings.Repeat("🚀", 101)); err == nil {

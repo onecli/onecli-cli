@@ -55,7 +55,7 @@ agent through the gateway, a person uses 'onecli run'.
 Signed in with 'onecli login' instead (or with ONECLI_AUTH_KEY set), it
 runs the command through a vault the sign-in reaches: --vault, else
 ONECLI_VAULT, the nearest .onecli.json, the default from 'onecli vaults
-use', or the only vault it reaches. This computer's identity starts a
+use', or the only vault it reaches. This device starts a
 short agent session for all the vault's services (you do, with an API key
 alone), and the command talks to a local proxy that adds its token. The
 command itself never holds the token, and never a key.

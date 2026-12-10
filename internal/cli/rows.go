@@ -108,7 +108,7 @@ func toVaultOut(v api.Vault) vaultOut {
 
 // sessionStarterOut says what started an agent session: a person (in the
 // dashboard, with an API key, by answering a request), or an identity.
-// Person is then the computer's person, and null for a vault's identity.
+// Person is then the device's person, and null for a machine.
 type sessionStarterOut struct {
 	Via      string              `json:"via"`
 	Person   *string             `json:"person"`
@@ -346,45 +346,39 @@ func mapRows[T, U any](in []T, fn func(T) U) []U {
 	return out
 }
 
-// identityAuthorOut says what made an identity, by name only.
-type identityAuthorOut struct {
+// machineAuthorOut says what made a machine, by name only.
+type machineAuthorOut struct {
 	Person  *string `json:"person"`
 	KeyName *string `json:"key_name"`
 }
 
-// identityOut is an identity as the identities commands print it: what
-// starts agent sessions. It holds no secret. A vault's identity has a
-// vault_id, a computer its person's email as owner.
-type identityOut struct {
-	ID               string             `json:"id"`
-	Kind             string             `json:"kind"`
-	Name             string             `json:"name"`
-	Description      *string            `json:"description"`
-	VaultID          *string            `json:"vault_id"`
-	Owner            *string            `json:"owner"`
-	Paused           bool               `json:"paused"`
-	CanChange        bool               `json:"can_change"`
-	AuthKeyCount     int                `json:"auth_key_count"`
-	LiveSessionCount int                `json:"live_session_count"`
-	CreatedBy        *identityAuthorOut `json:"created_by"`
-	CreatedAt        string             `json:"created_at"`
-	LastUsedAt       *string            `json:"last_used_at"`
+// machineOut is a machine as the machines commands print it. It
+// holds no secret.
+type machineOut struct {
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Description      *string           `json:"description"`
+	VaultID          string            `json:"vault_id"`
+	Paused           bool              `json:"paused"`
+	CanChange        bool              `json:"can_change"`
+	AuthKeyCount     int               `json:"auth_key_count"`
+	LiveSessionCount int               `json:"live_session_count"`
+	CreatedBy        *machineAuthorOut `json:"created_by"`
+	CreatedAt        string            `json:"created_at"`
+	LastUsedAt       *string           `json:"last_used_at"`
 }
 
-func toIdentityOut(i api.Identity) identityOut {
-	out := identityOut{ID: i.ID, Kind: i.Kind, Name: i.Name, Description: i.Description, VaultID: i.VaultID,
-		Paused: i.Paused, CanChange: i.CanChange, AuthKeyCount: i.AuthKeyCount, LiveSessionCount: i.LiveSessionCount,
-		CreatedAt: i.CreatedAt, LastUsedAt: i.LastUsedAt}
-	if i.Owner != nil {
-		out.Owner = &i.Owner.Email
-	}
-	if i.CreatedBy != nil {
-		out.CreatedBy = &identityAuthorOut{Person: i.CreatedBy.Person, KeyName: i.CreatedBy.KeyName}
+func toMachineOut(m api.Machine) machineOut {
+	out := machineOut{ID: m.ID, Name: m.Name, Description: m.Description, VaultID: m.VaultID,
+		Paused: m.Paused, CanChange: m.CanChange, AuthKeyCount: m.AuthKeyCount, LiveSessionCount: m.LiveSessionCount,
+		CreatedAt: m.CreatedAt, LastUsedAt: m.LastUsedAt}
+	if m.CreatedBy != nil {
+		out.CreatedBy = &machineAuthorOut{Person: m.CreatedBy.Person, KeyName: m.CreatedBy.KeyName}
 	}
 	return out
 }
 
-// authKeyOut is one auth key of an identity: never the key itself.
+// authKeyOut is one auth key of a machine: never the key itself.
 type authKeyOut struct {
 	ID         string  `json:"id"`
 	Name       string  `json:"name"`
@@ -398,17 +392,17 @@ func toAuthKeyOut(k api.AuthKey) authKeyOut {
 }
 
 // createdAuthKeyOut is a new auth key with the key itself, printed once,
-// the identity it is of, and the API that made it: the only one it is
+// the machine it is of, and the API that made it: the only one it is
 // good at.
 type createdAuthKeyOut struct {
 	authKeyOut
-	IdentityID string `json:"identity_id"`
-	Key        string `json:"key"`
-	API        string `json:"api"`
+	MachineID string `json:"machine_id"`
+	Key       string `json:"key"`
+	API       string `json:"api"`
 }
 
-// createdIdentityOut is a new identity with its first auth key.
-type createdIdentityOut struct {
-	identityOut
+// createdMachineOut is a new machine with its first auth key.
+type createdMachineOut struct {
+	machineOut
 	AuthKey createdAuthKeyOut `json:"auth_key"`
 }

@@ -16,7 +16,7 @@ var keysTable = output.Table(
 	output.Column{Title: "Created", Key: "created_at", Time: true},
 	output.Column{Title: "Expires", Key: "expires_at", Time: true},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
-).Empty("No API keys. Sign in to get one for this computer: onecli login")
+).Empty("No API keys. Make one in the dashboard, in Settings > API keys")
 
 var keyDetail = output.Detail(
 	output.Column{Title: "Name", Key: "name"},
@@ -32,11 +32,11 @@ var keyDetail = output.Detail(
 // keysLong says why there is no `keys create`.
 const keysLong = `See and revoke your API keys: the keys that manage OneCLI as you. Never
 a key's value: it is shown once, when the key is made, and never again.
-'onecli login' makes one for this computer. Other keys are made in the
-dashboard, in Settings > API keys.
+API keys are made in the dashboard, in Settings > API keys. 'onecli login'
+makes none: it stores a device key (see 'onecli devices').
 
-An auth key (oc_auth_...) is another thing: it belongs to an identity and
-only starts agent sessions. See 'onecli identities keys'.`
+An auth key (oc_auth_...) is another thing: it belongs to a machine
+identity and only starts agent sessions. See 'onecli machines keys'.`
 
 func newKeysCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("keys", "See and revoke your API keys")
@@ -52,7 +52,7 @@ func newKeysListCmd(f *Factory) *cobra.Command {
 		Use:   "list",
 		Short: "List your API keys",
 		Long: `List your API keys. Auth keys (auth_key_count) is how many live auth keys
-of identities each one made: they keep working when the key is revoked,
+of machines each one made: they keep working when the key is revoked,
 unless 'onecli keys revoke' is told --revoke-auth-keys.`,
 		Example: `  onecli keys list
   onecli keys list --fields id,name,last_used_at`,
@@ -101,14 +101,14 @@ func newKeysRevokeCmd(f *Factory) *cobra.Command {
 		Short: "Revoke an API key",
 		Long: `Revoke an API key for good: every call made with it fails from now on,
 and the agent sessions it started end. Use it to cut off a leaked key.
-Revoking the key this computer uses stops it managing: 'onecli login'
-gets a new one.
+A device key is not an API key: sign a device out with 'onecli devices
+sign-out'.
 
-The auth keys the key made for identities ('onecli identities create',
-'onecli identities keys create') are left on: they keep starting agent
+The auth keys the key made for machines ('onecli machines
+create', 'onecli machines keys create') are left on: they keep starting agent
 sessions. --revoke-auth-keys revokes them with it, which is what to do
 for a leaked key. The agent sessions those auth keys started go on either
-way: end them with 'onecli sessions end', or pause the identity. The
+way: end them with 'onecli sessions end', or pause the machine. The
 answer counts both: auth_keys_revoked and auth_keys_left_on.
 
 It asks first. Where no one can be asked, it needs --yes.`,
@@ -156,7 +156,7 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			return f.Printer().Print(res, revokedKeyView)
 		},
 	}
-	cmd.Flags().BoolVar(&revokeAuthKeys, "revoke-auth-keys", false, "Also revoke the auth keys this key made for identities")
+	cmd.Flags().BoolVar(&revokeAuthKeys, "revoke-auth-keys", false, "Also revoke the auth keys this key made for machines")
 	addYesFlag(cmd, &yes)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
@@ -177,16 +177,16 @@ var revokedKeyView = output.Message(func(r revokedKeyOut, st output.Style) strin
 	case r.AuthKeysRevoked > 0:
 		text += st.Dim(authKeysItMade(r.AuthKeysRevoked)+" revoked too. The agent sessions they started go on: see 'onecli sessions list'.") + "\n"
 	case r.AuthKeysLeftOn > 0:
-		text += st.Yellow(authKeysItMade(r.AuthKeysLeftOn)+" left on, and keep starting agent sessions. To revoke one: find its identity with "+
-			"'onecli identities list --vault <vault>', then 'onecli identities keys list <identity>' and "+
-			"'onecli identities keys revoke <identity> <key>'.") + "\n"
+		text += st.Yellow(authKeysItMade(r.AuthKeysLeftOn)+" left on, and keep starting agent sessions. To revoke one: find its machine with "+
+			"'onecli machines list --vault <vault>', then 'onecli machines keys list <machine>' and "+
+			"'onecli machines keys revoke <machine> <key>'.") + "\n"
 	}
 	return text
 })
 
 // makeKeyAction is the next step wherever the CLI cannot make a key itself.
-const makeKeyAction = "run 'onecli login' (keys for this computer), or make an API key in the dashboard, in Settings > API keys"
+const makeKeyAction = "run 'onecli login' (a device key for this device), or make an API key in the dashboard, in Settings > API keys"
 
-// makeAuthKeyAction is that step for an identity's auth key.
-const makeAuthKeyAction = "make a new auth key for the identity: onecli identities keys create <identity> --name <name>, " +
-	"or in the dashboard, on the vault's Identities page"
+// makeAuthKeyAction is that step for a machine's auth key.
+const makeAuthKeyAction = "make a new auth key for the machine: onecli machines keys create <machine> --name <name>, " +
+	"or in the dashboard, on the vault's machines"

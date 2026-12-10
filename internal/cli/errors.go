@@ -116,39 +116,45 @@ func ownerFail(err error) error {
 	return err
 }
 
-// The reasons the API names when it refuses an identity's auth key (403).
+// The reasons the API names when it refuses a machine's auth key or a
+// device key (403).
 const (
-	// issueIdentityPaused: the identity is paused. Not for good: the same
-	// key works again when it is turned on.
+	// issueIdentityPaused: the machine is paused. Not for good:
+	// the same key works again when it is turned on.
 	issueIdentityPaused = "identity_paused"
 	// issueIdentityNotAllowed: the call is one only a person may make.
 	issueIdentityNotAllowed = "identity_not_allowed"
+	// codeKeyPermission: the key lacks the right the call needs, as a
+	// use-only device key on a call that manages.
+	codeKeyPermission = "key_permission"
 )
 
 // apiFail maps an answer to a call made with a key onto a CLI error. A
 // 401 means the key no longer works: the next step depends on where the
-// key came from. A refusal of an identity says what an identity can do
-// about it.
+// key came from. A refusal of a machine, or of a use-only device, says
+// what it can do about it.
 func apiFail(e *api.APIError) error {
 	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, refusedKeyAction(e.AuthKey))
 	ce.cause = e
 	switch {
 	case e.StatusCode != http.StatusForbidden:
+	case e.DeviceKey && e.HasCode(codeKeyPermission):
+		ce.msg = "this device only starts agent sessions: it signed in with --use-only"
+		ce.action = "run 'onecli login' without --use-only"
 	case e.HasIssue(issueIdentityPaused):
-		ce.action = "it works again when the identity is turned on: 'onecli identities resume <identity>', or Turn on in the dashboard " +
-			"(a computer: Settings > API keys, under Your computers. A vault's identity: the vault's Identities)"
+		ce.action = "it works again when the machine is turned on: 'onecli machines resume <machine>', or Turn on in the dashboard"
 	case e.HasIssue(issueIdentityNotAllowed):
 		ce.action = actionManageAsPerson
 	}
 	return ce
 }
 
-// actionManageAsPerson is the next step when an identity's auth key was
+// actionManageAsPerson is the next step when a machine's auth key was
 // used for what only a person may do.
-const actionManageAsPerson = "an identity only starts agent sessions. To manage, sign in as a person: 'onecli login'"
+const actionManageAsPerson = "a machine only starts agent sessions. To manage, sign in as a person: 'onecli login'"
 
 // identityPaused reports whether err is the API refusing the auth key of
-// a paused identity.
+// a paused machine.
 func identityPaused(err error) bool {
 	e, ok := errors.AsType[*api.APIError](err)
 	return ok && e.StatusCode == http.StatusForbidden && e.HasIssue(issueIdentityPaused)

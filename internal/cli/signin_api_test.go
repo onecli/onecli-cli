@@ -38,8 +38,6 @@ func newPersonAPI(t *testing.T, key string) *personAPI {
 				"organization": map[string]any{"id": "org_1", "name": "Acme"}})
 		case "GET /v2/vaults":
 			writeJSON(w, 200, map[string]any{"data": []any{}, "nextCursor": nil})
-		case "DELETE /v2/me/key":
-			w.WriteHeader(204)
 		default:
 			writeV2Error(w, 404, "not_found", "no route")
 		}
@@ -127,8 +125,8 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 		t.Fatalf("the other API was called: %v", b.seen)
 	}
 
-	// Signing in at B replaces the key. The old one is revoked at A, its
-	// own API, and never shown to B.
+	// Signing in at B replaces the key. The old one was pasted: it is only
+	// removed, never revoked, and never shown to B.
 	if code, h := run(keyB+"\n", "login", "--api-key", "-"); code != 0 {
 		t.Fatalf("login at B: %s", h.stderr)
 	}
@@ -139,11 +137,12 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 		t.Fatalf("the new key was sent to the old sign-in's API: %v", a.seen)
 	}
 	a.mu.Lock()
-	last := a.seen[len(a.seen)-1]
-	a.mu.Unlock()
-	if last != "DELETE /v2/me/key Bearer "+keyA {
-		t.Fatalf("the old key was not revoked at its own API: last call there was %q", last)
+	for _, s := range a.seen {
+		if strings.HasPrefix(s, "DELETE ") {
+			t.Errorf("a pasted key was revoked: %q", s)
+		}
 	}
+	a.mu.Unlock()
 	if _, got, _ := store.Read(); got != b.srv.URL {
 		t.Fatalf("after the second sign-in the API recorded is %q", got)
 	}
