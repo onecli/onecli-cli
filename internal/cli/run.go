@@ -341,6 +341,23 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
 		}
 
+		if agentFramework == "hermes" {
+			// Hermes' background process makes every chat's calls with
+			// the environment it was first started with. One that is not
+			// on this gateway would skip it: stop here, before Hermes
+			// starts.
+			home, _ := os.UserHomeDir()
+			if err := checkHermesBackground(out.Stderr, c.Args[1:], os.Getenv, home, env); err != nil {
+				return err
+			}
+			// Hermes will not start a turn with no provider key. Set a
+			// placeholder for each model provider the session has a
+			// service for. A dry run holds no session to ask.
+			if session.client != nil {
+				env = hermesProviderPlaceholders(ctx, out, session.client, session.token, env)
+			}
+		}
+
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
 		// HTTPS_PROXY and show a native auth dialog. Inject proxy credentials
 		// into the app's VS Code-style settings.json instead.
@@ -708,7 +725,17 @@ func isLoopbackHost(h string) bool {
 // reaches it): a container reaches a routable host directly, but a loopback
 // host must be reached via host.docker.internal (paired with --add-host on
 // Linux). serverProxy supplies the scheme, credentials, and port.
+//
+// When the server already names a real gateway host (the cloud gateway, which
+// is not the API host), that URL is used as is: swapping in the API host sends
+// the container to a server that refuses the proxy request.
 func containerProxyURLFor(serverProxy, gatewayHost string) string {
+	if h := proxyURLHostname(serverProxy); h != "" && !dockerInternalHosts[h] {
+		if isLoopbackHost(h) {
+			return proxyURLWithHost(serverProxy, "host.docker.internal")
+		}
+		return serverProxy
+	}
 	host := gatewayHost
 	if isLoopbackHost(host) {
 		host = "host.docker.internal"
@@ -1049,7 +1076,112 @@ func applyHermesGateway(out *output.Printer, env []string, baseDir, caPath, cont
 
 	// Sandbox side: route Hermes' Docker tool-sandbox through the gateway via
 	// env-var overrides (merged with the user's config in hermesSandboxEnv).
-	return append(env, hermesSandboxEnv(cfg, caPath, shimDir, containerProxyURL)...)
+	if strings.EqualFold(strings.TrimSpace(cfg.Terminal.Backend), "docker") && hermesLacksManagedLayer(filepath.Join(home, baseDir)) {
+		out.Stderr("onecli: warning: Hermes Docker tool calls will NOT go through the OneCLI gateway: " +
+			"this Hermes version ignores the settings OneCLI passes. Run 'hermes update', or set terminal.backend to local.")
+	}
+	if msg := hermesDockerUnrouted(cfg.Terminal.Backend, containerProxyURL); msg != "" {
+		out.Stderr(msg)
+	}
+	sandboxEnv := hermesSandboxEnv(cfg, caPath, shimDir, containerProxyURL)
+	env = append(env, sandboxEnv...)
+	return applyHermesManagedDir(out, env, home, sandboxEnv)
+}
+
+// hermesDockerUnrouted returns the warning for a run whose Docker tool calls
+// have no gateway address to use, or "" when there is nothing to say. A run
+// on a sign-in reaches the gateway through a forwarder on this machine's
+// loopback, which a container cannot reach, so its containers get no proxy.
+func hermesDockerUnrouted(backend, containerProxyURL string) string {
+	if !strings.EqualFold(strings.TrimSpace(backend), "docker") || containerProxyURL != "" {
+		return ""
+	}
+	return "onecli: warning: Hermes Docker tool calls will NOT go through the OneCLI gateway: " +
+		"this run uses your sign-in, and a container cannot reach its local proxy. " +
+		"Run 'onecli connect' here first, or set terminal.backend to local."
+}
+
+// hermesSystemManagedDir is where Hermes looks for an administrator's managed
+// config when HERMES_MANAGED_DIR is unset.
+const hermesSystemManagedDir = "/etc/hermes"
+
+// applyHermesManagedDir hands the sandbox settings to Hermes through its
+// managed config layer. Current Hermes overwrites TERMINAL_DOCKER_* env vars
+// with the values (or defaults) from config.yaml, so the env overrides alone
+// never reach the container. The managed layer is merged over the user's
+// config without editing it. If the machine already has a managed dir, it is
+// left alone and the user is told the sandbox is not routed.
+func applyHermesManagedDir(out *output.Printer, env []string, home string, sandboxEnv []string) []string {
+	const warn = "onecli: warning: Hermes Docker tool calls will NOT go through the OneCLI gateway: "
+	if v, ok := lookupEnv(env, "HERMES_MANAGED_DIR"); ok && strings.TrimSpace(v) != "" {
+		out.Stderr(warn + "HERMES_MANAGED_DIR is already set, so OneCLI cannot add its sandbox settings.")
+		return env
+	}
+	if st, err := os.Stat(hermesSystemManagedDir); err == nil && st.IsDir() {
+		out.Stderr(warn + hermesSystemManagedDir + " exists, so OneCLI cannot add its sandbox settings.")
+		return env
+	}
+	content := hermesManagedConfig(sandboxEnv)
+	if content == "" {
+		return env
+	}
+	// The file holds the agent's proxy URL, so keep it owner-only.
+	dir := filepath.Join(home, ".onecli", "hermes-managed")
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		out.Stderr(warn + fmt.Sprintf("could not create %s: %v", dir, err))
+		return env
+	}
+	if existing, err := os.ReadFile(path); err != nil || !bytes.Equal(existing, []byte(content)) {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			out.Stderr(warn + fmt.Sprintf("could not write %s: %v", path, err))
+			return env
+		}
+	}
+	_ = os.Chmod(path, 0o600)
+	return append(env, "HERMES_MANAGED_DIR="+dir)
+}
+
+// lookupEnv returns the last value of key in a KEY=VALUE list.
+func lookupEnv(env []string, key string) (string, bool) {
+	for i := len(env) - 1; i >= 0; i-- {
+		if v, ok := strings.CutPrefix(env[i], key+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// hermesManagedConfig renders the TERMINAL_DOCKER_* overrides as a Hermes
+// managed config.yaml (JSON is valid YAML). It performs no I/O.
+func hermesManagedConfig(sandboxEnv []string) string {
+	keys := map[string]string{
+		"TERMINAL_DOCKER_ENV":                      "docker_env",
+		"TERMINAL_DOCKER_VOLUMES":                  "docker_volumes",
+		"TERMINAL_DOCKER_EXTRA_ARGS":               "docker_extra_args",
+		"TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES": "docker_persist_across_processes",
+	}
+	terminal := map[string]any{}
+	for _, kv := range sandboxEnv {
+		name, raw, ok := strings.Cut(kv, "=")
+		key, known := keys[name]
+		if !ok || !known {
+			continue
+		}
+		var v any
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			continue
+		}
+		terminal[key] = v
+	}
+	if len(terminal) == 0 {
+		return ""
+	}
+	b, err := json.MarshalIndent(map[string]any{"terminal": terminal}, "", "  ")
+	if err != nil {
+		return ""
+	}
+	return string(b) + "\n"
 }
 
 // hermesSandboxEnv returns the TERMINAL_DOCKER_* env overrides that route
@@ -1125,6 +1257,7 @@ func hermesSandboxEnv(cfg hermesConfig, caPath, shimDir, containerProxyURL strin
 // merge sandbox settings without clobbering the user's.
 type hermesConfig struct {
 	Terminal struct {
+		Backend         string         `yaml:"backend"`
 		DockerEnv       map[string]any `yaml:"docker_env"`
 		DockerVolumes   []string       `yaml:"docker_volumes"`
 		DockerExtraArgs []string       `yaml:"docker_extra_args"`

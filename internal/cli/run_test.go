@@ -379,6 +379,16 @@ func TestHermesSandboxEnv_NoCA(t *testing.T) {
 	}
 }
 
+func TestContainerProxyURLForKeepsRealGatewayHost(t *testing.T) {
+	const cloud = "https://x:aoc_tok@gateway.onecli.sh:443"
+	if got := containerProxyURLFor(cloud, "api.onecli.sh"); got != cloud {
+		t.Errorf("cloud gateway URL was rewritten: %q", got)
+	}
+	if got, want := containerProxyURLFor("http://x:t@127.0.0.1:10255", "127.0.0.1"), "http://x:t@host.docker.internal:10255"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestContainerProxyURLFor(t *testing.T) {
 	const server = "http://oc_agent_tok:x@host.docker.internal:10255"
 	tests := []struct{ name, gatewayHost, want string }{
@@ -1301,5 +1311,63 @@ func TestCodexStubWithNoClientIsTheBuiltInOne(t *testing.T) {
 	}
 	if len(h.api.allCalls()) != 0 {
 		t.Fatalf("calls = %+v", h.api.allCalls())
+	}
+}
+
+func TestHermesManagedConfig(t *testing.T) {
+	env := hermesSandboxEnv(hermesConfig{}, "/home/u/.onecli/ca-bundle.pem", "", "https://t@gw.example:443")
+	var got struct {
+		Terminal struct {
+			DockerEnv     map[string]string `json:"docker_env"`
+			DockerVolumes []string          `json:"docker_volumes"`
+			Persist       *bool             `json:"docker_persist_across_processes"`
+		} `json:"terminal"`
+	}
+	if err := json.Unmarshal([]byte(hermesManagedConfig(env)), &got); err != nil {
+		t.Fatalf("managed config is not JSON: %v", err)
+	}
+	if got.Terminal.DockerEnv["HTTPS_PROXY"] != "https://t@gw.example:443" {
+		t.Errorf("HTTPS_PROXY = %q", got.Terminal.DockerEnv["HTTPS_PROXY"])
+	}
+	if got.Terminal.DockerEnv["SSL_CERT_FILE"] != "/etc/ssl/onecli-ca.pem" {
+		t.Errorf("SSL_CERT_FILE = %q", got.Terminal.DockerEnv["SSL_CERT_FILE"])
+	}
+	if len(got.Terminal.DockerVolumes) != 1 || got.Terminal.DockerVolumes[0] != "/home/u/.onecli/ca-bundle.pem:/etc/ssl/onecli-ca.pem:ro" {
+		t.Errorf("volumes = %v", got.Terminal.DockerVolumes)
+	}
+	if got.Terminal.Persist == nil || *got.Terminal.Persist {
+		t.Errorf("docker_persist_across_processes should be false")
+	}
+	if hermesManagedConfig(nil) != "" {
+		t.Errorf("no sandbox env should render no config")
+	}
+}
+
+func TestApplyHermesManagedDir(t *testing.T) {
+	if _, err := os.Stat(hermesSystemManagedDir); err == nil {
+		t.Skip("machine has a system Hermes managed dir")
+	}
+	home := t.TempDir()
+	sandbox := hermesSandboxEnv(hermesConfig{}, "/ca.pem", "", "https://t@gw.example:443")
+	streams, _, _ := bufferStreams("")
+	out := output.NewPrinter(streams, output.ModeJSON, nil)
+
+	env := applyHermesManagedDir(out, []string{"A=b"}, home, sandbox)
+	dir := filepath.Join(home, ".onecli", "hermes-managed")
+	if v, _ := lookupEnv(env, "HERMES_MANAGED_DIR"); v != dir {
+		t.Fatalf("HERMES_MANAGED_DIR = %q, want %q", v, dir)
+	}
+	st, err := os.Stat(filepath.Join(dir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("config.yaml mode = %v, want 0600", st.Mode().Perm())
+	}
+
+	// An existing managed dir is the administrator's: never replace it.
+	env = applyHermesManagedDir(out, []string{"HERMES_MANAGED_DIR=/opt/corp"}, t.TempDir(), sandbox)
+	if v, _ := lookupEnv(env, "HERMES_MANAGED_DIR"); v != "/opt/corp" {
+		t.Errorf("existing HERMES_MANAGED_DIR was replaced: %q", v)
 	}
 }
