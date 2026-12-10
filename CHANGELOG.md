@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.12.0](https://github.com/onecli/onecli-cli/compare/v3.11.0...v3.12.0) (2026-12-10)
+
+
+### Features
+
+* identities and auth keys ([#172](https://github.com/onecli/onecli-cli/issues/172)) ([92a2061](https://github.com/onecli/onecli-cli/commit/92a2061e219ace3850dde0b7d160e305c4b84082))
+
 ## [3.11.0](https://github.com/onecli/onecli-cli/compare/v3.10.0...v3.11.0) (2026-12-09)
 
 
