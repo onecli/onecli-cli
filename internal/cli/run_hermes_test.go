@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 )
 
@@ -235,6 +236,34 @@ func TestHermesDockerUnroutedWarnsOnlyWithoutAnAddress(t *testing.T) {
 	for _, c := range [][2]string{{"docker", "http://x:y@gateway.example:10255"}, {"local", ""}, {"", ""}} {
 		if msg := hermesDockerUnrouted(c[0], c[1]); msg != "" {
 			t.Fatalf("backend %q, address %q: want no warning, got %q", c[0], c[1], msg)
+		}
+	}
+}
+
+// Only the local proxy of a run that is over counts as ended: a gateway
+// address, another program's proxy, or a run still listening does not.
+func TestEndedRunProxy(t *testing.T) {
+	up := func(string) bool { return true }
+	down := func(string) bool { return false }
+	own := "http://" + localproxy.Username + ":secret@127.0.0.1:51234"
+	if !endedRunProxy(own, down) {
+		t.Fatal("a run's local proxy with nothing listening should count as ended")
+	}
+	for name, c := range map[string]struct {
+		raw       string
+		listening func(string) bool
+	}{
+		"run still alive":   {own, up},
+		"the gateway":       {"https://x:oc_session_abc@gateway.example:443", down},
+		"another local":     {"http://someone:pw@127.0.0.1:8080", down},
+		"no credentials":    {"http://127.0.0.1:51234", down},
+		"not loopback":      {"http://" + localproxy.Username + ":secret@10.0.0.5:51234", down},
+		"no proxy at all":   {"", down},
+		"not a URL":         {"::::", down},
+		"loopback, no port": {"http://" + localproxy.Username + ":secret@127.0.0.1", down},
+	} {
+		if endedRunProxy(c.raw, c.listening) {
+			t.Errorf("%s: should not count as an ended run's proxy", name)
 		}
 	}
 }

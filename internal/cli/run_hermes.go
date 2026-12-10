@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 )
@@ -283,6 +286,21 @@ func checkHermesBackground(warn func(string), args []string, getenv func(string)
 	pid := hermesBackgroundPID(hermesHome(getenv, home))
 	switch hermesBackgroundCheck(pid, processAlive, processEnvValue, envLookup(env, "HTTPS_PROXY")) {
 	case hermesBackgroundSkips:
+		// A background process left by an earlier 'onecli run' that started
+		// its own session: that run is over, its local proxy is gone, and so
+		// nothing the process sends can arrive. It serves nobody, so it is
+		// stopped here. Any other background process is left to its person.
+		if got, _ := processEnvValue(pid, "HTTPS_PROXY"); endedRunProxy(got, proxyListening) {
+			if stopHermesBackground() == nil && !processAlive(pid) {
+				warn(fmt.Sprintf("onecli: stopped Hermes' background process (process %d): an earlier 'onecli run' started it, and that run's gateway connection has ended.", pid))
+				return nil
+			}
+			return &cliError{
+				code: exitcode.CodeConflict, exit: exitcode.Error,
+				msg:    fmt.Sprintf("Hermes is still running in the background (process %d) from an earlier 'onecli run' whose gateway connection has ended, so its calls cannot arrive", pid),
+				action: "stop it with 'hermes gateway stop', then run this again",
+			}
+		}
 		return &cliError{
 			code: exitcode.CodeConflict, exit: exitcode.Error,
 			msg:    fmt.Sprintf("Hermes is already running in the background (process %d) and was not started through this gateway, so its calls would skip OneCLI", pid),
@@ -292,4 +310,33 @@ func checkHermesBackground(warn func(string), args []string, getenv func(string)
 		warn(fmt.Sprintf("onecli: warning: Hermes is already running in the background (process %d). If it was not started with 'onecli run', its calls skip the gateway: stop it with 'hermes gateway stop', then run this again.", pid))
 	}
 	return nil
+}
+
+// endedRunProxy reports whether raw is the local proxy of an 'onecli run'
+// that started its own session (http://onecli:<password>@127.0.0.1:<port>)
+// and nothing listens there any more: the run it belonged to is over.
+func endedRunProxy(raw string, listening func(hostport string) bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User == nil || u.User.Username() != localproxy.Username || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+		return false
+	}
+	return !listening(u.Host)
+}
+
+// proxyListening reports whether something accepts connections at hostport.
+func proxyListening(hostport string) bool {
+	conn, err := net.DialTimeout("tcp", hostport, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// stopHermesBackground asks Hermes to stop its background process. A
+// variable so a test can stand in for the command.
+var stopHermesBackground = func() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "hermes", "gateway", "stop").Run() //nolint:gosec // fixed arguments
 }
