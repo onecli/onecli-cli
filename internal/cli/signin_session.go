@@ -4,8 +4,9 @@ package cli
 // (or with a key in ONECLI_AUTH_KEY or ONECLI_API_KEY) runs agent
 // commands through a vault it can use, with no `onecli connect`. Its key
 // (see Factory.starterKey) starts a short agent session on that vault
-// (POST /v2/agent-sessions) and moves its end forward while it is in use. `exec`, `status`, `services` and `check` share one per vault,
-// kept in the credentials folder (internal/sessionstore) and ended by
+// (POST /v2/agent-sessions) and moves its end forward while it is in
+// use. `exec`, `status`, `services` and `check` share one per vault, kept
+// in the credentials folder (internal/sessionstore) and ended by
 // `onecli logout`. `run` starts its own and ends it when the agent exits.
 // The token is only ever handed to the loopback forwarder: a command run
 // through it never holds it.

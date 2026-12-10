@@ -131,8 +131,9 @@ func (s *sessionSource) own(services []string, name string) {
 
 // spawnSessionForwarder starts the detached session helper for src, which
 // asks for a password, and returns its port. The session's token, the
-// password and the key that started the session reach the helper in its settings (see
-// forwarderSettings), never its environment or its arguments.
+// password and the key that started the session reach the helper in its
+// settings (see forwarderSettings), never its environment or its
+// arguments.
 func spawnSessionForwarder(src *sessionSource, sess sessionstore.Session, password, secret string) (uint16, error) {
 	return spawnForwarder(sessionForwarderFlag, sessionForwarderSettings(src, sess, password, secret))
 }

@@ -103,7 +103,7 @@ func TestIdentitiesCreate(t *testing.T) {
 	// command line that holds it.
 	h.terminal().ok("identities", "create", "--vault", "Team", "--name", "deploy")
 	out := h.stdout.String()
-	for _, want := range []string{authKeyCanary, "shown only now", config.AuthKeyVar + "=<key> onecli run", "onecli login --auth-key -", h.api.srv.URL} {
+	for _, want := range []string{authKeyCanary, "shown only now", "set " + config.AuthKeyVar + " from the secret store", "onecli login --auth-key -", h.api.srv.URL} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("text lacks %q:\n%s", want, out)
 		}

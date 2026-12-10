@@ -117,10 +117,10 @@ it.
 all the vault's services or the ones `--services` names. The agent it
 starts gets a local proxy and a local address for its own `onecli`
 commands (`ONECLI_RUN_SESSION`): never the session's token, and never a
-key: not the auth key, not the API key. Inside the run, `onecli status`, `services`, `check`, `request`
-and `exec` speak for that run's session. `onecli connect` is refused
-there: the run has its own agent session, and `onecli request` asks your
-person for another service.
+key: not the auth key, not the API key. Inside the run, `onecli status`,
+`services`, `check`, `request` and `exec` speak for that run's session.
+`onecli connect` is refused there: the run has its own agent session,
+and `onecli request` asks your person for another service.
 
 Inside `onecli run` the agent holds no token, so the session part of a
 OneCLI SDK cannot be used there: use the onecli commands. Under
@@ -179,11 +179,12 @@ made for one vault, for a place with no person at it:
 onecli identities create --vault Production --name ci-runner   # prints its auth key once
 ```
 
-The key is printed once. Put it in the job's or the server's secrets, and
-there, with nothing else set up:
+The key is printed once. Put it in the job's or the server's secret
+store, set `ONECLI_AUTH_KEY` from there, and run, with nothing else set
+up:
 
 ```bash
-ONECLI_AUTH_KEY=<auth key> onecli run -- claude
+onecli run -- claude
 ```
 
 or store it, read from standard input (a key is never an argument):
@@ -193,8 +194,9 @@ onecli login --auth-key - < key-file
 ```
 
 An auth key always ends (90 days unless `--for` says otherwise, in whole
-days like `--for 30d`, at most `365d`). An identity holds several at once, so a key is replaced with no
-downtime: `onecli identities keys create`, switch, `keys revoke`.
+days like `--for 30d`, at most `365d`). An identity holds several at
+once, so a key is replaced with no downtime: `onecli identities keys
+create`, switch, `keys revoke`.
 `onecli identities pause <identity>` stops an identity and its sessions at
 once, and `resume` brings the same keys and sessions back.
 

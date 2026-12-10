@@ -1,13 +1,15 @@
 Make an identity for a vault and its first auth key, named "First key". The
 auth key is printed once, here, and never again: give it to the place that
 starts the agents (a CI secret, a server's secret store), never a chat, a
-file in a repository or a command line. That place then runs:
+file in a repository or a command line. That place sets ONECLI_AUTH_KEY
+from its secret store, then runs:
 
-  ONECLI_AUTH_KEY=<key> onecli run -- <agent>
+  onecli run -- <agent>
 
-The key always ends: after --for, in whole days (90d unless said). Before
-it does, make the next with 'onecli identities keys create', switch, and
-revoke the old one: an identity can hold several keys at once.
+The key always ends: after --for, in whole days (90d unless said).
+Before it does, make the next with 'onecli identities keys create',
+switch, and revoke the old one: an identity can hold several keys at
+once.
 
 You need to manage the vault. A computer is never made here: 'onecli login'
 makes it, on that computer.

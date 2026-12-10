@@ -159,7 +159,7 @@ func (o *requestOptions) run(ctx context.Context, service string) error {
 		}
 		in.Service = service
 	}
-	if len([]rune(o.Reason)) > 500 || validate.NoControlChars(o.Reason) != nil {
+	if textLength(o.Reason) > 500 || validate.NoControlChars(o.Reason) != nil {
 		return validationErr("invalid --reason: at most 500 characters, and no control characters")
 	}
 	in.Reason = o.Reason

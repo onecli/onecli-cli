@@ -88,7 +88,8 @@ func authKeyText(k createdAuthKeyOut, st output.Style) string {
 	b.WriteString("Its auth key " + st.Dim("("+quote(k.Name)+", "+k.ID+", ends "+k.ExpiresAt+")") + ":\n  " + st.Cyan(k.Key) + "\n")
 	b.WriteString("The API that made it, the only one it is good at:\n  " + st.Cyan(output.Clean(k.API)) + "\n\n")
 	b.WriteString("Where the agents start, give it to onecli without typing it on a command line:\n")
-	b.WriteString("  " + st.Cyan(config.AuthKeyVar+"=<key> onecli run -- <agent>") + st.Dim("   (a secret of the CI job or the server)") + "\n")
+	b.WriteString("  " + st.Dim("set "+config.AuthKeyVar+" from the secret store of the CI job or the server, then:") + "\n")
+	b.WriteString("  " + st.Cyan("onecli run -- <agent>") + "\n")
 	b.WriteString("  " + st.Cyan("onecli login --auth-key -") + st.Dim("   (reads the key from standard input and stores it)") + "\n\n")
 	b.WriteString(st.Dim("The key is shown only now. Anyone who holds it can start agent sessions as this identity until it ends or is revoked.") + "\n")
 	return b.String()
@@ -226,7 +227,7 @@ func checkIdentityName(name string) error {
 // checkDescription takes a description of at most maxDescription
 // characters, with no control character.
 func checkDescription(d string) error {
-	if len([]rune(d)) > maxDescription || validate.NoControlChars(d) != nil {
+	if textLength(d) > maxDescription || validate.NoControlChars(d) != nil {
 		return validationErr("invalid --description: at most " + strconv.Itoa(maxDescription) + " characters, and no control character")
 	}
 	return nil
@@ -280,13 +281,15 @@ func newIdentitiesCreateCmd(f *Factory) *cobra.Command {
 		Long: `Make an identity for a vault and its first auth key, named "` + firstAuthKeyName + `". The
 auth key is printed once, here, and never again: give it to the place that
 starts the agents (a CI secret, a server's secret store), never a chat, a
-file in a repository or a command line. That place then runs:
+file in a repository or a command line. That place sets ` + config.AuthKeyVar + `
+from its secret store, then runs:
 
-  ` + config.AuthKeyVar + `=<key> onecli run -- <agent>
+  onecli run -- <agent>
 
-The key always ends: after --for, in whole days (` + strconv.Itoa(defaultAuthKeyDays) + `d unless said). Before
-it does, make the next with 'onecli identities keys create', switch, and
-revoke the old one: an identity can hold several keys at once.
+The key always ends: after --for, in whole days (` + strconv.Itoa(defaultAuthKeyDays) + `d unless said).
+Before it does, make the next with 'onecli identities keys create',
+switch, and revoke the old one: an identity can hold several keys at
+once.
 
 You need to manage the vault. A computer is never made here: 'onecli login'
 makes it, on that computer.
