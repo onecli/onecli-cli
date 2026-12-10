@@ -48,7 +48,7 @@ func TestNoTextHasAnEmOrEnDash(t *testing.T) {
 // The hint the Hermes plugin adds to a failed tool call sends the agent to
 // the gateway's answer, and names what that answer carries.
 func TestHermesHintNamesWhatTheGatewayAnswers(t *testing.T) {
-	for _, want := range []string{"request_command", "connect_url", "manage_url", "onecli-gateway skill"} {
+	for _, want := range []string{"connect_url", "manage_url", "onecli-gateway skill"} {
 		if !strings.Contains(hermesPluginHandler, want) {
 			t.Errorf("the Hermes hint lacks %q", want)
 		}

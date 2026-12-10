@@ -2,8 +2,8 @@
 
 The `onecli` command: an agent holds an agent session (a token for chosen
 services of one vault, with an end date) and calls APIs through the OneCLI
-gateway; people manage vaults, their services, agent sessions, access
-requests and keys.
+gateway; people manage vaults, their services, agent sessions and
+keys.
 Go, cobra + pflag, one static binary.
 
 ## Commands
@@ -36,13 +36,13 @@ internal/cli/        # the command tree, one file per command family
   flags.go checks.go #   shared flags (--yes, --dry-run) and input checks
   errors.go          #   cliError → exit code + {error, code, action}
   help.go            #   help layout and topics (output, exit-codes, environment)
-  connect.go status.go services.go check.go request.go exec.go attach.go disconnect.go run*.go
+  connect.go status.go services.go check.go exec.go attach.go disconnect.go run*.go
                      #   agent commands, one file each (run has several)
   held_session.go    #   the session this place holds: its token, agent.env, the certificate
   kind.go platform.go #  which agent and system this is
   login.go logout.go whoami.go sessions.go
-                     #   identity commands: signing in, and agent sessions
-  vaults.go vaults_use.go vault_services.go machines.go devices.go requests.go keys.go
+                     #   sign-in commands, and starting agent sessions
+  vaults.go vaults_use.go vault_services.go machines.go devices.go keys.go
                      #   commands that manage, one file per group
   session_common.go  #   a session's end (--for, --no-expiry) and how a <service> is named
   vault_ref.go vault_pick.go confirm.go rows.go

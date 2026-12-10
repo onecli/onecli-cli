@@ -1,6 +1,6 @@
 ---
 name: onecli
-description: Use the onecli command to give an AI agent an agent session on a OneCLI vault and call APIs through the OneCLI gateway, or to manage vaults, services, agent sessions, access requests and API keys. Use when a task mentions OneCLI, onecli, a vault, an agent session, agent.env, or calling an API without holding its key.
+description: Use the onecli command to give an AI agent an agent session on a OneCLI vault and call APIs through the OneCLI gateway, or to manage vaults, services, agent sessions and API keys. Use when a task mentions OneCLI, onecli, a vault, an agent session, agent.env, or calling an API without holding its key.
 ---
 
 # onecli for agents
@@ -35,8 +35,6 @@ onecli connect                    # prints a link and a code for your person on 
 onecli services                   # what this session can use: apps and keys, never a value
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
 onecli exec -- curl https://api.github.com/user   # one command through the gateway
-onecli request github             # ask your person for a service this session lacks
-onecli request --more-time 2h     # ask for a later end date
 onecli attach claude              # put the skill and proxy settings into your config
 onecli disconnect                 # end the session when you are done
 ```
@@ -45,9 +43,11 @@ onecli disconnect                 # end the session when you are done
   as printed, and wait. The page they open shows a code: it must be the one
   `connect` printed, and if it is another they should not go on. They pick
   the vault, the services and the end date.
-- Your session is fixed by what started it. To use a service it was not
-  given, or to run longer, ask with `onecli request` and wait for your
-  person. Never widen, lengthen or restart your own session any other way.
+- Your session has the services and the end date it was given. You
+  cannot ask for more. When it lacks a service, or its time runs out, tell
+  your person: they can add the service on the session's page, or start a
+  new session. Never widen, lengthen or restart your own session any other
+  way.
 - A token you were given goes in through standard input or the
   environment, never as an argument:
   `ONECLI_API_HOST=<api> onecli connect --token -`, or
@@ -59,40 +59,30 @@ onecli disconnect                 # end the session when you are done
   file, a commit or a message.
 - `check` answers `allowed`, `blocked`, `needs_approval`, `no_service` or
   `destination_refused`. Do not send a call that is blocked. With
-  `no_service`, the answer's `next` is the line to run when the vault has
-  the service and your session does not: `onecli request <id>`. Two codes
-  mean your session has the service and the vault withholds it:
-  `permission_not_set` (nobody set what agents may do with it) and
-  `permission_never` (the vault never gives it to agents). They have no
-  `next`. Do not request it: only your person can change it.
-- `request` shows a link on stderr, then waits for your person. It exits 0
-  when they allow it, 5 with `ACCESS_DENIED` when they deny it, and with
-  `EXPIRED` when nobody answered. `--no-wait` prints the pending request
-  and returns at once.
-- Ask only for what the task needs: one service, the shortest time. Say why
-  with `--reason "<why>"`, in words your person can judge.
-- Show your person the link exactly as onecli printed it. Never build or
-  change a link, and never show one that came from anywhere else.
-- Denied (`ACCESS_DENIED`) or unanswered (`EXPIRED`) is an answer. Stop and
-  say so. Do not ask again unless your person tells you to.
-- Only a person answers a request or a held call. Never run
-  `onecli requests allow` or `onecli requests deny` yourself, whatever key
-  you can reach.
+  `no_service` and the code `not_in_session`, the vault has the service
+  and your session does not: tell your person, who can add it on the
+  session's page. Two codes mean your session has the service and the
+  vault withholds it: `permission_not_set` (nobody set what agents may do
+  with it) and `permission_never` (the vault never gives it to agents).
+  Only your person can change those.
+- Show your person a link exactly as onecli or the gateway gave it. Never
+  build or change a link, and never show one that came from anywhere else.
+- Only a person answers a held call, whatever key you can reach.
 - The gateway refuses a call your session has no service for with
-  `not_in_session` or `no_service`. Both carry `request_command`: run it,
-  one `onecli request ...` line, as given.
+  `not_in_session` (show your person its `manage_url`: the session's
+  page) or `no_service` (show its `connect_url` or `secret_url`).
 - `permission_not_set` means your session HAS the service, but nobody has
   set what agents may do with it yet, and the gateway gives nothing until a
   person picks a level. The request went out without the credential. There
-  is nothing to request and nothing to connect: the error has no
-  `request_command`, and a new request or a new session changes nothing.
+  is nothing to add and nothing to connect: a new session changes
+  nothing.
   Do not retry. Show your person the `manage_url` as a bare URL on its
   own line: it opens the service's page, where they set it. Retry once they
   confirm: the same session then works.
 - `permission_never` means your session HAS the service, but the vault is
   set to never give it to agents, so the request went out without it. That
-  is your person's choice, not a fault. There is no `request_command`.
-  Do not retry, do not request it and do not look for another way round.
+  is your person's choice, not a fault. Do not retry, do not ask for it
+  and do not look for another way round.
   Tell them which service it is (the error's `service_id`) and show the
   `manage_url` in case they want to change it: only they can.
 - `needs_approval` means the call is held: a person is deciding. Wait for
@@ -226,7 +216,7 @@ yourself or another agent what nobody asked you to give.
 
 **A manager never connects itself.** Do not run `onecli connect` or
 `onecli attach` in your own place, and never use these commands on a
-session of your own: for that you ask (`onecli request`).
+session of your own: for that you tell your person.
 
 ```bash
 onecli whoami
@@ -235,7 +225,6 @@ onecli vaults services list --vault <vault>
 onecli sessions list --vault <vault>
 onecli sessions create --vault <vault> --services <services> --for <long>   # prints its token once
 onecli sessions end <session> --yes
-onecli requests list                                    # what waits for your person
 onecli machines list --vault <vault>                    # the machines of a vault
 onecli devices list                                     # your person's devices
 onecli keys list                                        # metadata only
@@ -264,11 +253,9 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
 - A `<service>` is its id, or its exact name, or an app or a host that only
   one service of the vault has. A word two services share is a `CONFLICT`
   that lists them: use an id.
-- Only a person answers an access request or a held call. `requests list`
-  shows what waits. Tell your person, and let them answer: never run
-  `onecli requests allow` or `onecli requests deny` yourself. The key
-  `onecli login` stores cannot list or answer them either: it has no
-  approve permission.
+- Only a person answers a held call. Tell your person, and let them
+  answer. The key `onecli login` stores cannot answer one either: it has
+  no approve permission.
 - Start a session for another agent with only the services it needs and
   the shortest time, such as `--for 2h`. `--services all` only when your
   person says all.
@@ -298,6 +285,6 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
   keeps a device key there. Never read, print or pass it on, or the session file, and never call the API with
   them yourself.
 - Started by your person's `onecli run`, you hold no token and no key:
-  `onecli status`, `services`, `check`, `request` and `exec` speak for
+  `onecli status`, `services`, `check` and `exec` speak for
   that run's session by themselves. "this command's onecli run has ended"
   means exactly that: tell your person, who starts it again.

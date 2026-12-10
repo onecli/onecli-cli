@@ -626,7 +626,7 @@ func (b *browserLogin) run(ctx context.Context) (*api.CLIAuthPoll, error) {
 		case err != nil:
 			// No answer at all (the connection was lost, the machine
 			// slept): the person may still be signing in. Keep waiting
-			// until the wait's own end, as `onecli request` does.
+			// until the wait's own end.
 			if !lost {
 				b.notify("Lost the connection to OneCLI. Still waiting: trying again")
 				lost = true

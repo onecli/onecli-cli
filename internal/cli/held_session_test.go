@@ -72,16 +72,12 @@ func TestTheAgentsOwnCommandsNeedOnlyTheToken(t *testing.T) {
 	}{
 		{"services", []string{"services"}},
 		{"check", []string{"check", "GET", "https://api.github.com/user"}},
-		{"request", []string{"request", "svc_2", "--no-wait"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionHome(t) // an empty home, and ONECLI_API_KEY unset
 			t.Setenv(sessionenv.TokenVar, testToken)
 			h := newHarness(t)
-			if tc.name == "request" {
-				requestFlow(h, nil, "pending")
-			}
 			if in := h.factory().SignIn(); !in.Empty() {
 				t.Fatalf("the test has a sign-in: %v", in)
 			}

@@ -18,8 +18,10 @@ import (
 const (
 	// groupAgent: what an agent runs, with the agent session it holds.
 	groupAgent = "agent"
-	// groupIdentity: signing a device in, and starting agent sessions.
-	groupIdentity = "identity"
+	// groupSignIn: signing a device or machine in.
+	groupSignIn = "signin"
+	// groupStart: starting agents and their agent sessions.
+	groupStart = "start"
 	// groupManage: what a person does to their account, with a device key or an API key.
 	groupManage = "manage"
 	// groupOther: what manages this CLI, not OneCLI.
@@ -111,19 +113,19 @@ func NewRootCmd(f *Factory) *cobra.Command {
 
 	root.AddGroup(
 		&cobra.Group{ID: groupAgent, Title: "Agent commands (run them where the agent runs):"},
-		&cobra.Group{ID: groupIdentity, Title: "Device commands (start agent sessions: onecli login, or ONECLI_AUTH_KEY):"},
+		&cobra.Group{ID: groupSignIn, Title: "Sign in (once per device or machine):"},
+		&cobra.Group{ID: groupStart, Title: "Start agents (a signed-in device, or ONECLI_AUTH_KEY):"},
 		&cobra.Group{ID: groupManage, Title: "Manage OneCLI (a person, signed in with onecli login):"},
 		&cobra.Group{ID: groupOther, Title: "Other commands:"},
 	)
 	inGroup(groupAgent, root,
-		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f), newRequestCmd(f),
+		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f),
 		newExecCmd(f), newAttachCmd(f), newDisconnectCmd(f),
 	)
-	inGroup(groupIdentity, root,
-		newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f), newDevicesCmd(f), newRunCmd(f), newSessionsCmd(f),
-	)
+	inGroup(groupSignIn, root, newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f))
+	inGroup(groupStart, root, newRunCmd(f), newSessionsCmd(f))
 	inGroup(groupManage, root,
-		newVaultsCmd(f), newMachinesCmd(f), newRequestsCmd(f), newKeysCmd(f), newDemoCmd(f),
+		newVaultsCmd(f), newMachinesCmd(f), newDevicesCmd(f), newKeysCmd(f), newDemoCmd(f),
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
 

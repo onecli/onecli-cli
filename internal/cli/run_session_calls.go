@@ -88,8 +88,6 @@ var sessionCallRoutes = []struct {
 	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me$`), nil},
 	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/services$`), []string{"limit", "cursor"}},
 	{http.MethodPost, regexp.MustCompile(`^/v2/agent-sessions/me/check$`), nil},
-	{http.MethodPost, regexp.MustCompile(`^/v2/access-requests$`), nil},
-	{http.MethodGet, regexp.MustCompile(`^/v2/access-requests/[A-Za-z0-9_-]{1,64}$`), nil},
 }
 
 // sessionCalls answers the session's own calls at /<secret>/..., for the

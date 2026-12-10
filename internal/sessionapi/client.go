@@ -1,6 +1,5 @@
 // Package sessionapi is the HTTP client for the agent-facing /v2 routes: an
-// agent session request, the /v2/agent-sessions/me calls and access
-// requests. Calls use the proxy the environment names, as a person's calls
+// agent session request and the /v2/agent-sessions/me calls. Calls use the proxy the environment names, as a person's calls
 // do, except the gateway: a shell that read agent.env points HTTPS_PROXY at
 // it, and these calls are not for it (see api.Transport).
 package sessionapi
@@ -430,63 +429,6 @@ func (c *Client) CheckCall(ctx context.Context, token, method, rawURL string) (C
 		return Check{}, err
 	}
 	return decode[Check](status, body)
-}
-
-// AskedService is the service of the vault an access request is for.
-type AskedService struct {
-	ID   string  `json:"id"`
-	Name string  `json:"name"`
-	Kind string  `json:"kind"`
-	App  *string `json:"app"`
-}
-
-// AccessRequest is what the session asked a person for: one more service
-// or more time. URL is the link the person opens to answer.
-type AccessRequest struct {
-	ID          string        `json:"id"`
-	VaultID     string        `json:"vaultId"`
-	SessionID   string        `json:"sessionId"`
-	SessionName string        `json:"sessionName"`
-	Kind        string        `json:"kind"`
-	Service     *AskedService `json:"service"`
-	Wanted      *string       `json:"wanted"`
-	MoreSeconds *int          `json:"moreSeconds"`
-	Reason      *string       `json:"reason"`
-	Status      string        `json:"status"`
-	URL         string        `json:"url"`
-	CreatedAt   string        `json:"createdAt"`
-	ExpiresAt   string        `json:"expiresAt"`
-	DecidedAt   *string       `json:"decidedAt"`
-}
-
-// Ask is the body of an access request: Service (an id of a service in
-// the vault, an app id or a host) or MoreSeconds, never both.
-type Ask struct {
-	Service     string `json:"service,omitempty"`
-	MoreSeconds int    `json:"moreSeconds,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-}
-
-// RequestAccess makes an access request: POST /v2/access-requests. Asking
-// for the same pending thing again answers the first request.
-func (c *Client) RequestAccess(ctx context.Context, token string, in Ask) (AccessRequest, error) {
-	status, body, err := c.do(ctx, request{method: http.MethodPost, path: "/v2/access-requests", bearer: token, body: in})
-	if err != nil {
-		return AccessRequest{}, err
-	}
-	return decode[AccessRequest](status, body)
-}
-
-// AccessRequest reads one of the session's access requests:
-// GET /v2/access-requests/{id}.
-func (c *Client) AccessRequest(ctx context.Context, token, id string) (AccessRequest, error) {
-	status, body, err := c.do(ctx, request{
-		method: http.MethodGet, path: "/v2/access-requests/" + url.PathEscape(id), bearer: token,
-	})
-	if err != nil {
-		return AccessRequest{}, err
-	}
-	return decode[AccessRequest](status, body)
 }
 
 // CA fetches the gateway's certificate: GET /v1/gateway/ca.

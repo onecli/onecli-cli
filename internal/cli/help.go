@@ -204,8 +204,8 @@ Error codes, the "code" of a JSON error:
                           a new one in the variable that held it
   SESSION_PAUSED          the agent session is paused, not over: tell your
                           person and connect nothing. It works again by itself
-  NOT_FOUND               no such vault, service, session, identity, request
-                          or key, or none this key reaches
+  NOT_FOUND               no such vault, service, session, identity or key,
+                          or none this key reaches
   CONFLICT                it exists already, or the name is taken, or it
                           changed while the command ran: run it again
   FORBIDDEN               the key cannot do this. A machine's auth key, and a
@@ -219,8 +219,10 @@ Error codes, the "code" of a JSON error:
   CANCELLED               a person said no at the prompt
   RATE_LIMITED            too many calls: wait, then try again
   UNAVAILABLE             the server could not answer: try again later
-  EXPIRED                 a request ran out of time before a person answered
-  ACCESS_DENIED           your person did not allow what was asked
+  EXPIRED                 'connect' asked for a session and no person
+                          answered in time
+  ACCESS_DENIED           your person did not start the session 'connect'
+                          asked for
   INTERRUPTED             stopped with Ctrl+C
   ERROR                   anything else
 `,
@@ -277,7 +279,7 @@ Which key a command uses, of the ones this run holds:
                               any call
 
 Which agent session 'status', 'services', 'check' and 'exec' use, first
-match wins ('request' never uses the last one):
+match wins:
 
   1. ONECLI_AGENT_TOKEN    the session whose token it is
   2. ONECLI_RUN_SESSION    the session of the 'onecli run' the command is inside

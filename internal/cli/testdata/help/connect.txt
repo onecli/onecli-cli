@@ -27,7 +27,7 @@ API's own host. Where this place reaches the gateway somewhere else, say
 so: --gateway <host:port>, the host a name or an IPv4 address.
 
 Inside 'onecli run' it is refused: the run has its own agent session.
-There, 'onecli request' asks your person for another service.
+For another service, ask your person to add it on the session's page.
 
 Usage:
   onecli connect [flags]

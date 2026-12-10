@@ -138,12 +138,10 @@ func TestTheAgentsOwnCommandsInsideARun(t *testing.T) {
 		{"status", []string{"status"}, "GET /v2/agent-sessions/me"},
 		{"services", []string{"services"}, "GET /v2/agent-sessions/me/services"},
 		{"check", []string{"check", "GET", "https://api.github.com/user"}, routeCheck},
-		{"request", []string{"request", "svc_2", "--no-wait"}, routeAsk},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h, run := startTestRun(t, nil)
-			requestFlow(h, nil, "pending")
 			run.inside(t)
 			h.ok(tc.args...)
 			h.mustNotContain(testToken, testRunToken, testKey)
@@ -225,15 +223,12 @@ func TestWhichSessionACommandUses(t *testing.T) {
 // the API never sees.
 func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 	h, run := startTestRun(t, nil)
-	requestFlow(h, nil, "pending")
 	_, secretPath, _ := strings.Cut(strings.TrimPrefix(run.handle, "http://"), "/")
 	base := "/" + secretPath
 	served := []struct{ method, path string }{
 		{"GET", "/v2/agent-sessions/me"},
 		{"GET", "/v2/agent-sessions/me/services"},
 		{"POST", "/v2/agent-sessions/me/check"},
-		{"POST", "/v2/access-requests"},
-		{"GET", "/v2/access-requests/req_1"},
 	}
 	for _, c := range served {
 		t.Run("served "+c.method+" "+c.path, func(t *testing.T) {
@@ -270,7 +265,7 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		{name: "a person's route", method: "GET", path: base + "/v2/vaults", status: 404},
 		{name: "starting a session", method: "POST", path: base + "/v2/agent-sessions", status: 404},
 		{name: "another session", method: "GET", path: base + "/v2/agent-sessions/ses_1", status: 404},
-		{name: "a path that climbs", method: "GET", path: base + "/v2/access-requests/..%2F..%2Fvaults", status: 404},
+		{name: "a path that climbs", method: "GET", path: base + "/v2/agent-sessions/me/..%2F..%2Fvaults", status: 404},
 		{name: "a path under a served one", method: "GET", path: base + "/v2/agent-sessions/me/services/svc_1", status: 404},
 		{name: "a preflight", method: "OPTIONS", path: base + "/v2/agent-sessions/me", status: 404},
 		{name: "no secret", method: "GET", path: "/v2/agent-sessions/me", status: 404},
@@ -417,7 +412,7 @@ func TestConnectInsideARunIsRefused(t *testing.T) {
 			before := len(h.api.allCalls())
 			e := h.fails(exitcode.CodeValidation, exitcode.Error, args...)
 			if !strings.Contains(e.Error, "already inside onecli run, which has its own agent session") ||
-				!strings.Contains(e.Action, "onecli request") || !strings.Contains(e.Action, "your person") {
+				!strings.Contains(e.Action, "your person") {
 				t.Fatalf("error %q, action %q", e.Error, e.Action)
 			}
 			if n := len(h.api.allCalls()) - before; n != 0 || run.sessions.count() != 0 {

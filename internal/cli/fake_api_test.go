@@ -92,16 +92,7 @@ var (
 	// and deviceKeys which device each device key is of.
 	machineKeys = map[string]string{testAuthKey: "mch_2", testVaultAuthKey: "mch_1", testVaultAuthKeyNext: "mch_1"}
 	deviceKeys  = map[string]string{testDeviceKey: "dev_1", testUseOnlyDeviceKey: "dev_2"}
-	fixRequests = []api.AccessRequest{
-		{ID: "req_1", VaultID: "vlt_1", SessionID: "ses_1", SessionName: "laptop", Kind: "service",
-			Service: &api.SessionService{ID: "svc_2", Kind: "api_key", Name: "Stripe"}, Reason: new("to read invoices"), Status: "pending",
-			URL: "https://app.example.com/v/vlt_1?request=req_1", CreatedAt: "2026-12-01T10:00:00Z", ExpiresAt: "2026-12-01T10:15:00Z"},
-		{ID: "req_2", VaultID: "vlt_1", SessionID: "ses_1", SessionName: "laptop", Kind: "time", MoreSeconds: new(7200), Status: "pending",
-			URL: "https://app.example.com/v/vlt_1?request=req_2", CreatedAt: "2026-12-01T10:01:00Z", ExpiresAt: "2026-12-01T10:16:00Z"},
-		{ID: "req_3", VaultID: "vlt_2", SessionID: "ses_9", SessionName: "ci", Kind: "service", Wanted: new("gmail"), Status: "pending",
-			URL: "https://app.example.com/v/vlt_2?request=req_3", CreatedAt: "2026-12-01T10:02:00Z", ExpiresAt: "2026-12-01T10:17:00Z"},
-	}
-	fixKeys = []api.Key{
+	fixKeys     = []api.Key{
 		{ID: "key_1", Name: "CLI", Permissions: []string{"manage"}, CreatedVia: "dashboard", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z"), AuthKeyCount: 2},
 	}
 	fixMe = api.Me{
@@ -492,44 +483,6 @@ func (f *fakeAPI) serveOwner() {
 	}
 	shared("PUT /v2/agent-sessions/{id}/services/{sid}", changeServices)
 	shared("DELETE /v2/agent-sessions/{id}/services/{sid}", changeServices)
-
-	handle("GET /v2/access-requests", func(w http.ResponseWriter, r *http.Request) {
-		var out []api.AccessRequest
-		for _, q := range fixRequests {
-			if v := r.URL.Query().Get("vault"); v == "" || v == q.VaultID {
-				out = append(out, q)
-			}
-		}
-		page(w, out)
-	})
-	request := func(r *http.Request) (api.AccessRequest, bool) {
-		return findBy(fixRequests, func(q api.AccessRequest) bool { return q.ID == r.PathValue("id") })
-	}
-	handle("GET /v2/access-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if q, ok := request(r); ok {
-			writeJSON(w, 200, q)
-			return
-		}
-		notFound(w)
-	})
-	handle("PATCH /v2/access-requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		q, ok := request(r)
-		if !ok {
-			notFound(w)
-			return
-		}
-		b := body(r)
-		q.Status, q.DecidedAt = "denied", new("2026-12-01T10:05:00Z")
-		if b["decision"] == "allow" {
-			q.Status = "allowed"
-			if id, ok := b["serviceId"].(string); ok {
-				if sv, ok := findBy(fixServices, func(sv api.Service) bool { return sv.ID == id }); ok {
-					q.Service = &api.SessionService{ID: sv.ID, Kind: sv.Kind, Name: sv.Name, App: sv.App}
-				}
-			}
-		}
-		writeJSON(w, 200, q)
-	})
 
 	machine := func(r *http.Request) (api.Machine, bool) {
 		// The machine POST /v2/vaults/{id}/machines answers with.

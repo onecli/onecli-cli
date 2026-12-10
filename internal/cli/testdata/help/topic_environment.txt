@@ -51,7 +51,7 @@ Which key a command uses, of the ones this run holds:
                               any call
 
 Which agent session 'status', 'services', 'check' and 'exec' use, first
-match wins ('request' never uses the last one):
+match wins:
 
   1. ONECLI_AGENT_TOKEN    the session whose token it is
   2. ONECLI_RUN_SESSION    the session of the 'onecli run' the command is inside

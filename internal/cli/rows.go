@@ -219,42 +219,6 @@ type startedSessionOut struct {
 	API string `json:"api"`
 }
 
-// accessRequestOut is what a session asked a person for.
-type accessRequestOut struct {
-	ID          string             `json:"id"`
-	VaultID     string             `json:"vault_id"`
-	SessionID   string             `json:"session_id"`
-	SessionName string             `json:"session_name"`
-	Kind        string             `json:"kind"`
-	Service     *sessionServiceOut `json:"service"`
-	Wanted      *string            `json:"wanted"`
-	MoreSeconds *int               `json:"more_seconds"`
-	Reason      *string            `json:"reason"`
-	Status      string             `json:"status"`
-	URL         string             `json:"url"`
-	CreatedAt   string             `json:"created_at"`
-	ExpiresAt   string             `json:"expires_at"`
-	DecidedAt   *string            `json:"decided_at"`
-	// Asks is the request in a few words, for a table.
-	Asks string `json:"asks"`
-}
-
-func toAccessRequestOut(r api.AccessRequest) accessRequestOut {
-	out := accessRequestOut{ID: r.ID, VaultID: r.VaultID, SessionID: r.SessionID, SessionName: r.SessionName,
-		Kind: r.Kind, Wanted: r.Wanted, MoreSeconds: r.MoreSeconds, Reason: r.Reason, Status: r.Status, URL: r.URL,
-		CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, DecidedAt: r.DecidedAt}
-	switch {
-	case r.Service != nil:
-		sv := toSessionServiceOut(*r.Service)
-		out.Service, out.Asks = &sv, sv.Name
-	case r.Wanted != nil:
-		out.Asks = *r.Wanted + " (not in the vault)"
-	case r.MoreSeconds != nil:
-		out.Asks = plainLength(*r.MoreSeconds) + " more"
-	}
-	return out
-}
-
 // deletedOut is the answer to a delete or a revoke.
 type deletedOut struct {
 	ID      string `json:"id"`
