@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.13.0](https://github.com/onecli/onecli-cli/compare/v3.12.0...v3.13.0) (2026-12-10)
+
+
+### Features
+
+* devices, one device key per login, and machine identities ([#175](https://github.com/onecli/onecli-cli/issues/175)) ([cb62621](https://github.com/onecli/onecli-cli/commit/cb62621501e67a0e6ff8039d0531642ab9dde14f))
+
 ## [3.12.0](https://github.com/onecli/onecli-cli/compare/v3.11.0...v3.12.0) (2026-12-10)
 
 
