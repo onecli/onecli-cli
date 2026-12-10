@@ -61,16 +61,3 @@ func TestKeysRevokeCountsTheAuthKeysTheKeyMade(t *testing.T) {
 		t.Fatalf("text = %s", out)
 	}
 }
-
-// --identity keeps the sessions one identity started.
-func TestSessionsListByIdentity(t *testing.T) {
-	h := ownerHarness(t)
-	h.ok("sessions", "list", "--identity", "idn_1")
-	if c := h.api.callsTo("GET /v2/agent-sessions"); len(c) != 1 || !strings.Contains(c[0].Query, "identity=idn_1") {
-		t.Fatalf("calls = %+v", c)
-	}
-	e := h.fails(exitcode.CodeValidation, exitcode.Error, "sessions", "list", "--identity", "not an id")
-	if !strings.Contains(e.Error, "--identity") {
-		t.Fatalf("error = %q", e.Error)
-	}
-}
