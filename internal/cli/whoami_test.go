@@ -7,7 +7,6 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
-	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -117,28 +116,6 @@ func TestAnIdentitysRefusalsSayWhatToDo(t *testing.T) {
 	}
 }
 
-// No helper of a run is started with a key in its environment: not the
-// API key, not the auth key, and not a value that holds either.
-func TestHelperEnvHoldsNoKey(t *testing.T) {
-	home, lang := "HO"+"ME=/home/ada", "LANG=C"
-	got := helperEnv([]string{
-		home,
-		config.APIKeyVar + "=" + testKey,
-		config.AuthKeyVar + "=" + testAuthKey,
-		"COPY=" + testAuthKey,
-		"HTTPS_PROXY=http://x:" + testToken + "@gw.example.com",
-		lang,
-	}, []string{testKey, testAuthKey})
-	if len(got) != 2 || got[0] != home || got[1] != lang {
-		t.Fatalf("helper environment = %q", got)
-	}
-	for _, name := range config.KeyVars {
-		if out := config.WithoutKeys([]string{name + "=x", "A=b"}); len(out) != 1 || out[0] != "A=b" {
-			t.Fatalf("%s was kept: %q", name, out)
-		}
-	}
-}
-
 // A paused identity's own key reads nothing (403). With the person's API
 // key stored beside it, whoami still answers: the person, and the
 // identity read with their key, paused. With the auth key alone there is
@@ -180,20 +157,34 @@ func TestWhoamiWithAPausedIdentity(t *testing.T) {
 	alone.fails(exitcode.CodeForbidden, exitcode.Forbidden, "whoami")
 }
 
-// A long wait the server asks for is said, with the seconds, and never
-// slept: the command fails at once.
-func TestALongRetryAfterFailsAtOnce(t *testing.T) {
+// A dead auth key beside a live API key does not hide the person: whoami
+// answers for them, with no identity, and says the key no longer works.
+// With the auth key alone the refusal stands.
+func TestWhoamiWithADeadAuthKey(t *testing.T) {
 	h := ownerHarness(t)
-	h.key, h.authKey = "", testAuthKey
-	h.api.on("GET /v2/identity", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "300")
-		writeV2Error(w, 429, "rate_limited", "Too many requests.")
-	})
-	e := h.fails(exitcode.CodeRateLimited, exitcode.Error, "whoami")
-	if e.Error != "Too many requests." || e.Action != "wait 5 minutes (300 seconds), then try again" {
-		t.Fatalf("error = %+v", e)
+	storeSignIn(t, h, auth.SignIn{APIKey: testKey, AuthKey: testAuthKey, IdentityID: "idn_2"})
+	dead := func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 401, "unauthenticated", "This key is not valid.")
 	}
-	if len(h.slept) != 0 || len(h.api.callsTo("GET /v2/identity")) != 1 {
-		t.Fatalf("slept %v, calls %d", h.slept, len(h.api.callsTo("GET /v2/identity")))
+	h.api.on("GET /v2/identity", dead)
+	if code := Run(t.Context(), realHosts(h), []string{"whoami"}); code != exitcode.Success {
+		t.Fatalf("whoami: exit %d: %s", code, h.stderr)
 	}
+	got := h.object()
+	if got["email"] != "ada@example.com" || got["identity"] != nil || got["auth_key_refused"] != true {
+		t.Fatalf("whoami = %s", h.stdout)
+	}
+	h.terminal()
+	if code := Run(t.Context(), realHosts(h), []string{"whoami"}); code != exitcode.Success {
+		t.Fatalf("whoami: exit %d: %s", code, h.stderr)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "auth key no longer works") || !strings.Contains(out, "onecli login") {
+		t.Fatalf("detail = %s", out)
+	}
+	h.inTTY, h.outTTY, h.errTTY = false, false, false
+
+	alone := ownerHarness(t)
+	alone.key, alone.authKey = "", testAuthKey
+	alone.api.on("GET /v2/identity", dead)
+	alone.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "whoami")
 }

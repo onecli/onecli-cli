@@ -5,7 +5,9 @@ it can start agent sessions on.
 
 A paused identity's auth key is refused. With your API key stored beside
 it, whoami still answers, with identity.paused true and how to turn the
-identity on. With the auth key alone it fails with FORBIDDEN.
+identity on. With the auth key alone it fails with FORBIDDEN. An auth key
+that no longer works beside your API key reads auth_key_refused true and
+identity null: 'onecli login' gives this computer an identity again.
 
 Usage:
   onecli whoami [flags]

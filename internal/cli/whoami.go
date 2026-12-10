@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
@@ -22,6 +23,10 @@ type whoamiResult struct {
 	// signed in: a person lists theirs with 'onecli vaults list'.
 	Vaults []vaultRefOut `json:"vaults,omitempty"`
 	API    string        `json:"api"`
+	// AuthKeyRefused says the stored auth key no longer works (the
+	// computer was removed, or the key revoked or run out), read beside a
+	// person whose API key still does. Identity is then null.
+	AuthKeyRefused bool `json:"auth_key_refused,omitempty"`
 }
 
 // whoamiPerson is the person of the API key. Name is null for a person
@@ -70,6 +75,10 @@ var whoamiPersonView = output.Detail(
 	output.Column{Title: "API", Key: "api"},
 ).Footer(func(v any, st output.Style) string {
 	r, _ := v.(whoamiResult)
+	if r.AuthKeyRefused {
+		return st.Yellow("This computer's auth key no longer works: it starts agent sessions as you, with your API key. "+
+			"To make it an identity again: onecli login") + "\n"
+	}
 	if r.Identity == nil || !r.Identity.Paused {
 		return ""
 	}
@@ -110,7 +119,9 @@ it can start agent sessions on.
 
 A paused identity's auth key is refused. With your API key stored beside
 it, whoami still answers, with identity.paused true and how to turn the
-identity on. With the auth key alone it fails with FORBIDDEN.`,
+identity on. With the auth key alone it fails with FORBIDDEN. An auth key
+that no longer works beside your API key reads auth_key_refused true and
+identity null: 'onecli login' gives this computer an identity again.`,
 		Example: `  onecli whoami
   onecli whoami --fields email
   onecli whoami --fields identity`,
@@ -162,6 +173,9 @@ func (f *Factory) whoami(ctx context.Context) error {
 				return ownerFail(err)
 			}
 			res.Identity = paused
+		case api.IsStatus(err, http.StatusUnauthorized) && in.APIKey != "":
+			// The auth key is dead. The person's part was read: say both.
+			res.AuthKeyRefused = true
 		default:
 			return ownerFail(err)
 		}
