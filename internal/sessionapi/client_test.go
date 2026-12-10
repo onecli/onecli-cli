@@ -95,16 +95,6 @@ func TestSessionCallsUseTheV2Routes(t *testing.T) {
 			func(c *Client) error { _, err := c.CheckCall(ctx, token, "GET", "https://a.example/x"); return err },
 			`{"method":"GET","url":"https://a.example/x"}`},
 		{"end", "DELETE /v2/agent-sessions/me", "", func(c *Client) error { return c.End(ctx, token) }, ""},
-		{"ask for a service", "POST /v2/access-requests", `{"id":"req_1"}`,
-			func(c *Client) error {
-				_, err := c.RequestAccess(ctx, token, Ask{Service: "github", Reason: "to open a PR"})
-				return err
-			}, `{"service":"github","reason":"to open a PR"}`},
-		{"ask for time", "POST /v2/access-requests", `{"id":"req_1"}`,
-			func(c *Client) error { _, err := c.RequestAccess(ctx, token, Ask{MoreSeconds: 7200}); return err },
-			`{"moreSeconds":7200}`},
-		{"read a request", "GET /v2/access-requests/req_1", `{"id":"req_1","status":"pending"}`,
-			func(c *Client) error { _, err := c.AccessRequest(ctx, token, "req_1"); return err }, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

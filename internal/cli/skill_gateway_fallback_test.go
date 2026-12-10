@@ -30,8 +30,8 @@ import (
 // cloud repo, write it over skill_gateway_fallback.md unchanged, and put
 // its sha256 and the cloud commit below.
 const (
-	gatewaySkillSource = "onecli-cloud dc1846df2, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
-	gatewaySkillSHA256 = "58c5a451b1fe90775ea44a55b1b99e8733b8f91f2241f1195bee84c7bc843243"
+	gatewaySkillSource = "onecli-cloud efa94b550, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
+	gatewaySkillSHA256 = "8dc23d85f263b6e8a967d38054be1b732d3b5860845814a0a05612aea86faa1f"
 )
 
 func TestGatewaySkillFallbackIsTheServersText(t *testing.T) {
@@ -52,8 +52,7 @@ func TestGatewaySkillFallbackSaysTheRules(t *testing.T) {
 		`open "<url>"`,
 		`xdg-open "<url>"`,
 		`start "" "<url>"`,
-		"`request_command`",
-		"`onecli request --more-time 2h`",
+		"You cannot ask for more.",
 		"`not_in_session`",
 		"`no_service`",
 		"`multiple_services`",
@@ -68,9 +67,9 @@ func TestGatewaySkillFallbackSaysTheRules(t *testing.T) {
 			t.Errorf("the gateway skill is missing %q", want)
 		}
 	}
-	// And what it must never say: an unquoted link, or an agent answering
-	// a request itself.
-	for _, gone := range []string{"`open <url>`", "onecli requests allow", "onecli requests deny", "\u2014"} {
+	// And what it must never say: an unquoted link, or a command that
+	// asks for more.
+	for _, gone := range []string{"`open <url>`", "request_command", "onecli request", "\u2014"} {
 		if strings.Contains(gatewaySkillFallback, gone) {
 			t.Errorf("the gateway skill still has %q", gone)
 		}

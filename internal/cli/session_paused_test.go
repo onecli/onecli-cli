@@ -36,7 +36,6 @@ func TestAPausedSessionInItsOwnPlaceIsNeverToldToConnect(t *testing.T) {
 		{name: "status", args: []string{"status"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
 		{name: "services", args: []string{"services"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
 		{name: "check", args: []string{"check", "GET", "https://api.github.com/user"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
-		{name: "request", args: []string{"request", "svc_2", "--no-wait"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
 		{name: "disconnect", args: []string{"disconnect"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
 		{name: "connect with another token", args: []string{"connect", "--token", "-"}, stdin: "oc_agent_other_token_0000000000000000\n",
 			code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
@@ -49,7 +48,7 @@ func TestAPausedSessionInItsOwnPlaceIsNeverToldToConnect(t *testing.T) {
 			h := newHarness(t)
 			h.in = tc.stdin
 			for _, route := range []string{"GET /v2/agent-sessions/me", "DELETE /v2/agent-sessions/me", "GET /v2/agent-sessions/me/services",
-				routeCheck, routeAsk} {
+				routeCheck} {
 				h.api.on(route, pausedAnswerFor)
 			}
 			e := h.fails(tc.code, tc.exit, tc.args...)

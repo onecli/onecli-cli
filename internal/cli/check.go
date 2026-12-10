@@ -26,8 +26,7 @@ func checkMethodOK(m string) bool {
 	return true
 }
 
-var checkView = output.Message(func(r checkResult, st output.Style) string {
-	c := r.Check
+var checkView = output.Message(func(c sessionapi.Check, st output.Style) string {
 	decision := c.Decision
 	switch decision {
 	case "allowed":
@@ -48,34 +47,8 @@ var checkView = output.Message(func(r checkResult, st output.Style) string {
 	if c.Rule != nil {
 		b.WriteString(st.Dim("Rule:    ") + " " + c.Rule.Name + "\n")
 	}
-	if next := checkNext(c); next != "" {
-		b.WriteString(st.Dim("Next:    ") + " " + next + "\n")
-	}
 	return b.String()
 })
-
-// notInSession is the code of a call the vault has a service for and
-// this session does not list.
-const notInSession = "not_in_session"
-
-// checkNext is the command to run after a check that found a service
-// outside the session: ask a person for it. No other answer has one. A
-// service that is in the session and that the vault withholds, with no
-// permission set (permission_not_set) or set to never (permission_never),
-// is not something to ask for: the reason says only a person can change it.
-func checkNext(c sessionapi.Check) string {
-	if c.Code != nil && *c.Code == notInSession && c.Service != nil {
-		return "onecli request " + c.Service.ID
-	}
-	return ""
-}
-
-// checkResult is what `onecli check` prints: the server's answer, and
-// the command to run next when there is one.
-type checkResult struct {
-	sessionapi.Check
-	Next string `json:"next,omitempty"`
-}
 
 func newCheckCmd(f *Factory) *cobra.Command {
 	var vault string
@@ -86,8 +59,8 @@ func newCheckCmd(f *Factory) *cobra.Command {
 			"person's approval, or refused, and by which rule. Nothing is sent.\n" +
 			"An unknown answer is never an allow: the command then fails.\n\n" +
 			"When the vault has a service for the call and this session does not\n" +
-			"list it, the answer is no_service with the code not_in_session and\n" +
-			"the command that asks for it.\n" +
+			"list it, the answer is no_service with the code not_in_session. A\n" +
+			"person can add the service on the session's page.\n" +
 			"When the session lists the service and the vault does not give it to\n" +
 			"agents, the answer is no_service with the code permission_not_set\n" +
 			"(nobody set what agents may do with it) or permission_never (it is set\n" +
@@ -121,11 +94,10 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault string) err
 		return err
 	}
 	got, err := a.client.CheckCall(ctx, a.token, strings.ToUpper(method), rawURL)
-	res := checkResult{Check: got, Next: checkNext(got)}
 	if errors.Is(err, sessionapi.ErrUnknown) {
 		// Print the answer, and still fail: unknown is never allowed.
-		_ = f.Printer().Print(res, checkView)
-		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: res.Reason,
+		_ = f.Printer().Print(got, checkView)
+		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: got.Reason,
 			action: "the gateway could not answer the check, so nothing is known: the real call still decides. Try the check again later"}
 	}
 	if err != nil {
@@ -134,5 +106,5 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault string) err
 		}
 		return sessionFail(err)
 	}
-	return f.Printer().Print(res, checkView)
+	return f.Printer().Print(got, checkView)
 }

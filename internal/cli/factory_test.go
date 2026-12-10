@@ -134,8 +134,6 @@ func TestManagingNeedsAnAPIKey(t *testing.T) {
 		{"machines", "create", "--vault", "Team", "--name", "X"},
 		{"machines", "keys", "create", "mch_1", "--name", "X"},
 		{"machines", "delete", "mch_1", "--yes"},
-		{"requests", "list"},
-		{"requests", "deny", "req_1"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
 		{"demo", "status"},

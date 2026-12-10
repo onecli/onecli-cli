@@ -73,7 +73,7 @@ API's own host. Where this place reaches the gateway somewhere else, say
 so: --gateway <host:port>, the host a name or an IPv4 address.
 
 Inside 'onecli run' it is refused: the run has its own agent session.
-There, 'onecli request' asks your person for another service.`,
+For another service, ask your person to add it on the session's page.`,
 		Example: `  # Ask your person: prints a link and a code, then waits
   onecli connect
 
@@ -164,7 +164,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if insideRun() {
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
 			msg:    "this is already inside onecli run, which has its own agent session",
-			action: "to use another service, ask your person: onecli request <service>. If the run's session is over, " + actionRunAgain}
+			action: "to use another service, ask your person to add it on the session's page. If the run's session is over, " + actionRunAgain}
 	}
 	if err := checkSessionName(o.Name); err != nil {
 		return err

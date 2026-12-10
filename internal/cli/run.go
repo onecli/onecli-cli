@@ -99,7 +99,7 @@ auth key of a machine of the vault ('onecli machines create'), and
 
 The agent's proxy is a local one that adds the session's token; the agent
 never holds it, and never a key of yours: not the auth key, not the API
-key. Its own 'onecli status', 'services', 'check', 'request' and 'exec'
+key. Its own 'onecli status', 'services', 'check' and 'exec'
 speak for this run's session, through the same local proxy.
 
 A program in the run that uses a OneCLI SDK: the agent holds no token

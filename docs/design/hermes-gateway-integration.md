@@ -131,7 +131,7 @@ User: "check my Gmail"
   → Agent writes an "onecli-managed" stub at <PATH>, retries → AUTHENTICATED
   → google_api.py (httplib2) → proxy via https_proxy; CA trusted via the shim
   → Gateway injects the real OAuth token → Gmail responds
-  (If the session has no service for it: the gateway answers with a code and a request_command or a link, and the agent follows it)
+  (If the session has no service for it: the gateway answers with a code and a link, and the agent shows the link to its person)
 ```
 
 ## Files changed (onecli-cli)

@@ -4,8 +4,8 @@ the token.
 
 A session lives until its end date, or until someone ends it. An ended
 session never comes back: start a new one. While it lives you can rename
-it, move its end date, and add or remove services. Its agent can only ask
-for those (see 'onecli requests').
+it, move its end date, and add or remove services. Its agent cannot ask
+for more: it tells its person.
 
 A session is started by an identity (a device signed in with 'onecli
 login', or the machine an auth key is of) or by a person's API

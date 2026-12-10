@@ -18,7 +18,6 @@ func TestCheck(t *testing.T) {
 		decision          string
 		code              string
 		refusal           string
-		next              string
 		noCall            bool
 	}{
 		{name: "allowed", method: "get", url: "https://api.github.com/user", decision: "allowed"},
@@ -30,7 +29,7 @@ func TestCheck(t *testing.T) {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, 200, map[string]any{"decision": "no_service", "service": map[string]any{"id": "svc_2"},
 					"reason": "The vault has a service for this host, and this session does not include it.", "code": "not_in_session"})
-			}, decision: "no_service", refusal: "not_in_session", next: "onecli request svc_2"},
+			}, decision: "no_service", refusal: "not_in_session"},
 		{name: "in the session with no permission set: nothing to ask for", method: "GET", url: "https://api.resend.com/emails",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, 200, map[string]any{"decision": "no_service", "service": map[string]any{"id": "svc_3", "kind": "api_key"},
@@ -88,8 +87,8 @@ func TestCheck(t *testing.T) {
 				if got, _ := res["code"].(string); got != tc.refusal {
 					t.Fatalf("code = %q, want %q", got, tc.refusal)
 				}
-				if got, _ := res["next"].(string); got != tc.next {
-					t.Fatalf("next = %q, want %q", got, tc.next)
+				if _, ok := res["next"]; ok {
+					t.Fatalf("the answer has a next command: %v", res)
 				}
 			}
 			calls := h.api.callsTo(routeCheck)

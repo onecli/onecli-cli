@@ -401,7 +401,7 @@ func TestAnAgentEnvWithNoTokenIsNoSession(t *testing.T) {
 	}
 	h := newHarness(t)
 	for _, args := range [][]string{{"status"}, {"services"}, {"check", "GET", "https://api.github.com/user"},
-		{"request", "github"}, {"exec", "--", "true"}, {"attach", "claude"}} {
+		{"exec", "--", "true"}, {"attach", "claude"}} {
 		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
 		if !strings.Contains(e.Error, "holds no session token") || !strings.Contains(e.Action, "onecli connect") {
 			t.Fatalf("%v: %+v", args, e)

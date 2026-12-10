@@ -71,7 +71,6 @@ An agent, where it runs:
 onecli connect                       # prints a link and a code, then waits
 onecli services                      # what this session can use (never a value)
 onecli exec -- curl https://api.github.com/user
-onecli request github                # ask your person for a service it lacks
 ```
 
 You open the link, pick the vault, the services and the end date, and the
@@ -101,9 +100,7 @@ onecli connect                   Start an agent session here
 onecli status                    Show this agent session
 onecli services                  List the services this session can use
 onecli check <method> <url>      Ask what a call would do, without sending it
-onecli request <service>         Ask your person for a service, or for more time
 onecli exec -- <command>         Run one command through the gateway (an agent runs this)
-onecli run -- <command>          Start an agent through the gateway (a person runs this)
 onecli attach [<agent>]          Add the OneCLI skill and proxy settings to an agent
 onecli disconnect                End this agent session
 ```
@@ -119,9 +116,9 @@ all the vault's services or the ones `--services` names. The agent it
 starts gets a local proxy and a local address for its own `onecli`
 commands (`ONECLI_RUN_SESSION`): never the session's token, and never a
 key: not the auth key, not the API key. Inside the run, `onecli status`,
-`services`, `check`, `request` and `exec` speak for that run's session.
-`onecli connect` is refused there: the run has its own agent session,
-and `onecli request` asks your person for another service.
+`services`, `check` and `exec` speak for that run's session.
+`onecli connect` is refused there: the run has its own agent session.
+For another service, you add it on the session's page.
 
 Inside `onecli run` the agent holds no token, so the session part of a
 OneCLI SDK cannot be used there: use the onecli commands. Under
@@ -140,15 +137,19 @@ through that port.
 
 With `--enforce` over an agent session this place already holds (after
 `onecli connect`), the agent's own `onecli` commands (`status`,
-`services`, `check`, `request`) cannot reach a OneCLI API at this
+`services`, `check`) cannot reach a OneCLI API at this
 machine's own address. Its calls through the gateway work.
 
-**Device commands** start agent sessions. They use this device's sign-in
-(`onecli login`), or a machine's auth key in `ONECLI_AUTH_KEY`:
+**Sign in**, once per device or machine:
 
 ```
 onecli login | logout | whoami
-onecli devices list | rename <device> <name> | sign-out <device>
+```
+
+**Start agents**, with this device's sign-in (`onecli login`), or a
+machine's auth key in `ONECLI_AUTH_KEY`:
+
+```
 onecli run -- <command>
 onecli sessions list | get | create | rename | extend | end
 onecli sessions services add <session> <service> | remove <session> <service>
@@ -161,7 +162,7 @@ onecli vaults list | get | create | rename | delete | use
 onecli vaults services list | get | add | rename | move | delete
 onecli machines list --vault <vault> | get | create | update | pause | resume | delete
 onecli machines keys list <machine> | create <machine> | revoke <machine> <key>
-onecli requests list | allow | deny
+onecli devices list | rename <device> <name> | sign-out <device>
 onecli keys list | get | revoke
 ```
 
@@ -240,14 +241,9 @@ onecli sessions services remove <session> github
 onecli sessions end <session>
 ```
 
-An agent that needs a service its session lacks, or more time, asks with
-`onecli request`. It waits for your answer:
-
-```bash
-onecli requests list
-onecli requests allow <request>
-onecli requests deny <request>
-```
+An agent cannot ask for more. When its session lacks a service, or its
+time runs out, it tells you: add the service (above, or on the session's
+page), or start a new session.
 
 ## Adding a key
 

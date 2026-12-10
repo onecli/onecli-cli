@@ -21,7 +21,6 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 		{"sessions", "list"},
 		{"sessions", "end", "ses_1", "--yes"},
 		{"sessions", "create", "--vault", "Team", "--services", "all"},
-		{"requests", "list"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
 		{"demo", "start"},

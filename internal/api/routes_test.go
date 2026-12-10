@@ -86,16 +86,6 @@ func TestOwnerCallsUseTheV2Routes(t *testing.T) {
 		{"end session", "DELETE /v2/agent-sessions/a1", func(c *Client) error { return c.EndSession(ctx, "a1") }, ""},
 		{"add service to session", "PUT /v2/agent-sessions/a1/services/s1", func(c *Client) error { return c.AddSessionService(ctx, "a1", "s1") }, ""},
 		{"remove service from session", "DELETE /v2/agent-sessions/a1/services/s1", func(c *Client) error { return c.RemoveSessionService(ctx, "a1", "s1") }, ""},
-		{"requests", "GET /v2/access-requests", func(c *Client) error { _, err := c.AccessRequests(ctx, nil); return err }, ""},
-		{"request", "GET /v2/access-requests/r1", func(c *Client) error { _, err := c.AccessRequest(ctx, "r1"); return err }, ""},
-		{"allow request", "PATCH /v2/access-requests/r1", func(c *Client) error {
-			_, err := c.DecideAccessRequest(ctx, "r1", Decision{Decision: "allow", ServiceID: "s1"})
-			return err
-		}, `{"decision":"allow","serviceId":"s1"}`},
-		{"deny request", "PATCH /v2/access-requests/r1", func(c *Client) error {
-			_, err := c.DecideAccessRequest(ctx, "r1", Decision{Decision: "deny"})
-			return err
-		}, `{"decision":"deny"}`},
 		{"keys", "GET /v2/keys", func(c *Client) error { _, err := c.Keys(ctx); return err }, ""},
 		{"key", "GET /v2/keys/k1", func(c *Client) error { _, err := c.Key(ctx, "k1"); return err }, ""},
 		{"revoke key", "DELETE /v2/keys/k1", func(c *Client) error { return c.RevokeKey(ctx, "k1", false) }, ""},

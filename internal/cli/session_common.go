@@ -21,9 +21,6 @@ import (
 // The server's limits on a session's life.
 const (
 	minSessionLife = 5 * time.Minute
-	// minMoreTime is the least an access request may ask a session's end
-	// to move forward by.
-	minMoreTime    = time.Minute
 	maxSessionLife = 90 * 24 * time.Hour
 )
 
@@ -305,23 +302,11 @@ func plainLength(seconds int) string {
 	return strconv.Itoa(n) + " " + unit
 }
 
-// resolveService finds the service of a vault ref names: its id, else its
-// exact name, else its app or one of its hosts when exactly one service
-// has it. Never a guess: a word several services share is an error that
-// lists them.
-func resolveService(ctx context.Context, client *api.Client, vaultID, ref string) (api.Service, error) {
-	if ref == "" || validate.NoControlChars(ref) != nil || len(ref) > 255 {
-		return api.Service{}, validationErr("invalid service: give its id, its exact name, or an app or a host")
-	}
-	services, err := client.Services(ctx, vaultID)
-	if err != nil {
-		return api.Service{}, ownerFail(err)
-	}
-	return pickService(services, ref)
-}
-
-// resolveServiceIDs is resolveService for a list, with one read of the
-// vault's services. The ids come back in the order given, each once.
+// resolveServiceIDs finds the services of a vault refs name, each by its
+// id, else its exact name, else its app or one of its hosts when exactly
+// one service has it, with one read of the vault's services. Never a
+// guess: a word several services share is an error that lists them. The
+// ids come back in the order given, each once.
 func resolveServiceIDs(ctx context.Context, client *api.Client, vaultID string, refs []string) ([]string, error) {
 	services, err := client.Services(ctx, vaultID)
 	if err != nil {

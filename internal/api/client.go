@@ -1,6 +1,6 @@
 // Package api is the client for the calls a key makes to the OneCLI API:
 // sign-in, the /v2 routes of a person's API key (vaults, services,
-// identities, agent sessions, access requests, keys) and of an identity's
+// identities, agent sessions, keys) and of an identity's
 // auth key (starting agent sessions), and the few /v1 routes `onecli run`
 // still reads. An agent's own calls go through package sessionapi.
 package api
