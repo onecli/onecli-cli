@@ -129,7 +129,7 @@ func TestIdentitiesCreateRefusals(t *testing.T) {
 	h.mustNotContain(authKeyCanary)
 
 	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "identities", "create", "--vault", "Team", "--name", "ci-runner")
-	if !strings.Contains(e.Action, "another name") {
+	if e.Action != identityNameTaken {
 		t.Fatalf("action = %q", e.Action)
 	}
 	if c := h.api.callsTo("POST /v2/identities/idn_new/auth-keys"); len(c) != 0 {
@@ -277,6 +277,23 @@ func TestIdentityKeys(t *testing.T) {
 	// The key is never an argument.
 	h.fails(exitcode.CodeUsage, exitcode.Error, "identities", "keys", "create", "idn_1", testVaultAuthKey, "--name", "x")
 	h.mustNotContain(testVaultAuthKey)
+}
+
+// A taken name says what holds it: an identity's name is one among its
+// vault's or its person's identities, an auth key's among its identity's.
+func TestATakenNameSaysWhatHoldsIt(t *testing.T) {
+	h := ownerHarness(t)
+	taken := func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 409, "conflict", "The name is taken.", map[string]string{"issue": issueNameTaken})
+	}
+	h.api.on("PATCH /v2/identities/idn_2", taken)
+	h.api.on("POST /v2/identities/idn_1/auth-keys", taken)
+	if e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "identities", "update", "idn_2", "--name", "grace-laptop"); e.Action != identityNameTaken {
+		t.Fatalf("rename action = %q", e.Action)
+	}
+	if e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "identities", "keys", "create", "idn_1", "--name", "nightly"); e.Action != authKeyNameTaken {
+		t.Fatalf("key action = %q", e.Action)
+	}
 }
 
 func TestIdentityKeysRevoke(t *testing.T) {

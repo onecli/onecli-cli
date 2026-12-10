@@ -47,7 +47,7 @@ func keepKeyOutOfProcessEnv() {
 		config.TakeKeysFromEnv(takeHandedKeys(fd))
 		return
 	}
-	defer config.TakeKeysFromEnv(nil)
+	defer config.TakeKeysFromEnv(nil, nil)
 	keys := map[string]string{}
 	for _, name := range config.KeyVars {
 		if v := os.Getenv(name); v != "" {
@@ -108,18 +108,16 @@ func restartWithoutKeys(keys map[string]string) error {
 }
 
 // takeHandedKeys reads the keys from the descriptor fd names and closes
-// it. Keys that could not be read are said, and the run then has no
-// sign-in at all (lostEnvKeys): the keys it was given are the whole
-// sign-in, and a stored one never stands in for them.
-func takeHandedKeys(fd string) map[string]string {
+// it. Keys that could not be read are said, and returned as lost: the run
+// then has no sign-in at all (config.EnvKeysLost).
+func takeHandedKeys(fd string) (map[string]string, error) {
 	keys, err := readHandedKeys(fd)
 	if err != nil {
-		lostEnvKeys = err.Error()
 		fmt.Fprintln(os.Stderr, "onecli: warning: could not read the key back after taking it out of the environment ("+
 			err.Error()+"): this run has no key, and uses no stored one")
-		return nil
+		return nil, err
 	}
-	return keys
+	return keys, nil
 }
 
 // readHandedKeys reads the keys from the descriptor fd names and closes

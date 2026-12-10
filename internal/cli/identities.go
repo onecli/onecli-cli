@@ -328,7 +328,7 @@ makes it, on that computer.
 			}
 			made, err := client.CreateIdentity(ctx, vaultID, in)
 			if err != nil {
-				return identityNameFail(err)
+				return nameFail(err, identityNameTaken)
 			}
 			k, err := f.makeAuthKey(ctx, client, made.ID, key)
 			if err != nil {
@@ -357,12 +357,21 @@ makes it, on that computer.
 	return cmd
 }
 
-// identityNameFail is ownerFail for a name a person chose: a taken one
-// says what to do about it.
-func identityNameFail(err error) error {
+// The next step when a name a person chose is taken, by what was named.
+const (
+	// identityNameTaken: an identity's name is one among its owner's live
+	// identities, the vault's or the person's.
+	identityNameTaken = "pick another name: another live identity of its vault, or of its person, has this one"
+	// authKeyNameTaken: an auth key's name is one among its identity's.
+	authKeyNameTaken = "pick another name: another live auth key of this identity has this one"
+)
+
+// nameFail is ownerFail for a name a person chose: a taken one says what
+// to do about it (action).
+func nameFail(err error, action string) error {
 	fail := ownerFail(err)
 	if ce, ok := errors.AsType[*cliError](fail); ok && nameTaken(err) {
-		ce.action = "pick another name: a live identity of the vault, or a live auth key of the identity, has this one"
+		ce.action = action
 	}
 	return fail
 }
@@ -449,7 +458,7 @@ func changeIdentity(cmd *cobra.Command, f *Factory, id string, change api.Identi
 	}
 	i, err := client.ChangeIdentity(cmd.Context(), id, change)
 	if err != nil {
-		return identityNameFail(err)
+		return nameFail(err, identityNameTaken)
 	}
 	return f.Printer().Print(toIdentityOut(i), view)
 }
@@ -582,7 +591,7 @@ half way, list the keys and revoke one you do not hold.`,
 			}
 			k, err := f.makeAuthKey(cmd.Context(), client, id, in)
 			if err != nil {
-				return identityNameFail(err)
+				return nameFail(err, authKeyNameTaken)
 			}
 			return f.Printer().Print(k, createdAuthKeyView)
 		},
@@ -620,14 +629,13 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			if err != nil {
 				return err
 			}
-			path := "/v2/identities/" + id + "/auth-keys/" + keyID
 			outcome := "It starts nothing from now on. The agent sessions it started go on."
 			if endSessions {
-				path += "?endSessions=true"
 				outcome = "It starts nothing from now on, and the agent sessions it started end."
 			}
 			if dryRun {
-				return f.Printer().DryRun("Would revoke the auth key", map[string]any{"method": "DELETE", "path": path})
+				return f.Printer().DryRun("Would revoke the auth key", map[string]any{"method": "DELETE",
+					"path": api.RevokeAuthKeyPath(id, keyID, endSessions)})
 			}
 			if err := f.confirmNamed(yes, "Revoke", "auth key", keyID, outcome, func() (string, error) {
 				keys, err := client.AuthKeys(cmd.Context(), id)

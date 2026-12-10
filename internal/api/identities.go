@@ -6,9 +6,6 @@ import (
 	"net/url"
 )
 
-// authKeyPrefix starts an identity's auth key.
-const authKeyPrefix = "oc_auth_"
-
 // The two kinds of identity: one a vault owns (a CI job, a server), and a
 // person's computer, which onecli login makes.
 const (
@@ -172,11 +169,16 @@ func (c *Client) CreateAuthKey(ctx context.Context, identityID string, in NewAut
 // RevokeAuthKey turns an auth key off for good. The agent sessions it
 // started go on, unless endSessions is set.
 func (c *Client) RevokeAuthKey(ctx context.Context, identityID, keyID string, endSessions bool) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: RevokeAuthKeyPath(identityID, keyID, endSessions)}, nil)
+}
+
+// RevokeAuthKeyPath is the path RevokeAuthKey calls.
+func RevokeAuthKeyPath(identityID, keyID string, endSessions bool) string {
 	path := "/v2/identities/" + esc(identityID) + "/auth-keys/" + esc(keyID)
 	if endSessions {
 		path += "?endSessions=true"
 	}
-	return c.do(ctx, request{method: http.MethodDelete, path: path}, nil)
+	return path
 }
 
 // Self reads the identity of the auth key the client calls with.

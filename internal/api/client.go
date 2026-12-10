@@ -29,6 +29,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // Client calls the OneCLI API with a key (a person's API key or an
@@ -370,7 +371,7 @@ func (c *Client) sendOnce(ctx context.Context, r request, accept string, payload
 	}
 	if resp.StatusCode >= 400 {
 		e := parseAPIError(resp.StatusCode, data)
-		e.AuthKey = strings.HasPrefix(c.apiKey, authKeyPrefix)
+		e.AuthKey = strings.HasPrefix(c.apiKey, validate.AuthKeyPrefix)
 		if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
 			e.RetryAfter = n
 		}

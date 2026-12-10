@@ -67,12 +67,16 @@ func URL(u string) error {
 	return nil
 }
 
-// The prefixes of the keys a computer may hold. A session's token has its
-// own (sessionenv.TokenPrefix) and is never taken as either.
+// The prefixes of the keys a computer may hold, each <prefix><id>_<secret>.
+// A session's token has its own (sessionenv.TokenPrefix) and is never
+// taken as either. A new kind of key is added here and nowhere else.
 const (
-	apiKeyPrefix  = "oc_key_"
-	authKeyPrefix = "oc_auth_"
+	APIKeyPrefix  = "oc_key_"
+	AuthKeyPrefix = "oc_auth_"
 )
+
+// KeyPrefixes are the prefixes of every key a computer may hold.
+var KeyPrefixes = [...]string{APIKeyPrefix, AuthKeyPrefix}
 
 // APIKey validates that a string looks like a person's API key: oc_key_,
 // or one of the two shapes made before keys had an id, which the server
@@ -81,10 +85,10 @@ func APIKey(key string) error {
 	if err := keyText(key); err != nil {
 		return err
 	}
-	if strings.HasPrefix(key, apiKeyPrefix) || olderAPIKey(key) {
+	if strings.HasPrefix(key, APIKeyPrefix) || olderAPIKey(key) {
 		return nil
 	}
-	return fmt.Errorf("must start with '%s'", apiKeyPrefix)
+	return fmt.Errorf("must start with '%s'", APIKeyPrefix)
 }
 
 // AuthKey validates that a string looks like an identity's auth key.
@@ -92,8 +96,8 @@ func AuthKey(key string) error {
 	if err := keyText(key); err != nil {
 		return err
 	}
-	if !strings.HasPrefix(key, authKeyPrefix) {
-		return fmt.Errorf("must start with '%s'", authKeyPrefix)
+	if !strings.HasPrefix(key, AuthKeyPrefix) {
+		return fmt.Errorf("must start with '%s'", AuthKeyPrefix)
 	}
 	return nil
 }

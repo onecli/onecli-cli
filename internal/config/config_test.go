@@ -256,8 +256,8 @@ func TestAPIHostNamed(t *testing.T) {
 func TestTakeKeysFromEnvMovesThemToMemory(t *testing.T) {
 	t.Setenv(APIKeyVar, "oc_key_in_the_env")
 	t.Setenv(AuthKeyVar, "")
-	t.Cleanup(func() { TakeKeysFromEnv(nil) })
-	TakeKeysFromEnv(map[string]string{AuthKeyVar: "oc_auth_handed_over", "OTHER": "not a key"})
+	t.Cleanup(func() { TakeKeysFromEnv(nil, nil) })
+	TakeKeysFromEnv(map[string]string{AuthKeyVar: "oc_auth_handed_over", "OTHER": "not a key"}, nil)
 	for _, name := range KeyVars {
 		if _, set := os.LookupEnv(name); set {
 			t.Errorf("%s is still in the environment", name)
@@ -269,6 +269,28 @@ func TestTakeKeysFromEnvMovesThemToMemory(t *testing.T) {
 	t.Setenv(APIKeyVar, "oc_key_set_since")
 	if got := APIKeyFromEnv(); got != "oc_key_set_since" {
 		t.Errorf("a variable set since does not win: %q", got)
+	}
+	if got := EnvKeysLost(); got != "" {
+		t.Errorf("keys that were taken read as lost: %q", got)
+	}
+}
+
+// Keys that could not be read back are said as lost, with the reason, and
+// none is held. Taking them again clears it.
+func TestTakeKeysFromEnvSaysKeysItLost(t *testing.T) {
+	t.Setenv(APIKeyVar, "")
+	t.Setenv(AuthKeyVar, "")
+	t.Cleanup(func() { TakeKeysFromEnv(nil, nil) })
+	TakeKeysFromEnv(nil, errors.New("nothing was handed over"))
+	if got := EnvKeysLost(); got != "nothing was handed over" {
+		t.Fatalf("EnvKeysLost = %q", got)
+	}
+	if APIKeyFromEnv() != "" || AuthKeyFromEnv() != "" {
+		t.Fatal("a key is held though the keys were lost")
+	}
+	TakeKeysFromEnv(nil, nil)
+	if got := EnvKeysLost(); got != "" {
+		t.Fatalf("EnvKeysLost after a clean take = %q", got)
 	}
 }
 

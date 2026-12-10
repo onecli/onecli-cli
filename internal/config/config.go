@@ -87,10 +87,12 @@ func APIHostNamed() bool {
 var KeyVars = [...]string{APIKeyVar, AuthKeyVar}
 
 // taken are the keys this run was given in its environment, by variable,
-// once they were moved out of it.
+// once they were moved out of it. lost says why the keys an earlier
+// onecli handed over could not be read back, "" when they were.
 var taken struct {
 	sync.RWMutex
 	keys map[string]string
+	lost string
 }
 
 // TakeKeysFromEnv moves the keys of KeyVars out of this process's
@@ -99,10 +101,18 @@ var taken struct {
 // them. From here on a process started with this one's environment (a
 // browser, a helper, an updated binary) inherits no key, whoever starts
 // it and however.
-func TakeKeysFromEnv(handed map[string]string) {
+//
+// lost is why the handed keys could not be read back, nil when they were
+// or when none were handed. The run then has no key at all (EnvKeysLost):
+// the keys it was given are its whole sign-in, and a stored one never
+// stands in for them.
+func TakeKeysFromEnv(handed map[string]string, lost error) {
 	taken.Lock()
 	defer taken.Unlock()
-	taken.keys = map[string]string{}
+	taken.keys, taken.lost = map[string]string{}, ""
+	if lost != nil {
+		taken.lost = lost.Error()
+	}
 	for _, name := range KeyVars {
 		value := os.Getenv(name)
 		if value == "" {
@@ -125,6 +135,14 @@ func KeyFromEnv(name string) string {
 	taken.RLock()
 	defer taken.RUnlock()
 	return taken.keys[name]
+}
+
+// EnvKeysLost says why the keys this run was started with could not be
+// taken over (see TakeKeysFromEnv), "" when they were or there were none.
+func EnvKeysLost() string {
+	taken.RLock()
+	defer taken.RUnlock()
+	return taken.lost
 }
 
 // WithoutKeys is environ for another process: without the variables of

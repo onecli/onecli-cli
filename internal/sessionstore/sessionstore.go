@@ -21,6 +21,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 const (
@@ -110,15 +111,11 @@ func (s Session) Check() error {
 	return nil
 }
 
-// keyPrefixes start the keys that start sessions: a person's API key and
-// an identity's auth key, each <prefix><id>_<secret>.
-var keyPrefixes = [...]string{"oc_key_", "oc_auth_"}
-
 // TokenID is the id inside a key, or "" when the key does not have that
 // shape. It names the key without its secret, so an identity's shared
 // session is filed and found like a person's.
 func TokenID(key string) string {
-	for _, prefix := range keyPrefixes {
+	for _, prefix := range validate.KeyPrefixes {
 		rest, ok := strings.CutPrefix(key, prefix)
 		if !ok {
 			continue

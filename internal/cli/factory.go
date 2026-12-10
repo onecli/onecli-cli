@@ -228,8 +228,8 @@ func (f *Factory) notSignedIn() *cliError {
 	fail := func(msg, action string) *cliError {
 		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: msg, action: action}
 	}
-	if lostEnvKeys != "" {
-		return fail("the key this run was given in its environment could not be read back ("+lostEnvKeys+
+	if lost := config.EnvKeysLost(); lost != "" {
+		return fail("the key this run was given in its environment could not be read back ("+lost+
 			"), and a stored sign-in is never used in its place", "run the command again")
 	}
 	st := f.storedSignIn()
@@ -267,20 +267,16 @@ func (f *Factory) personWatches() bool {
 	return f.Getenv("CI") == "" && detectKind(f.Getenv) == ""
 }
 
-// lostEnvKeys says why the keys this run was started with could not be
-// taken over from the environment (see keepKeyOutOfProcessEnv), "" when
-// they were, or when there were none. The run then has no sign-in at all:
-// a key in the environment is the whole sign-in, so the stored one never
-// stands in for it.
-var lostEnvKeys string
-
 // currentSignIn is the sign-in of this run: the keys of the environment
 // (ONECLI_API_KEY, ONECLI_AUTH_KEY), else the stored ones. Stored keys
 // are good only at the API their sign-in was made at: when another API is
 // named for this run (see signInElsewhere), or none is recorded beside
 // them, they are not given, so they are never sent anywhere else.
 func (f *Factory) currentSignIn() auth.SignIn {
-	if lostEnvKeys != "" {
+	// Keys the environment held and that were lost leave no sign-in: a
+	// key in the environment is the whole sign-in, so the stored one
+	// never stands in for it.
+	if config.EnvKeysLost() != "" {
 		return auth.SignIn{}
 	}
 	if env := auth.FromEnv(); !env.Empty() {
@@ -315,7 +311,7 @@ func (f *Factory) storedSignIn() storedSignIn {
 }
 
 func readStoredSignIn() storedSignIn {
-	if lostEnvKeys != "" || !auth.FromEnv().Empty() {
+	if config.EnvKeysLost() != "" || !auth.FromEnv().Empty() {
 		return storedSignIn{}
 	}
 	store, err := auth.Default()
