@@ -360,13 +360,14 @@ const (
 )
 
 // repeatable reports whether sending a call twice cannot do its work twice:
-// a read, a full replace or a delete, or a create or change that carries
-// an Idempotency-Key, which the server answers once.
+// a read, a full replace or a delete, or a create that carries an
+// Idempotency-Key, which the server answers once. The API honors that key
+// on POST only, so a change (PATCH) is never sent again.
 func repeatable(method, idempotencyKey string) bool {
 	switch method {
 	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
 		return true
-	case http.MethodPost, http.MethodPatch:
+	case http.MethodPost:
 		return idempotencyKey != ""
 	}
 	return false

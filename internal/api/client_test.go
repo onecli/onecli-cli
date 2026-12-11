@@ -629,7 +629,8 @@ func TestACancelledWaitStopsTheRetries(t *testing.T) {
 }
 
 // A create without an Idempotency-Key could run twice: it is not sent
-// again. One with a key, and a change with one, are.
+// again. One with a key is. A change (PATCH) is not, key or none: the API
+// honors the key on POST only.
 func TestOnlyACallSafeToRepeatIsSentAgain(t *testing.T) {
 	for _, tt := range []struct {
 		method string
@@ -639,7 +640,7 @@ func TestOnlyACallSafeToRepeatIsSentAgain(t *testing.T) {
 		{http.MethodPost, false, 1},
 		{http.MethodPatch, false, 1},
 		{http.MethodPost, true, 3},
-		{http.MethodPatch, true, 3},
+		{http.MethodPatch, true, 1},
 		{http.MethodGet, false, 3},
 		{http.MethodPut, false, 3},
 		{http.MethodDelete, false, 3},
