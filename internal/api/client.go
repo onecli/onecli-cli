@@ -326,10 +326,14 @@ func (c *Client) send(ctx context.Context, r request, accept string) ([]byte, er
 		// the second one answer as the first did, never a second create.
 		data, err = c.sendOnce(ctx, r, accept, payload, key)
 	}
-	for retried := 0; retried < maxRateLimitRetries; retried++ {
+	for retried := 0; retried < maxRateLimitRetries && repeatable(r.method, key); retried++ {
 		wait, ok := shortRateLimitWait(err)
-		if !ok || sleep(ctx, wait) != nil {
+		if !ok {
 			break
+		}
+		if waitErr := sleep(ctx, wait); waitErr != nil {
+			// Cancelled while waiting: say so, not the 429.
+			return nil, waitErr
 		}
 		data, err = c.sendOnce(ctx, r, accept, payload, key)
 	}
@@ -340,10 +344,12 @@ func (c *Client) send(ctx context.Context, r request, accept string) ([]byte, er
 }
 
 // A 429 with a short Retry-After is waited out and the call sent again, at
-// most maxRateLimitRetries times, as the SDKs do. The API answers every 429
-// before the call does anything (a limit in front of the work), so any
-// call, a create too, is safe to send again. A longer wait fails at once:
-// the command says how long, and the person or the script decides.
+// most maxRateLimitRetries times, with a little spread, like the SDKs, but
+// only for a short named wait. Only a call that is safe to send twice is
+// sent again (see repeatable). A longer wait fails at once: the command
+// says how long, and the person or the script decides. This covers the
+// calls of this client. A session's own calls (package sessionapi) are not
+// retried here: its poll already waits out a Retry-After.
 const (
 	maxRateLimitRetries = 2
 	// maxRateLimitWait is the longest Retry-After waited out here.
@@ -353,9 +359,23 @@ const (
 	rateLimitSpread = 250 * time.Millisecond
 )
 
+// repeatable reports whether sending a call twice cannot do its work twice:
+// a read, a full replace or a delete, or a create or change that carries
+// an Idempotency-Key, which the server answers once.
+func repeatable(method, idempotencyKey string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
+		return true
+	case http.MethodPost, http.MethodPatch:
+		return idempotencyKey != ""
+	}
+	return false
+}
+
 // shortRateLimitWait is how long to wait before sending a call again that
 // err refused, when err is a 429 with a Retry-After of at most
-// maxRateLimitWait.
+// maxRateLimitWait. A Retry-After given as an HTTP date reads as none
+// named (parseAPIError keeps whole seconds only), so it is not waited out.
 func shortRateLimitWait(err error) (time.Duration, bool) {
 	apiErr, ok := errors.AsType[*APIError](err)
 	if !ok || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfter <= 0 {
