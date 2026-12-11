@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -325,10 +326,58 @@ func (c *Client) send(ctx context.Context, r request, accept string) ([]byte, er
 		// the second one answer as the first did, never a second create.
 		data, err = c.sendOnce(ctx, r, accept, payload, key)
 	}
+	for retried := 0; retried < maxRateLimitRetries; retried++ {
+		wait, ok := shortRateLimitWait(err)
+		if !ok || sleep(ctx, wait) != nil {
+			break
+		}
+		data, err = c.sendOnce(ctx, r, accept, payload, key)
+	}
 	if netErr, failed := errors.AsType[*networkFailure](err); failed {
 		return nil, netErr.err
 	}
 	return data, err
+}
+
+// A 429 with a short Retry-After is waited out and the call sent again, at
+// most maxRateLimitRetries times, as the SDKs do. The API answers every 429
+// before the call does anything (a limit in front of the work), so any
+// call, a create too, is safe to send again. A longer wait fails at once:
+// the command says how long, and the person or the script decides.
+const (
+	maxRateLimitRetries = 2
+	// maxRateLimitWait is the longest Retry-After waited out here.
+	maxRateLimitWait = 5 * time.Second
+	// rateLimitSpread is added to the wait at random, so many clients
+	// refused together do not all come back at the same instant.
+	rateLimitSpread = 250 * time.Millisecond
+)
+
+// shortRateLimitWait is how long to wait before sending a call again that
+// err refused, when err is a 429 with a Retry-After of at most
+// maxRateLimitWait.
+func shortRateLimitWait(err error) (time.Duration, bool) {
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfter <= 0 {
+		return 0, false
+	}
+	wait := time.Duration(apiErr.RetryAfter) * time.Second
+	if wait > maxRateLimitWait {
+		return 0, false
+	}
+	return wait + time.Duration(mrand.Int64N(int64(rateLimitSpread))), true
+}
+
+// sleep waits for d, or until ctx ends. Tests replace it.
+var sleep = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // networkFailure is a request that got no answer.
