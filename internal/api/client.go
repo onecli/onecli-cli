@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -325,10 +326,79 @@ func (c *Client) send(ctx context.Context, r request, accept string) ([]byte, er
 		// the second one answer as the first did, never a second create.
 		data, err = c.sendOnce(ctx, r, accept, payload, key)
 	}
+	for retried := 0; retried < maxRateLimitRetries && repeatable(r.method, key); retried++ {
+		wait, ok := shortRateLimitWait(err)
+		if !ok {
+			break
+		}
+		if waitErr := sleep(ctx, wait); waitErr != nil {
+			// Cancelled while waiting: say so, not the 429.
+			return nil, waitErr
+		}
+		data, err = c.sendOnce(ctx, r, accept, payload, key)
+	}
 	if netErr, failed := errors.AsType[*networkFailure](err); failed {
 		return nil, netErr.err
 	}
 	return data, err
+}
+
+// A 429 with a short Retry-After is waited out and the call sent again, at
+// most maxRateLimitRetries times, with a little spread, like the SDKs, but
+// only for a short named wait. Only a call that is safe to send twice is
+// sent again (see repeatable). A longer wait fails at once: the command
+// says how long, and the person or the script decides. This covers the
+// calls of this client. A session's own calls (package sessionapi) are not
+// retried here: its poll already waits out a Retry-After.
+const (
+	maxRateLimitRetries = 2
+	// maxRateLimitWait is the longest Retry-After waited out here.
+	maxRateLimitWait = 5 * time.Second
+	// rateLimitSpread is added to the wait at random, so many clients
+	// refused together do not all come back at the same instant.
+	rateLimitSpread = 250 * time.Millisecond
+)
+
+// repeatable reports whether sending a call twice cannot do its work twice:
+// a read, a full replace or a delete, or a create that carries an
+// Idempotency-Key, which the server answers once. The API honors that key
+// on POST only, so a change (PATCH) is never sent again.
+func repeatable(method, idempotencyKey string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodPut, http.MethodDelete:
+		return true
+	case http.MethodPost:
+		return idempotencyKey != ""
+	}
+	return false
+}
+
+// shortRateLimitWait is how long to wait before sending a call again that
+// err refused, when err is a 429 with a Retry-After of at most
+// maxRateLimitWait. A Retry-After given as an HTTP date reads as none
+// named (parseAPIError keeps whole seconds only), so it is not waited out.
+func shortRateLimitWait(err error) (time.Duration, bool) {
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfter <= 0 {
+		return 0, false
+	}
+	wait := time.Duration(apiErr.RetryAfter) * time.Second
+	if wait > maxRateLimitWait {
+		return 0, false
+	}
+	return wait + time.Duration(mrand.Int64N(int64(rateLimitSpread))), true
+}
+
+// sleep waits for d, or until ctx ends. Tests replace it.
+var sleep = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // networkFailure is a request that got no answer.

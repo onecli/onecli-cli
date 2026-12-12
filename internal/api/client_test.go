@@ -515,3 +515,146 @@ func TestARedirectIsNeverFollowed(t *testing.T) {
 		t.Fatalf("%d calls followed a redirect", elsewhere.Load())
 	}
 }
+
+// A 429 with a short Retry-After is waited out and sent again, twice at
+// most, with the same Idempotency-Key. Each wait is the Retry-After plus
+// a little spread.
+func TestAShortRateLimitIsWaitedOutAndSentAgain(t *testing.T) {
+	waits := RecordSleeps(t)
+	var calls atomic.Int32
+	keys := make(chan string, 4)
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		keys <- r.Header.Get("Idempotency-Key")
+		if calls.Add(1) <= 2 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"rate_limited","message":"Too many."}}`))
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"v1","name":"Prod"}`))
+	})
+	v, err := New(srv.URL, "oc_k").CreateVault(t.Context(), "Prod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.ID != "v1" || calls.Load() != 3 {
+		t.Fatalf("vault %+v after %d calls", v, calls.Load())
+	}
+	if first := <-keys; first == "" || first != <-keys || first != <-keys {
+		t.Error("the tries did not share one Idempotency-Key")
+	}
+	if len(waits.Waits()) != 2 {
+		t.Fatalf("waits = %v", waits.Waits())
+	}
+	for _, wait := range waits.Waits() {
+		if wait < time.Second || wait >= time.Second+250*time.Millisecond {
+			t.Errorf("wait %v: want the Retry-After plus under 250ms", wait)
+		}
+	}
+}
+
+func TestARateLimitIsSentAgainTwiceAtMost(t *testing.T) {
+	waits := RecordSleeps(t)
+	var calls atomic.Int32
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":"rate_limited","message":"Too many."}}`))
+	})
+	_, err := New(srv.URL, "oc_k").Vault(t.Context(), "v1")
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfter != 2 {
+		t.Fatalf("err = %v", err)
+	}
+	if calls.Load() != 3 || len(waits.Waits()) != 2 {
+		t.Errorf("%d calls, waits %v: want 3 calls and 2 waits", calls.Load(), waits.Waits())
+	}
+}
+
+// A long wait, or none named, fails at once: the command says how long.
+func TestALongOrUnnamedRateLimitIsNotWaitedOut(t *testing.T) {
+	for _, retryAfter := range []string{"6", "60", ""} {
+		waits := RecordSleeps(t)
+		var calls atomic.Int32
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		_, err := New(srv.URL, "oc_k").Vault(t.Context(), "v1")
+		if !IsStatus(err, http.StatusTooManyRequests) {
+			t.Fatalf("Retry-After %q: err = %v", retryAfter, err)
+		}
+		if calls.Load() != 1 || len(waits.Waits()) != 0 {
+			t.Errorf("Retry-After %q: %d calls, waits %v", retryAfter, calls.Load(), waits.Waits())
+		}
+	}
+}
+
+func TestOnlyA429IsWaitedOut(t *testing.T) {
+	waits := RecordSleeps(t)
+	var calls atomic.Int32
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	if _, err := New(srv.URL, "oc_k").Vault(t.Context(), "v1"); err == nil {
+		t.Fatal("a 503 answered")
+	}
+	if calls.Load() != 1 || len(waits.Waits()) != 0 {
+		t.Errorf("%d calls, waits %v", calls.Load(), waits.Waits())
+	}
+}
+
+// A cancel during the wait (Ctrl-C) ends the call with the cancel, not
+// the 429, and sends nothing more.
+func TestACancelledWaitStopsTheRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	RecordSleeps(t, cancel)
+	var calls atomic.Int32
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	_, err := New(srv.URL, "oc_k").Vault(ctx, "v1")
+	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
+		t.Errorf("err = %v after %d calls: want the cancel after one call", err, calls.Load())
+	}
+}
+
+// A create without an Idempotency-Key could run twice: it is not sent
+// again. One with a key is. A change (PATCH) is not, key or none: the API
+// honors the key on POST only.
+func TestOnlyACallSafeToRepeatIsSentAgain(t *testing.T) {
+	for _, tt := range []struct {
+		method string
+		keyed  bool
+		calls  int32
+	}{
+		{http.MethodPost, false, 1},
+		{http.MethodPatch, false, 1},
+		{http.MethodPost, true, 3},
+		{http.MethodPatch, true, 1},
+		{http.MethodGet, false, 3},
+		{http.MethodPut, false, 3},
+		{http.MethodDelete, false, 3},
+	} {
+		RecordSleeps(t)
+		var calls atomic.Int32
+		srv := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		err := New(srv.URL, "oc_k").do(t.Context(), request{method: tt.method, path: "/x", idempotent: tt.keyed}, nil)
+		if !IsStatus(err, http.StatusTooManyRequests) || calls.Load() != tt.calls {
+			t.Errorf("%s keyed=%v: err %v after %d calls, want %d", tt.method, tt.keyed, err, calls.Load(), tt.calls)
+		}
+	}
+}
