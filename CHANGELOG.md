@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.1](https://github.com/onecli/onecli-cli/compare/v3.14.0...v3.14.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **api:** wait out a short rate limit and send a safe call again ([#179](https://github.com/onecli/onecli-cli/issues/179)) ([075c979](https://github.com/onecli/onecli-cli/commit/075c9799393a29f8e4e22495441aeb4d303ca749))
+
 ## [3.14.0](https://github.com/onecli/onecli-cli/compare/v3.13.0...v3.14.0) (2026-12-10)
 
 
