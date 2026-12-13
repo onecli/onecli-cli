@@ -33,6 +33,8 @@ type connectOptions struct {
 	Gateway   string
 	Life      lifeFlags
 	Name      string
+	Reason    string
+	ReasonSet bool
 	Kind      string
 	Timeout   time.Duration
 	NoProfile bool
@@ -100,6 +102,7 @@ For another service, ask your person to add it on the session's page.`,
 			if err := refuseEmpty(cmd, "vault", "name", "kind", "token", "services", "for"); err != nil {
 				return err
 			}
+			o.ReasonSet = cmd.Flags().Changed("reason")
 			return o.run(cmd.Context())
 		},
 	}
@@ -112,6 +115,7 @@ For another service, ask your person to add it on the session's page.`,
 	fl.StringVar(&o.Gateway, "gateway", "", gatewayFlagHelp)
 	addLifeFlags(cmd, &o.Life, "With your sign-in: ")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
+	fl.StringVar(&o.Reason, "reason", "", "With your sign-in: "+reasonFlagHelp)
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
 	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "How long to wait for your person when asking them")
 	fl.BoolVar(&o.NoProfile, "no-profile", false, "Do not add the line that reads agent.env to your shell profile")
@@ -199,6 +203,16 @@ func (o *connectOptions) run(ctx context.Context) error {
 		return validationErr("--services, --sources, --for and --no-expiry need a sign-in ('onecli login'): " +
 			"with none, your person picks them on the page the link opens")
 	}
+	reason, err := sessionReason(o.Reason, o.ReasonSet)
+	if err != nil {
+		return err
+	}
+	if o.ReasonSet && !signIn {
+		if held {
+			return validationErr("--reason does not go with a token you already hold: its session already exists")
+		}
+		return validationErr("--reason needs a sign-in: when asking a person, the person starting the session decides")
+	}
 	life, err := o.Life.read()
 	if err != nil {
 		return err
@@ -254,7 +268,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name,
+		in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name, Reason: reason,
 			Runtime: f.detectRuntime(), Kind: f.agentKind(o.Kind)}
 		if len(o.Services) > 0 {
 			if in.Services, err = resolveServiceIDs(ctx, starter, vaultID, o.Services); err != nil {
