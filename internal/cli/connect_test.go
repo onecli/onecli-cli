@@ -975,3 +975,28 @@ func TestConnectWithARefusedSignInSaysWhatStoppedWorking(t *testing.T) {
 		})
 	}
 }
+
+func TestConnectFromEnvReplacesAnOverSession(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	const fresh = "oc_agent_replacement_CANARY123"
+	t.Setenv(sessionenv.TokenVar, fresh)
+	h := newHarness(t)
+	_, err := sessionenv.Write(dir, sessionenv.Settings{SessionID: "ses_1", VaultID: "vlt_1", Token: testToken,
+		APIHost: h.api.sessionSrv.URL, Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, sessionenv.CAFileName), BundleFile: filepath.Join(dir, sessionenv.CABundleFileName)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.api.on("GET /v2/agent-sessions/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+testToken {
+			writeV2Error(w, 401, sessionOverCode, "This agent session has ended or run out.")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": "ses_fresh", "vault": map[string]any{"id": "vlt_1"}, "gateway": fixGateway})
+	})
+	h.ok("connect", "--from-env")
+	if got := sessionenv.HeldToken(dir); got != fresh {
+		t.Fatal("the old token was not replaced")
+	}
+	h.mustNotContain(testToken, fresh)
+}

@@ -107,8 +107,26 @@ func sessionAnswerFail(e *sessionapi.Error) *cliError {
 	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, "")
 	if e.StatusCode == http.StatusUnauthorized {
 		ce.actionFor = (*Factory).connectAction
+		if e.Code == sessionOverCode {
+			ce.actionFor = (*Factory).sessionOverAction
+		}
 	}
 	return ce
+}
+
+// sessionOverAction is not the step for no session at all: the old token
+// will never work again, and agent.env still sets the proxy for new shells.
+func (f *Factory) sessionOverAction() string {
+	if insideRun() {
+		return actionRunAgain
+	}
+	action := "'onecli connect' starts a new session with your sign-in. Nobody is asked"
+	if !f.hasSignIn() {
+		action = "ask whoever manages your session for a new token, then run 'onecli connect --from-env' " +
+			"with ONECLI_AGENT_TOKEN set to it (or 'onecli connect --token -' from standard input). " +
+			"With nobody managing it, 'onecli connect' asks a person"
+	}
+	return action + ". 'onecli disconnect' takes the proxy settings out of new shells"
 }
 
 // sessionPausedCode is the code of the 401 a paused session's own token
