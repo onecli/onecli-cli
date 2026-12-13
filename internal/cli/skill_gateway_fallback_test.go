@@ -30,8 +30,8 @@ import (
 // cloud repo, write it over skill_gateway_fallback.md unchanged, and put
 // its sha256 and the cloud commit below.
 const (
-	gatewaySkillSource = "onecli-cloud efa94b550 plus the two session-management passages of 2026-12-13, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
-	gatewaySkillSHA256 = "e5e49520d47db10ba1b09a5ae81e802f80a71d270e6a388bb42bc3ae51ed49df"
+	gatewaySkillSource = "onecli-cloud d534c6c4e (branch feat/agent-session-friction), packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
+	gatewaySkillSHA256 = "7b582ae72b9d24e1119b44a05b36e968ab2208799caf6560728a5466840a6b5c"
 )
 
 func TestGatewaySkillFallbackIsTheServersText(t *testing.T) {
