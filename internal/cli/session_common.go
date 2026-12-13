@@ -344,7 +344,7 @@ func pickService(services []api.Service, ref string) (api.Service, error) {
 	}
 	ids := make([]string, len(found))
 	for i, sv := range found {
-		ids[i] = sv.ID
+		ids[i] = output.Clean(sv.Name) + " (" + output.Clean(sv.ID) + ")"
 	}
 	return api.Service{}, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 		msg:    "more than one service matches " + shownWord(ref) + ": " + strings.Join(ids, ", "),
