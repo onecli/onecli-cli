@@ -21,6 +21,12 @@ const skillSyncArg = "__skill-sync"
 // page the API at apiHost serves, read with no credential the way a
 // person's API calls go (api.Transport), never through an agent's gateway.
 func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
+	// Environment values can bypass config set. In particular a user part
+	// in the URL would make net/http send Basic auth, but this fetch must
+	// carry no credential at all. Use the config setting's own check.
+	if err := config.ValidateAPIHost(apiHost); err != nil {
+		return nil, err
+	}
 	dir, err := config.UpdateDir()
 	if err != nil {
 		return nil, err

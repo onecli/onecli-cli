@@ -265,3 +265,19 @@ func TestRunStartsTheSkillSyncBeforeItBecomesTheAgent(t *testing.T) {
 		t.Fatalf("run: exit %d, %s", code, h.stderr)
 	}
 }
+
+func TestSkillSyncRefusesAnAPIURLThatCouldCarryACredential(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	for _, host := range []string{
+		strings.Replace(h.api.srv.URL, "http://", "http://user:secret@", 1),
+		h.api.srv.URL + "?token=secret", h.api.srv.URL + "#secret",
+	} {
+		if _, err := newSkillSyncer("3.5.0", host); err == nil {
+			t.Fatal("a skill sync was made for an API URL that is not plain")
+		}
+	}
+	if len(h.api.allCalls()) != 0 {
+		t.Fatal("an unsafe API URL was called")
+	}
+}

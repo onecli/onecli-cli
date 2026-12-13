@@ -270,7 +270,7 @@ var ErrInvalidConfigValue = errors.New("invalid config value")
 // validKeys maps each known config key to its validator.
 // nil means any non-empty string is valid.
 var validKeys = map[string]func(string) error{
-	"api-host": validateURL,
+	"api-host": ValidateAPIHost,
 	"skill":    validateSkillMode,
 	"update":   validateUpdateMode,
 	"vault":    validateVaultRef,
@@ -284,9 +284,9 @@ var configDefaults = map[string]string{
 	"vault":    "",
 }
 
-// validateURL takes a plain http(s) URL: no user part, query or fragment,
-// since the API key is sent to it.
-func validateURL(u string) error {
+// ValidateAPIHost takes a plain http(s) URL: no user part, query or
+// fragment, since the API key is sent to it.
+func ValidateAPIHost(u string) error {
 	if err := validate.URL(u); err != nil {
 		return err
 	}
