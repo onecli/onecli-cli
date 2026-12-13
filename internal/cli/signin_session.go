@@ -574,6 +574,22 @@ func namedSessionFail(err error) error {
 	return ownerFail(err)
 }
 
+// issueUnknownField is how the API names a request field it does not
+// know: its request bodies are strict.
+const issueUnknownField = "unrecognized_keys"
+
+// startFail is namedSessionFail for a start that may carry a reason. A
+// server older than --reason refuses the whole request and names no flag,
+// so the next step is said here.
+func startFail(err error, reason string) error {
+	e, ok := errors.AsType[*api.APIError](err)
+	if reason != "" && ok && e.StatusCode == http.StatusBadRequest && e.HasIssue(issueUnknownField) {
+		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: err.Error(),
+			action: "this server is older than --reason: run it again without --reason"}
+	}
+	return namedSessionFail(err)
+}
+
 // sessionEnd reads the end the server gave a sign-in's session, which
 // must be far enough to use. A session an API key started never outlasts
 // that key, so its end too near means the key itself is about to expire.

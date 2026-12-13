@@ -360,7 +360,7 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	}
 	got, err := client.StartSession(ctx, in)
 	if err != nil {
-		return namedSessionFail(err)
+		return startFail(err, reason)
 	}
 	if !sessionenv.ValidToken(got.Token) {
 		return validationErr("the server's answer had no agent session token")

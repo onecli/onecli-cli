@@ -293,7 +293,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 		start = func(ctx context.Context) (sessionapi.Session, error) {
 			got, err := starter.StartSession(ctx, in)
 			if err != nil {
-				return sessionapi.Session{}, namedSessionFail(err)
+				return sessionapi.Session{}, startFail(err, reason)
 			}
 			gotSources = sessionSources(toSessionOut(got.AgentSession).Services)
 			return sessionapi.Session{ID: got.ID, Name: got.Name, VaultID: got.VaultID, ExpiresAt: got.ExpiresAt,

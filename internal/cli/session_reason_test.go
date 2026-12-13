@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -52,6 +53,30 @@ func TestInvalidSessionReasonMakesNoCall(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A server older than --reason refuses the whole request, because its
+// request body is strict, and names no flag. The CLI says what to do.
+func TestAServerOlderThanReasonSaysToLeaveItOut(t *testing.T) {
+	for _, args := range reasonCommands {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := ownerHarness(t)
+			t.Setenv(vaultEnvVar, "Team")
+			h.api.on("POST /v2/agent-sessions", func(w http.ResponseWriter, _ *http.Request) {
+				writeV2Error(w, 400, "validation_failed", "The request is not valid.",
+					map[string]string{"field": "", "issue": issueUnknownField, "message": `Unrecognized key: "reason"`})
+			})
+			e := h.fails(exitcode.CodeValidation, exitcode.Error, append(append([]string{}, args...), "--reason", "Read issues")...)
+			if !strings.Contains(e.Action, "run it again without --reason") {
+				t.Fatalf("action = %q", e.Action)
+			}
+			// Without a reason the refusal is about something else: no guess.
+			e = h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+			if strings.Contains(e.Action, "--reason") {
+				t.Fatalf("action without a reason = %q", e.Action)
+			}
+		})
 	}
 }
 
