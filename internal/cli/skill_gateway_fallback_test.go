@@ -30,8 +30,8 @@ import (
 // cloud repo, write it over skill_gateway_fallback.md unchanged, and put
 // its sha256 and the cloud commit below.
 const (
-	gatewaySkillSource = "onecli-cloud efa94b550, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
-	gatewaySkillSHA256 = "8dc23d85f263b6e8a967d38054be1b732d3b5860845814a0a05612aea86faa1f"
+	gatewaySkillSource = "onecli-cloud efa94b550 plus the two session-management passages of 2026-12-13, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
+	gatewaySkillSHA256 = "e5e49520d47db10ba1b09a5ae81e802f80a71d270e6a388bb42bc3ae51ed49df"
 )
 
 func TestGatewaySkillFallbackIsTheServersText(t *testing.T) {
@@ -52,7 +52,9 @@ func TestGatewaySkillFallbackSaysTheRules(t *testing.T) {
 		`open "<url>"`,
 		`xdg-open "<url>"`,
 		`start "" "<url>"`,
-		"You cannot ask for more.",
+		"You cannot give a session you hold a token for a service it lacks, or more",
+		"tell whoever can manage your session",
+		"the person or the agent that set you up here",
 		"`not_in_session`",
 		"`no_service`",
 		"`multiple_services`",
