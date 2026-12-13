@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/skill"
@@ -37,8 +38,8 @@ func TestSkillSyncStartsAfterACommandAndNeverWaitsForThePage(t *testing.T) {
 				return "", nil
 			}
 			h.run(args...)
-			if len(h.detached) != 1 || !slices.Equal(h.detached[0], []string{skillSyncArg}) {
-				t.Fatalf("started %v, want one %s", h.detached, skillSyncArg)
+			if len(h.detached) != 1 || !slices.Equal(h.detached[0], []string{skillSyncArg, s.APIHost}) {
+				t.Fatalf("started %v, want one %s for %s", h.detached, skillSyncArg, s.APIHost)
 			}
 			h.run(args...)
 			if len(h.detached) != 1 {
@@ -243,9 +244,37 @@ func TestBackgroundSkillSyncUsesTheConfiguredAPI(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".jcode"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runSkillSync("3.5.0")
+	runSkillSync("3.5.0", "")
 	calls := h.api.callsTo("GET /v2/skill")
 	if len(calls) != 1 || calls[0].Auth != "" || calls[0].Door != doorPerson {
+		t.Fatalf("the background skill fetch: %+v", calls)
+	}
+	if data, err := os.ReadFile(skill.Path(home, ".jcode")); err != nil || string(data) != skill.Document("# OneCLI for agents\n") {
+		t.Fatalf("the background sync wrote %q, %v", data, err)
+	}
+}
+
+// The background sync starts without the keys of the command that started
+// it, so a stored sign-in counts for it where it did not for the command.
+// It reads the page from the API it was told, not from the stored one.
+func TestBackgroundSkillSyncReadsTheAPIOfItsCommand(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	store, err := auth.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Replace(auth.SignIn{APIKey: testKey}, "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := NewFactory("3.5.0").APIHost(); got != "http://127.0.0.1:1" {
+		t.Fatalf("with no key in the environment the API is %q, want the stored sign-in's", got)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".jcode"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runSkillSync("3.5.0", h.api.srv.URL)
+	if calls := h.api.callsTo("GET /v2/skill"); len(calls) != 1 || calls[0].Auth != "" {
 		t.Fatalf("the background skill fetch: %+v", calls)
 	}
 	if data, err := os.ReadFile(skill.Path(home, ".jcode")); err != nil || string(data) != skill.Document("# OneCLI for agents\n") {
@@ -265,7 +294,7 @@ func TestBackgroundSkillSyncHonoursOffAndCI(t *testing.T) {
 		for k, v := range env {
 			t.Setenv(k, v)
 		}
-		runSkillSync("3.5.0")
+		runSkillSync("3.5.0", "")
 		if calls := h.api.allCalls(); len(calls) != 0 {
 			t.Fatalf("a background sync that is off fetched the skill: %+v", calls)
 		}
@@ -281,10 +310,10 @@ func TestRunStartsTheSkillSyncBeforeItBecomesTheAgent(t *testing.T) {
 	_, dir := sessionHome(t)
 	writeEnvFile(t, dir)
 	h := newHarness(t)
-	h.skills()
+	s := h.skills()
 	f := h.factory()
 	f.Exec = func(_ string, _, _ []string) error {
-		if len(h.detached) != 1 || !slices.Equal(h.detached[0], []string{skillSyncArg}) {
+		if len(h.detached) != 1 || !slices.Equal(h.detached[0], []string{skillSyncArg, s.APIHost}) {
 			t.Fatalf("at process replacement, started %v, want the skill sync", h.detached)
 		}
 		return nil

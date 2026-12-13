@@ -49,8 +49,12 @@ func Main(version string, args []string) int {
 		runUpdateCheck(version)
 		return 0
 	}
-	if len(args) == 1 && args[0] == skillSyncArg {
-		runSkillSync(version)
+	if (len(args) == 1 || len(args) == 2) && args[0] == skillSyncArg {
+		apiHost := ""
+		if len(args) == 2 {
+			apiHost = args[1]
+		}
+		runSkillSync(version, apiHost)
 		return 0
 	}
 

@@ -13,7 +13,8 @@ import (
 )
 
 // skillSyncArg runs this binary as the background skill sync. Main handles
-// it before the command tree, so it never shows in help.
+// it before the command tree, so it never shows in help. The API to read
+// the page from follows it (see syncSkill).
 const skillSyncArg = "__skill-sync"
 
 // newSkillSyncer is what keeps the OneCLI skill in the skills folder of
@@ -62,6 +63,11 @@ func (a agentSpec) syncedSkillsDir() string {
 // It comes after the command, not before as the update check does, so the
 // command's own changes count: 'onecli config set skill off' writes
 // nothing more, and a sign-in at another API gets that API's page.
+//
+// The sync is told which API this command used. It cannot work that out
+// again: a key in this command's environment makes the stored sign-in, and
+// the API it was made at, not count here, and that key is not in the
+// environment the sync starts with (config.TakeKeysFromEnv).
 func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 	if config.SkillMode() == skill.Off || f.Getenv("CI") != "" || cmd == nil || completes(cmd) {
 		return
@@ -73,7 +79,7 @@ func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 	if tell {
 		f.noticeSkill(s)
 	}
-	if s.ClaimSync() && f.StartDetached(skillSyncArg) != nil {
+	if s.ClaimSync() && f.StartDetached(skillSyncArg, s.APIHost) != nil {
 		s.ReleaseSync()
 	}
 }
@@ -95,10 +101,14 @@ func (f *Factory) noticeSkill(s *skill.Syncer) {
 }
 
 // runSkillSync is the background sync this binary runs as
-// `onecli __skill-sync`, started by syncSkill. It prints nothing: what it
-// wrote is kept for the notice of a later run.
-func runSkillSync(version string) {
-	s, err := NewFactory(version).Skills()
+// `onecli __skill-sync <api>`, started by syncSkill. apiHost is the API
+// of the command that started it, "" for the one this run would use. It
+// prints nothing: what it wrote is kept for the notice of a later run.
+func runSkillSync(version, apiHost string) {
+	if apiHost == "" {
+		apiHost = NewFactory(version).APIHost()
+	}
+	s, err := newSkillSyncer(version, apiHost)
 	if err != nil {
 		return
 	}
