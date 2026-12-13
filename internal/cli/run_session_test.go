@@ -286,3 +286,34 @@ func TestTheAuthKeyStartsTheSessions(t *testing.T) {
 		})
 	}
 }
+
+// The helper of a run takes the key the run started its session with,
+// whatever its kind. A sign-in with 'onecli login' is a device key: a
+// helper that refused it left the agent a proxy nothing listens on.
+func TestTheRunHelperTakesEveryKindOfKeyARunStartsWith(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	sess := sessionstore.Session{SessionID: "ses_1", Token: testToken, VaultID: "vlt_1", VaultName: "Team",
+		ExpiresAt: time.Now().Add(time.Hour), Gateway: sessionstore.Gateway{Address: "gw.example.com:10255", Scheme: "http"}, CAPEM: testPEM}
+	settingsFor := func(key string) forwarderSettings {
+		return forwarderSettings{Password: "pw", Key: key,
+			Session: &forwarderSession{Secret: "SECRET", API: h.api.srv.URL, Ref: "vlt_1", Name: "claude", Session: sess}}
+	}
+	if err := sess.Check(); err != nil {
+		t.Fatalf("the test's session is not one the helper takes: %v", err)
+	}
+	for name, key := range map[string]string{"a device key": testDeviceKey, "an auth key": testAuthKey, "an API key": testKey} {
+		if _, _, _, err := sessionForwarder(h.factory(), settingsFor(key)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, key := range map[string]string{"a session's token": testToken, "some text": "not a key", "no key": "oc_"} {
+		_, _, _, err := sessionForwarder(h.factory(), settingsFor(key))
+		if err == nil || !strings.Contains(err.Error(), "is not a OneCLI key") {
+			t.Errorf("%s was taken as a key: %v", name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), key) {
+			t.Errorf("%s: the refusal repeats the value", name)
+		}
+	}
+}

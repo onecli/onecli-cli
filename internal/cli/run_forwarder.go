@@ -207,11 +207,20 @@ func parseForwarderArgs(argv []string) (flag string, parentPID int, ok bool) {
 	return argv[0], pid, true
 }
 
+// forwarderFailed says on the command's stderr that the helper could not
+// start. Without it the command still starts, its proxy an address
+// nothing listens on: every call it makes is refused, its own included,
+// and nothing says why. err holds no secret (see forwarderSettings).
+func forwarderFailed(err error) {
+	fmt.Fprintf(os.Stderr, "onecli: this run's proxy could not start, so no call of the command will go through: %v\n", err)
+}
+
 // runForwarder is a helper's entrypoint.
 func runForwarder(version, flag string, parentPID int) {
 	settings, err := readForwarderSettings(os.Stdin)
 	_ = os.Stdin.Close()
 	if err != nil {
+		forwarderFailed(err)
 		return
 	}
 	var srv *localproxy.Server
@@ -233,6 +242,7 @@ func runForwarder(version, flag string, parentPID int) {
 	case sessionForwarderFlag:
 		src, password, secret, err := sessionForwarder(NewFactory(version), settings)
 		if err != nil {
+			forwarderFailed(err)
 			return
 		}
 		srv = sessionForwarderServer(src, password, secret)
