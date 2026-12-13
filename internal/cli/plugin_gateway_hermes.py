@@ -56,7 +56,7 @@ STEP 2: Retry the failed operation. The gateway replaces "onecli-managed"
 placeholders with real credentials at the network level.
 
 STEP 3: If the gateway refuses the retry, do what its answer says: show the
-user its connect_url or manage_url, where a person can add the service. The onecli-gateway skill says what each code means.
+user its connect_url or manage_url, where a person can add the service. The onecli skill's errors.md says what each code means.
 
 === End OneCLI Gateway ==="""
 

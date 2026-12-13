@@ -253,6 +253,3 @@ func (f *Factory) heldSession() (sessionAccess, error) {
 	}
 	return sessionAccess{client: f.SessionAPI(), token: token, source: src}, nil
 }
-
-// apiHost is the API the session's token belongs to.
-func (a sessionAccess) apiHost() string { return a.client.BaseURL() }

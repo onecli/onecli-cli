@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -56,10 +57,16 @@ const (
 
 // Document wraps the page in the front matter agents load skills by. Its
 // name is the one any OneCLI skill has, so nothing in the text says who
-// wrote a file: see stamp.Files.
+// wrote a file: see stamp.Files. The description is all an agent sees
+// before it loads the skill, and nothing else tells it to: it names each
+// moment the skill is for, the first of them before a call, so an agent a
+// run started reads it in time.
 func Document(page string) string {
 	return "---\nname: onecli\ndescription: >-\n  OneCLI: call APIs through the OneCLI gateway with no key of your own.\n" +
-		"  Load when an API call needs a credential, a call is refused or held,\n  or you need to know what you can use.\n---\n\n" + page
+		"  Load before you call an outside API or service (mail, calendar, GitHub,\n" +
+		"  any app), when a tool says a key, a token or a sign-in is missing (401,\n" +
+		"  not authenticated), when a call is refused or held, or to see what you\n" +
+		"  can use.\n---\n\n" + page
 }
 
 // skillFile is the skill file's path under the folder an agent's skills
@@ -208,6 +215,43 @@ func (s *Syncer) host() string {
 // sync is tried again in an hour.
 func (s *Syncer) Sync(ctx context.Context) error {
 	defer s.ReleaseSync()
+	return s.sync(ctx)
+}
+
+// Ensure makes sure agent a has the skill now, before a run starts it: the
+// background sync comes after a command, and a run's command is the agent.
+// It returns the skill file's path, or "" when there is none to read.
+//
+// With the file there and no sync due it reads nothing from the network.
+// Otherwise it syncs in this run, for every agent found and for a, whose
+// config folder it makes: a person is starting that agent, so it is here,
+// though it may never have run. It takes no claim and gives none back: a
+// background sync at the same moment writes the same files, each whole.
+func (s *Syncer) Ensure(ctx context.Context, a Agent) (string, error) {
+	path := Path(s.Home, a.Dir)
+	if _, err := os.Stat(path); err == nil && !s.due() {
+		return path, nil
+	}
+	if err := os.MkdirAll(filepath.Join(s.Home, a.Dir), 0o750); err != nil {
+		return "", err
+	}
+	one := *s
+	if !slices.ContainsFunc(s.Agents, func(known Agent) bool { return known.Dir == a.Dir }) {
+		one.Agents = append(slices.Clone(s.Agents), a)
+	}
+	err := one.sync(ctx)
+	if _, statErr := os.Stat(path); statErr != nil {
+		if err == nil {
+			err = statErr
+		}
+		return "", err
+	}
+	// A sync that failed left the skill of an earlier one: still a skill.
+	return path, nil
+}
+
+// sync is Sync, without the claim.
+func (s *Syncer) sync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	now := s.Now()

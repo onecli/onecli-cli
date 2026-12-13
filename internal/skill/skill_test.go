@@ -759,3 +759,100 @@ func TestFilesAreFixedPlainNames(t *testing.T) {
 		}
 	}
 }
+
+// The description is the only thing that makes an agent load the skill:
+// no hook tells it to. It is valid front matter, it names the moments the
+// skill is for, and it orders no agent about.
+func TestTheDescriptionSaysWhenToLoadTheSkill(t *testing.T) {
+	t.Parallel()
+	doc := Document("# OneCLI for agents\n")
+	head, page, found := strings.Cut(strings.TrimPrefix(doc, "---\n"), "\n---\n\n")
+	if !strings.HasPrefix(doc, "---\nname: onecli\n") || !found || page != "# OneCLI for agents\n" {
+		t.Fatalf("front matter: %q", doc)
+	}
+	lines := strings.Split(head, "\n")
+	if lines[0] != "name: onecli" || lines[1] != "description: >-" {
+		t.Fatalf("front matter keys: %q", lines)
+	}
+	for _, line := range lines[2:] {
+		if !strings.HasPrefix(line, "  ") || strings.Contains(line, ": ") && !strings.HasPrefix(line, "  OneCLI: ") {
+			t.Errorf("a description line that is not folded text: %q", line)
+		}
+	}
+	text := strings.Join(strings.Fields(strings.Join(lines[2:], " ")), " ")
+	for _, want := range []string{"before you call an outside API or service", "a key, a token or a sign-in is missing", "401", "refused or held", "what you can use"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the description lacks %q: %s", want, text)
+		}
+	}
+	for _, gone := range []string{"MUST", "hook", "onecli-gateway", "Do NOT"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("the description holds %q: %s", gone, text)
+		}
+	}
+	// Agents cut a long description short.
+	if len(text) > 400 {
+		t.Errorf("the description is %d characters", len(text))
+	}
+}
+
+// A run makes sure the agent it starts has the skill, and reads nothing
+// when it has it and no sync is due.
+func TestEnsureSyncsOnlyWhenTheSkillIsMissingOrASyncIsDue(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	reads := 0
+	s.Fetch = func(context.Context) (string, error) { reads++; return "# OneCLI for agents\n", nil }
+	serving(s, allFiles("v1"))
+
+	// An agent that never ran has no config folder yet: a run makes it.
+	path, err := s.Ensure(t.Context(), Agent{Name: "jcode", Dir: ".jcode"})
+	if err != nil || path != Path(s.Home, ".jcode") || reads != 1 {
+		t.Fatalf("path %q, %v, %d reads", path, err, reads)
+	}
+	if _, err := os.Stat(FilePath(s.Home, ".jcode", "run.md")); err != nil {
+		t.Fatal("the files are not beside the skill")
+	}
+	if _, err := os.Stat(filepath.Join(s.Home, ".claude")); !os.IsNotExist(err) {
+		t.Fatal("made the config folder of an agent nobody started")
+	}
+	if _, err := s.Ensure(t.Context(), Agent{Name: "jcode", Dir: ".jcode"}); err != nil || reads != 1 {
+		t.Fatalf("a second run read the page again: %v, %d reads", err, reads)
+	}
+	// Another agent's first run: its skill is missing, so it syncs.
+	if path, err := s.Ensure(t.Context(), Agent{Name: "Claude Code", Dir: ".claude"}); err != nil || path != Path(s.Home, ".claude") || reads != 2 {
+		t.Fatalf("path %q, %v, %d reads", path, err, reads)
+	}
+	// A day later a sync is due: the run does it.
+	c.add(syncInterval)
+	if _, err := s.Ensure(t.Context(), Agent{Name: "jcode", Dir: ".jcode"}); err != nil || reads != 3 {
+		t.Fatalf("a due sync: %v, %d reads", err, reads)
+	}
+	// An agent the CLI does not list is synced for this run alone.
+	if path, err := s.Ensure(t.Context(), Agent{Name: "other", Dir: ".other"}); err != nil || path != Path(s.Home, ".other") {
+		t.Fatalf("path %q, %v", path, err)
+	}
+	if len(s.Agents) != 2 {
+		t.Fatalf("the syncer's agents changed: %v", s.Agents)
+	}
+}
+
+// Someone else's skill file at the path is still what the agent reads.
+func TestEnsureLeavesSomeoneElsesSkill(t *testing.T) {
+	t.Parallel()
+	s, _ := syncing(t)
+	path := Path(s.Home, ".jcode")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("# my skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Ensure(t.Context(), Agent{Name: "jcode", Dir: ".jcode"})
+	if err != nil || got != path {
+		t.Fatalf("path %q, %v", got, err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "# my skill" {
+		t.Fatalf("their skill changed: %q", data)
+	}
+}

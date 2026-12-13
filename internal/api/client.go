@@ -298,12 +298,6 @@ func (c *Client) do(ctx context.Context, r request, result any) error {
 	return nil
 }
 
-// getText reads a plain text answer.
-func (c *Client) getText(ctx context.Context, path string) (string, error) {
-	data, err := c.send(ctx, request{method: http.MethodGet, path: path}, "")
-	return string(data), err
-}
-
 // maxAnswerBytes bounds an answer read into memory.
 const maxAnswerBytes = 8 << 20
 

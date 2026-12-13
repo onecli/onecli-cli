@@ -147,4 +147,13 @@ check instead of starting it.
 `.agents/skills/` holds the vetted skills this repo follows (pinned in
 `skills-lock.json`): `cli-for-agents`, `cobra-viper`, `go`, `go-release`
 and the `golang-*` set. `skills/onecli/SKILL.md` is the skill for agents
-that use the CLI.
+that use the CLI, for a person who adds it by hand.
+
+The skill an agent gets on its own is not in this repo: it is the page the
+API serves at `GET /v2/skill`, with the files that page names
+(`GET /v2/skill/{file}`: `run.md`, `placeholders.md`, `writes.md`,
+`errors.md`, `connections.md`). `internal/skill` keeps it in each agent's
+skills folder as `skills/onecli/`, and `onecli run` makes sure it is there
+before the agent starts. There is one skill: `onecli run` installs no
+`onecli-gateway` skill and no hook, and removes the ones older versions
+left (`internal/cli/run_skill.go`).

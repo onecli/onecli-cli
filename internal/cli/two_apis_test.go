@@ -44,7 +44,8 @@ func TestAHeldSessionsTokenGoesOnlyToItsOwnAPI(t *testing.T) {
 	cases := []struct {
 		name string
 		args []string
-		// route is a call the command must make with the session's token.
+		// route is a call the command must make with the session's token,
+		// or "" when it makes none.
 		route string
 		// code and exit are what the command answers; "" and 0 for success.
 		code string
@@ -52,7 +53,10 @@ func TestAHeldSessionsTokenGoesOnlyToItsOwnAPI(t *testing.T) {
 		// key says the command also signs in as the person.
 		key bool
 	}{
-		{name: "run", args: []string{"run", "--", "sh"}, route: "GET /v1/skill/gateway"},
+		// A run sends the token to no API: the proxy settings it gives
+		// the agent carry it to the gateway. The skill it puts in place
+		// is read with no credential (see skill_sync_test.go).
+		{name: "run", args: []string{"run", "--", "sh"}},
 		{name: "exec", args: []string{"exec", "--service-id", "svc_1", "--", "true"}, route: "GET /v2/agent-sessions/me/services"},
 		{name: "status", args: []string{"status"}, route: "GET /v2/agent-sessions/me"},
 		{name: "services", args: []string{"services"}, route: "GET /v2/agent-sessions/me/services"},
@@ -83,7 +87,7 @@ func TestAHeldSessionsTokenGoesOnlyToItsOwnAPI(t *testing.T) {
 			if carried(own, testKey) {
 				t.Errorf("the session's API saw the person's key: %+v", own)
 			}
-			found := false
+			found := tc.route == ""
 			for _, c := range own {
 				if c.Method+" "+c.Path == tc.route && c.Auth == "Bearer "+testToken {
 					found = true
