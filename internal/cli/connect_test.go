@@ -945,3 +945,33 @@ func TestAGatewayNameWithAnUnderscoreIsWrittenAndReadBack(t *testing.T) {
 		t.Fatalf("exec: the proxy is %q", strings.ReplaceAll(got, testToken, "<token>"))
 	}
 }
+
+// A refused sign-in never falls back to asking a person. Stored keys
+// need a new login, while an environment key must be replaced there.
+func TestConnectWithARefusedSignInSaysWhatStoppedWorking(t *testing.T) {
+	for _, tc := range []struct{ name, device, auth, key, env, want string }{
+		{name: "saved device", device: testDeviceKey, want: "your saved sign-in no longer works"},
+		{name: "saved API key", key: testKey, want: "your saved sign-in no longer works"},
+		{name: "auth key in environment", auth: testAuthKey, env: config.AuthKeyVar, want: config.AuthKeyVar},
+		{name: "API key in environment", key: testKey, env: config.APIKeyVar, want: config.APIKeyVar},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.deviceKey, h.authKey, h.key = tc.device, tc.auth, tc.key
+			if tc.env != "" {
+				t.Setenv(tc.env, tc.auth+tc.key)
+			}
+			h.api.on("POST /v2/agent-sessions", func(w http.ResponseWriter, _ *http.Request) {
+				writeV2Error(w, 401, "unauthenticated", "Not signed in.")
+			})
+			e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "connect", "--vault", "Team")
+			if !strings.Contains(e.Action, tc.want) || (tc.env == "" && !strings.Contains(e.Action, "onecli login")) {
+				t.Fatalf("action = %q", e.Action)
+			}
+			if len(h.api.callsTo(routeRequests)) != 0 {
+				t.Fatal("asked a person after the sign-in was refused")
+			}
+			h.mustNotContain(testDeviceKey, testAuthKey, testKey)
+		})
+	}
+}

@@ -198,7 +198,7 @@ func refusedKeyAction(authKey bool) string {
 	case !authKey && env.APIKey != "":
 		return deadKeyAction(config.APIKeyVar)
 	}
-	return actionSignIn
+	return "your saved sign-in no longer works: run 'onecli login' to sign in again"
 }
 
 // answerFail maps a call the server refused onto its code, its exit code
