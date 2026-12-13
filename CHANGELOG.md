@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.14.2](https://github.com/onecli/onecli-cli/compare/v3.14.1...v3.14.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* a login wait of at most 5 minutes, and logout ends a session with its own token ([#182](https://github.com/onecli/onecli-cli/issues/182)) ([a9f79b9](https://github.com/onecli/onecli-cli/commit/a9f79b9301c715b2b24488bfc74301020814a3ad))
+
 ## [3.14.1](https://github.com/onecli/onecli-cli/compare/v3.14.0...v3.14.1) (2026-12-12)
 
 
