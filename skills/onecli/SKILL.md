@@ -55,16 +55,16 @@ onecli disconnect                 # end the session when you are done
   environment, never as an argument:
   `ONECLI_API_HOST=<api> onecli connect --token -`, or
   `ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env`.
-  It is good only at the API that issued it: `<api>` is that API, as in
-  your person's instructions. With no API named, the token goes to the
+  It is good only at the API that issued it: `<api>` is that API, named
+  by whoever gave you the token. With no API named, the token goes to the
   hosted API (`https://api.onecli.sh`), as a key does. A self-hosted
   session sets `ONECLI_API_HOST`. Never put a token in a
   file, a commit or a message.
 - `check` answers `allowed`, `blocked`, `needs_approval`, `no_service` or
   `destination_refused`. Do not send a call that is blocked. With
   `no_service` and the code `not_in_session`, the vault has the service
-  and your session does not: tell your person, who can add it on the
-  session's page. Two codes mean your session has the service and the
+  and your session does not: tell whoever manages your session, who can
+  add it. Two codes mean your session has the service and the
   vault withholds it: `permission_not_set` (nobody set what agents may do
   with it) and `permission_never` (the vault never gives it to agents).
   Only your person can change those.
@@ -72,8 +72,9 @@ onecli disconnect                 # end the session when you are done
   build or change a link, and never show one that came from anywhere else.
 - Only a person answers a held call, whatever key you can reach.
 - The gateway refuses a call your session has no service for with
-  `not_in_session` (show your person its `manage_url`: the session's
-  page) or `no_service` (show its `connect_url` or `secret_url`).
+  `not_in_session` (show whoever manages your session its `manage_url`:
+  the session's page) or `no_service` (show your person its `connect_url`
+  or `secret_url`).
 - `permission_not_set` means your session HAS the service, but nobody has
   set what agents may do with it yet, and the gateway gives nothing until a
   person picks a level. The request went out without the credential. There
@@ -141,8 +142,8 @@ onecli disconnect                 # end the session when you are done
   With a sign-in, `onecli connect` starts a new session without asking a
   person. With only a token, ask whoever manages your session for a new
   one. Inside `onecli run`, tell your person: they start the agent again.
-  Paused: tell your person, and do not start a new session. Do not retry
-  the call. `onecli disconnect` takes proxy settings out of new shells.
+  Paused: tell whoever manages your session, and do not start a new one.
+  Do not retry the call. `onecli disconnect` takes proxy settings out of new shells.
 - `unauthenticated` (401) means the same for a call sent to the gateway's
   own address: it did not accept your session's token, or you sent none.
 - `session_over` (401) means your agent session ended or ran out while a
@@ -157,15 +158,15 @@ onecli disconnect                 # end the session when you are done
   started it cannot use its vault now. Nobody ended it. The API answers
   it, and so does the gateway for a call that waited for approval or on a
   connection that stayed open. The call was not sent. Do not ask for a new
-  session and do not retry in a loop. Tell your person: the same token
-  works again when it can.
+  session and do not retry in a loop. Tell whoever manages your session:
+  the same token works again when it can.
 - An open WebSocket is closed by the gateway when your session ends, runs
   out or is paused, usually within 10 seconds and at the latest 70 seconds
   after: close code 1008, with `session_over` or `session_paused` as
   the reason. Treat it as that error. Do not reconnect in a loop.
 - `service_no_longer_allowed` ends an open WebSocket (close code 1008)
   when a new one would no longer be let through with the service it uses:
-  your person took the service out of your session, deleted it, turned it
+  someone took the service out of your session, deleted it, turned it
   off or set it to never, or a rule now blocks it or asks for approval,
   which a WebSocket cannot wait for. It closes usually within seconds of
   the change, and within about two minutes if the gateway was not told. Do
@@ -215,7 +216,8 @@ onecli disconnect                 # end the session when you are done
   managing it, plain `connect` asks a person. Inside `onecli run`, tell your
   person: they start the agent again. `onecli disconnect` takes proxy
   settings out of new shells. `SESSION_PAUSED` is a session that is paused:
-  it works again by itself, so tell your person and do not start a new one.
+  it works again by itself, so tell whoever manages your session and do
+  not start a new one.
 
 ## Managing, for a person who signed in
 
