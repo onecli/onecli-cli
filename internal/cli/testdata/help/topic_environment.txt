@@ -42,7 +42,7 @@ Which key a command uses, of the ones this run holds:
 
   starting an agent session   the auth key, else the device key, else the
   ('run', 'exec', 'sessions   API key
-  create', 'connect --vault')
+  create', 'connect')
   reading, and changing a     the API key, else the device key, else the
   session                     auth key, which sees its machine's vault and
                               the sessions it started

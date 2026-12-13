@@ -22,6 +22,11 @@ type cliError struct {
 	exit   int
 	msg    string
 	action string
+	// actionFor, when set, words the next step for the place the command
+	// ran in, in place of action: report asks it. What 'onecli connect'
+	// does depends on whether this computer has a sign-in, and a session's
+	// refusal is mapped where no Factory is at hand.
+	actionFor func(*Factory) string
 	// cause is the API's answer the error was made from, when it was.
 	cause error
 }
@@ -45,7 +50,13 @@ func usageErr(cmd *cobra.Command, msg string) error {
 		action: "see '" + cmd.CommandPath() + " --help'"}
 }
 
-const actionConnect = "connect first: 'onecli connect' asks your person to start an agent session here"
+// The next step when there is no agent session here, by what plain
+// 'onecli connect' does in this place: with a sign-in it starts the
+// session itself, with none it asks a person.
+const (
+	actionConnectSignIn = "connect first: 'onecli connect' starts an agent session here with your sign-in. Nobody is asked"
+	actionConnectAsk    = "connect first: 'onecli connect' asks your person to start an agent session here"
+)
 
 // actionRunAgain is the next step where a session is over inside an
 // `onecli run`: connect is refused there, and the run's session is the
@@ -54,11 +65,14 @@ const actionRunAgain = "tell your person: they start the agent again with onecli
 
 // connectAction is the next step when there is no live session here:
 // connect, but for a command inside an `onecli run`.
-func connectAction() string {
-	if insideRun() {
+func (f *Factory) connectAction() string {
+	switch {
+	case insideRun():
 		return actionRunAgain
+	case f.hasSignIn():
+		return actionConnectSignIn
 	}
-	return actionConnect
+	return actionConnectAsk
 }
 
 // insideRun reports whether this command was started by an `onecli run`.
@@ -67,7 +81,7 @@ func connectAction() string {
 func insideRun() bool { return os.Getenv(runSessionVar) != "" }
 
 func notConnected(msg string) error {
-	return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: msg, action: connectAction()}
+	return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, msg: msg, actionFor: (*Factory).connectAction}
 }
 
 // sessionFail maps an error from the agent routes onto a CLI error: a 401
@@ -83,7 +97,18 @@ func sessionFail(err error) error {
 	if isPaused(err) {
 		return &cliError{code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired, msg: e.Message, action: actionPaused}
 	}
-	return answerFail(e.StatusCode, e.Message, e.RetryAfter, connectAction())
+	return sessionAnswerFail(e)
+}
+
+// sessionAnswerFail is answerFail for a session's own call: a caller that
+// was not known (401) holds no live session, and the next step is to
+// connect.
+func sessionAnswerFail(e *sessionapi.Error) *cliError {
+	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, "")
+	if e.StatusCode == http.StatusUnauthorized {
+		ce.actionFor = (*Factory).connectAction
+	}
+	return ce
 }
 
 // sessionPausedCode is the code of the 401 a paused session's own token
@@ -230,7 +255,7 @@ func (f *Factory) report(ctx context.Context, err error) int {
 	ce, ok := errors.AsType[*cliError](err)
 	if !ok {
 		if e, ok := errors.AsType[*sessionapi.Error](err); ok {
-			ce = answerFail(e.StatusCode, e.Message, e.RetryAfter, connectAction())
+			ce = sessionAnswerFail(e)
 		} else if e, ok := errors.AsType[*api.APIError](err); ok {
 			ce = answerFail(e.StatusCode, e.Message, e.RetryAfter, actionSignIn)
 		}
@@ -242,6 +267,10 @@ func (f *Factory) report(ctx context.Context, err error) int {
 	if ce == nil {
 		ce = &cliError{code: exitcode.CodeError, exit: exitcode.Error, msg: err.Error()}
 	}
-	p.Error(ce.code, ce.msg, ce.action)
+	action := ce.action
+	if ce.actionFor != nil {
+		action = ce.actionFor(f)
+	}
+	p.Error(ce.code, ce.msg, action)
 	return ce.exit
 }

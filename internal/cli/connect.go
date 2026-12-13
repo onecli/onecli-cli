@@ -43,26 +43,37 @@ func newConnectCmd(f *Factory) *cobra.Command {
 	o := &connectOptions{f: f}
 	cmd := &cobra.Command{
 		Use:   "connect",
-		Short: "Start an agent session here",
-		Long: `Start an agent session here: a token for chosen services of one vault,
-with an end date. It writes agent.env (mode 0600) with the session's token
-and the gateway's address, and a line in your shell profile that reads it.
+		Short: "Connect this shell to an agent session",
+		Long: `Connect this shell to an agent session: a token for chosen services of
+one vault, with an end date. It writes agent.env (mode 0600) with the
+session's token and the gateway's address, and a line in your shell
+profile that reads it.
 
-Three ways to connect:
-  with nothing          prints a link and a code, then waits. Your person
-                        opens the link, checks that the page shows the
-                        same code, and picks the vault, the services and
-                        the end date
-  with --token - or     uses a token you already hold, from 'onecli
-  --from-env            sessions create': read from standard input, or
+Three ways to connect. Use the first one that fits:
+  a token you were      with --token - or --from-env: the token whoever
+  handed                manages your session gave you ('onecli sessions
+                        create' prints one), read from standard input or
                         from ONECLI_AGENT_TOKEN. Never an argument. A
                         token goes where a key goes: ONECLI_API_HOST,
                         else the config file, else your sign-in's API,
                         else https://api.onecli.sh. A self-hosted
                         session sets ONECLI_API_HOST
-  with --vault          starts a session with your own sign-in (after
-                        onecli login), for all the vault's services or
-                        the ones --services names
+  your sign-in          after 'onecli login', or with a key in
+                        ONECLI_AUTH_KEY or ONECLI_API_KEY, plain 'onecli
+                        connect' starts the session itself. Nobody is
+                        asked. It is for all the vault's services, or
+                        the ones --services names, and lasts one hour
+                        unless --for or --no-expiry says otherwise
+  asking a person       with no token and no sign-in, it prints a link
+                        and a code, then waits. Your person opens the
+                        link, checks that the page shows the same code,
+                        and picks the vault, the services and the end
+                        date
+
+The vault your sign-in uses is the one --vault names, else ONECLI_VAULT,
+else the nearest .onecli.json, else the default from 'onecli vaults use',
+else the only vault the sign-in reaches. With several and none named, it
+lists them and starts nothing: it never falls back to asking a person.
 
 A session ends at its end date, or when 'onecli disconnect' ends it. To
 connect this place again, disconnect it first.
@@ -74,14 +85,15 @@ so: --gateway <host:port>, the host a name or an IPv4 address.
 
 Inside 'onecli run' it is refused: the run has its own agent session.
 For another service, ask your person to add it on the session's page.`,
-		Example: `  # Ask your person: prints a link and a code, then waits
-  onecli connect
-
-  # With a token from 'onecli sessions create', kept out of shell history
+		Example: `  # With a token you were handed, kept out of shell history
   printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
   ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env
 
-  # With your own sign-in, for two services of a vault, for a week
+  # Signed in: starts the session itself. Not signed in: prints a link
+  # and a code for your person, then waits
+  onecli connect
+
+  # Signed in, for two services of a vault, for a week
   onecli connect --vault Production --services github,Stripe --for 7d`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -94,11 +106,11 @@ For another service, ask your person to add it on the session's page.`,
 	fl := cmd.Flags()
 	fl.StringVar(&o.Token, "token", "", "Use a session token you already hold: the only `value` taken is -, which reads standard input")
 	fl.BoolVar(&o.FromEnv, "from-env", false, "Like --token, with the token taken from ONECLI_AGENT_TOKEN")
-	fl.StringVar(&o.Vault, "vault", "", "Start a session on this `vault` (id, name or slug) with your sign-in")
-	fl.StringSliceVar(&o.Services, "services", nil, "With --vault: only these `services`, comma-separated (unset: all of them)")
-	fl.StringSliceVar(&o.Sources, "sources", nil, "With --vault: "+sourcesFlagHelp)
+	fl.StringVar(&o.Vault, "vault", "", "With your sign-in: start the session on this `vault` (id, name or slug)")
+	fl.StringSliceVar(&o.Services, "services", nil, "With your sign-in: only these `services`, comma-separated (unset: all of them)")
+	fl.StringSliceVar(&o.Sources, "sources", nil, "With your sign-in: "+sourcesFlagHelp)
 	fl.StringVar(&o.Gateway, "gateway", "", gatewayFlagHelp)
-	addLifeFlags(cmd, &o.Life, "With --vault: ")
+	addLifeFlags(cmd, &o.Life, "With your sign-in: ")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
 	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "How long to wait for your person when asking them")
@@ -175,8 +187,17 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if err := checkGatewayFlag(o.Gateway); err != nil {
 		return err
 	}
-	if o.Vault == "" && (len(o.Services) > 0 || len(o.Sources) > 0 || o.Life.set()) {
-		return validationErr("--services, --sources, --for and --no-expiry go with --vault: otherwise your person picks them, or the token already has them")
+	// The way to connect: a token already held, else this computer's
+	// sign-in, else asking a person. A vault named asks for the sign-in
+	// outright, and with none the refusal is the sign-in's own.
+	held := o.Token != "" || o.FromEnv
+	signIn := !held && (o.Vault != "" || f.hasSignIn())
+	if !signIn && (len(o.Services) > 0 || len(o.Sources) > 0 || o.Life.set()) {
+		if held {
+			return validationErr("--services, --sources, --for and --no-expiry do not go with a token you already hold: its session has them already")
+		}
+		return validationErr("--services, --sources, --for and --no-expiry need a sign-in ('onecli login'): " +
+			"with none, your person picks them on the page the link opens")
 	}
 	life, err := o.Life.read()
 	if err != nil {
@@ -206,7 +227,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 	// What each way sends, and the call that makes the session.
 	var start func(context.Context) (sessionapi.Session, error)
 	// gotSources are the password managers a session started here with
-	// --vault was given, as the API's answer listed them.
+	// the sign-in was given, as the API's answer listed them.
 	var gotSources []sessionServiceOut
 	switch {
 	case token != "":
@@ -222,13 +243,14 @@ func (o *connectOptions) run(ctx context.Context) error {
 			return sessionapi.Session{ID: self.ID, Name: self.Name, VaultID: self.Vault.ID,
 				ExpiresAt: self.ExpiresAt, Gateway: self.Gateway, Token: token}, nil
 		}
-	case o.Vault != "":
-		// With this computer's sign-in, on a vault named by id, name or slug.
+	case signIn:
+		// With this computer's sign-in, and nobody asked: on the vault
+		// --vault names, else the one the sign-in's commands use.
 		starter, err := f.starterClient()
 		if err != nil {
 			return err
 		}
-		vaultID, err := resolveVaultID(ctx, starter, o.Vault)
+		vaultID, err := o.signInVault(ctx)
 		if err != nil {
 			return err
 		}
@@ -269,7 +291,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 
 	// One session per place: the one held is never dropped by surprise.
 	// It is asked of its own API, whichever API the new session is
-	// started at: with --vault that one is the person's.
+	// started at: with a sign-in that one is the person's.
 	if held := sessionenv.HeldToken(dir); held != "" && held != token {
 		self, err := f.fileSessionAPI(dir).Me(ctx, held)
 		if err == nil {
@@ -316,6 +338,33 @@ func (o *connectOptions) run(ctx context.Context) error {
 	}
 	res.Sources = gotSources
 	return f.Printer().Print(res, connectedView)
+}
+
+// hasSignIn reports whether this computer has a sign-in a session can be
+// started with (see starterKey): an auth key, a device key or an API key.
+func (f *Factory) hasSignIn() bool { return !f.SignIn().Empty() }
+
+// signInVault is the id of the vault a session started with the sign-in
+// is on: the one --vault names, else the one the sign-in's other commands
+// use (see sessionSourceFor), so 'onecli connect' and 'onecli status'
+// never pick two. A vault the person named is looked up now. One the
+// command chose is said on stderr.
+func (o *connectOptions) signInVault(ctx context.Context) (string, error) {
+	src, err := o.f.sessionSourceFor(ctx, o.Vault)
+	if err != nil {
+		return "", err
+	}
+	if src.resolve != nil {
+		v, err := src.resolve(ctx)
+		if err != nil {
+			return "", err
+		}
+		src.vaultID, src.vaultName = v.ID, v.Name
+	}
+	if o.Vault == "" {
+		o.f.Printer().Stderr(usingVault(src.label(), src.folder))
+	}
+	return src.vaultID, nil
 }
 
 // actionHeldUnknown is the next step when the server did not say whether

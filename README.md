@@ -68,14 +68,18 @@ pointing at it, such as 1Password, cannot be listed).
 An agent, where it runs:
 
 ```bash
-onecli connect                       # prints a link and a code, then waits
+onecli connect                       # signed in: starts a session. Else a link and a code
 onecli services                      # what this session can use (never a value)
 onecli exec -- curl https://api.github.com/user
 ```
 
-You open the link, pick the vault, the services and the end date, and the
-agent is connected. Or start the session yourself and hand over its token,
-which is shown once:
+On a computer where you ran `onecli login`, `connect` starts the session
+with your sign-in and asks nobody: on the vault `--vault` names, else
+`ONECLI_VAULT`, the nearest `.onecli.json`, the default from
+`onecli vaults use`, or the only vault you reach. With no sign-in it prints
+a link and a code, then waits: you open the link, pick the vault, the
+services and the end date, and the agent is connected. Or start the
+session yourself and hand over its token, which is shown once:
 
 ```bash
 onecli sessions create --vault Production --services github --for 7d
@@ -96,7 +100,7 @@ Run `onecli --help`, or `onecli <command> --help` for flags and examples.
 own token, from agent.env or `ONECLI_AGENT_TOKEN`, never your key:
 
 ```
-onecli connect                   Start an agent session here
+onecli connect                   Connect this shell to an agent session
 onecli status                    Show this agent session
 onecli services                  List the services this session can use
 onecli check <method> <url>      Ask what a call would do, without sending it
@@ -208,7 +212,7 @@ Which key a command uses, of the ones the run holds:
 
 | The command | Uses |
 |-------------|------|
-| Starts an agent session (`run`, `exec`, `sessions create`, `connect --vault`) | the auth key, else the device key, else the API key |
+| Starts an agent session (`run`, `exec`, `sessions create`, `connect`) | the auth key, else the device key, else the API key |
 | Reads, or changes a session | the API key, else the device key, else the auth key (which sees its machine's vault and the sessions it started) |
 | Manages (vaults, services, machines, devices, requests, API keys) | the API key, else the device key. With an auth key alone it is refused: `FORBIDDEN`, exit 5. A use-only device key is refused by the server: `FORBIDDEN` |
 

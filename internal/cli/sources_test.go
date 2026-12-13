@@ -58,7 +58,7 @@ func TestSourcesThatNameNoneOrTwoAreRefused(t *testing.T) {
 	}
 }
 
-// connect --vault takes the same flag, and it goes with --vault only.
+// connect takes the same flag when it starts a session with a sign-in.
 func TestConnectVaultGivesTheSourcesNamed(t *testing.T) {
 	h := ownerHarness(t)
 	h.ok("connect", "--vault", "Team", "--sources", "bitwarden", "--no-profile")
@@ -67,6 +67,7 @@ func TestConnectVaultGivesTheSourcesNamed(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	h = ownerHarness(t)
+	h.key = ""
 	h.fails(exitcode.CodeValidation, exitcode.Error, "connect", "--sources", "bitwarden")
 }
 
