@@ -32,7 +32,6 @@ Manage OneCLI (a person, signed in with onecli login):
 
 Other commands:
   config      Read and change settings
-  sandbox     Check the sandbox 'onecli run --enforce' uses
   version     Show the version
   update      Update onecli to the newest release
   completion  Print a shell completion script

@@ -109,9 +109,8 @@ call the OneCLI API at all.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
 gateway, so no call can skip it, and where your OneCLI keys cannot be
-read. Check that sandbox with 'onecli sandbox audit'. Without --enforce,
-the agent runs as you and can read your files, your OneCLI keys among
-them.
+read. Without --enforce, the agent runs as you and can read your files,
+your OneCLI keys among them.
 
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while

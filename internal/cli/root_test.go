@@ -281,6 +281,16 @@ func TestNoCommandOrFlagIsHiddenDeprecatedOrAliased(t *testing.T) {
 	walk(NewRootCmd(newHarness(t).factory()))
 }
 
+// The sandbox command is gone, with no stub left to say so: the checks it
+// ran are the live bypass suite now.
+func TestSandboxCommandIsGone(t *testing.T) {
+	h := newHarness(t)
+	e := h.fails(exitcode.CodeUsage, exitcode.Error, "sandbox", "audit")
+	if !strings.Contains(e.Error, `unknown command "sandbox"`) {
+		t.Fatalf("got %q", e.Error)
+	}
+}
+
 // An unknown flag is named as it was typed, also before a "--".
 func TestUnknownFlagBeforeADashDashIsNamed(t *testing.T) {
 	h := newHarness(t)

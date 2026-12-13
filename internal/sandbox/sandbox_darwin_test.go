@@ -3,8 +3,8 @@
 package sandbox
 
 // Unit tests for the Seatbelt profile. They pin SYNTAX; the behavioural
-// proof that each rule actually fires lives in the live bypass suite and
-// in `onecli sandbox audit`. Both matter: the docker.sock rule passed a
+// proof that each rule actually fires lives in the live bypass suite
+// (internal/cli). Both matter: the docker.sock rule passed a
 // text assertion for its entire life while matching nothing at runtime.
 
 import (
@@ -17,8 +17,8 @@ import (
 func TestProfileShape(t *testing.T) {
 	// The profile is the enforcement layer: pin its structural
 	// invariants so a refactor can't silently weaken it. These assertions
-	// pin SYNTAX only; behavioural proof lives in TestLiveEnforceWrapBypasses
-	// and `onecli sandbox audit`. The distinction is not academic: the
+	// pin SYNTAX only; behavioural proof lives in TestLiveEnforceWrapBypasses.
+	// The distinction is not academic: the
 	// docker.sock rule below passed a text assertion for its entire life
 	// while matching nothing at runtime.
 	profile := profileFor("/Users/probe", 4242)
