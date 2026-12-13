@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -205,13 +206,20 @@ func TestLogoutDryRunChangesNothing(t *testing.T) {
 // at the API apiHost share it.
 func shareSession(t *testing.T, apiHost, key, id string) {
 	t.Helper()
+	shareSessionWithToken(t, apiHost, key, id, testRunToken)
+}
+
+// shareSessionWithToken is shareSession with the session's token filed
+// as token.
+func shareSessionWithToken(t *testing.T, apiHost, key, id, token string) {
+	t.Helper()
 	dir, err := config.CredentialsDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	k := sessionstore.Key{API: apiHost, TokenID: sessionstore.TokenID(key), Vault: "vlt_1"}
 	_, err = sessionstore.NewStore(dir).Get(t.Context(), k, sessionstore.Options{}, func(context.Context, sessionstore.Session) (sessionstore.Session, error) {
-		return sessionstore.Session{SessionID: id, VaultID: "vlt_1", Token: testRunToken, ExpiresAt: time.Now().Add(time.Hour)}, nil
+		return sessionstore.Session{SessionID: id, VaultID: "vlt_1", Token: token, ExpiresAt: time.Now().Add(time.Hour)}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +263,77 @@ func TestLogoutSendsNoKeyToASessionsOtherAPI(t *testing.T) {
 	}
 	if len(sharedSessionIDs(t)) != 0 {
 		t.Fatal("logout left the sessions file")
+	}
+}
+
+// A session its starting key can no longer end (the key was revoked with
+// its machine, say, which ended the session too) is asked once more with
+// its own token, at the same API. A session that ends that way, or that
+// the server says is over already, is not named. Any other answer is: its
+// end was not confirmed. A server that fails is not a refusal of the key,
+// so the token is not sent, and neither is a filed token that is not
+// shaped like a session's.
+func TestLogoutEndsASessionWithItsOwnToken(t *testing.T) {
+	noContent := func(w http.ResponseWriter) { w.WriteHeader(204) }
+	for _, tc := range []struct {
+		name  string
+		byKey int                         // what DELETE /v2/agent-sessions/{id} answers the starting key
+		own   func(w http.ResponseWriter) // what DELETE /v2/agent-sessions/me answers the token; nil: never asked
+		// token is the session's token as filed ("": a real one).
+		token string
+		// notEnded is sessions_not_ended.
+		notEnded string
+	}{
+		{name: "its key ends it", byKey: 204, notEnded: "[]"},
+		{name: "its token ends it", byKey: 401, own: noContent, notEnded: "[]"},
+		{name: "a key that may not end it", byKey: 403, own: noContent, notEnded: "[]"},
+		{name: "it was over already", byKey: 401, notEnded: "[]",
+			own: func(w http.ResponseWriter) { writeV2Error(w, 401, "session_over", "This agent session has ended.") }},
+		{name: "it is paused", byKey: 401, notEnded: "[ses_1]",
+			own: func(w http.ResponseWriter) { writeV2Error(w, 401, "session_paused", "This agent session is paused.") }},
+		{name: "a token the server does not know", byKey: 401, notEnded: "[ses_1]",
+			own: func(w http.ResponseWriter) { writeV2Error(w, 401, "unauthenticated", "Not signed in.") }},
+		{name: "the token's end fails", byKey: 401, notEnded: "[ses_1]",
+			own: func(w http.ResponseWriter) { writeV2Error(w, 500, "internal", "Something went wrong.") }},
+		{name: "the server fails", byKey: 500, notEnded: "[ses_1]"},
+		{name: "a filed token that is another kind of key", byKey: 401, token: testKey, notEnded: "[ses_1]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.key, h.authKey = "", testVaultAuthKey
+			storeSignIn(t, h, auth.SignIn{AuthKey: testVaultAuthKey})
+			token := cmp.Or(tc.token, testRunToken)
+			shareSessionWithToken(t, h.api.srv.URL, testVaultAuthKey, "ses_1", token)
+			h.api.on("DELETE /v2/agent-sessions/ses_1", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.byKey == 204 {
+					w.WriteHeader(204)
+					return
+				}
+				writeV2Error(w, tc.byKey, "refused", "Refused.")
+			})
+			h.api.on("DELETE /v2/agent-sessions/me", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.own == nil {
+					t.Error("the session's token was sent")
+					noContent(w)
+					return
+				}
+				tc.own(w)
+			})
+			h.ok("logout")
+			if c := h.api.callsTo("DELETE /v2/agent-sessions/ses_1"); len(c) != 1 || c[0].Auth != "Bearer "+testVaultAuthKey {
+				t.Fatalf("ends by key = %+v", c)
+			}
+			if c := h.api.callsTo("DELETE /v2/agent-sessions/me"); tc.own != nil && (len(c) != 1 || c[0].Auth != "Bearer "+testRunToken) {
+				t.Fatalf("ends by token = %+v", c)
+			}
+			if got := fmt.Sprint(h.object()["sessions_not_ended"]); got != tc.notEnded {
+				t.Fatalf("sessions_not_ended = %s, want %s", got, tc.notEnded)
+			}
+			if len(sharedSessionIDs(t)) != 0 {
+				t.Fatal("logout left the sessions file")
+			}
+			h.mustNotContain(testVaultAuthKey, token)
+		})
 	}
 }
 
