@@ -507,6 +507,21 @@ func TestLoginRefusals(t *testing.T) {
 	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--timeout", "0s")
 }
 
+// A sign-in link lasts 5 minutes at the server. A longer wait could only
+// end in "expired", so it is refused before anything is sent, and the
+// refusal says why. A wait of the link's whole life is fine.
+func TestLoginWaitsAtMostAsLongAsALinkLasts(t *testing.T) {
+	h := ownerHarness(t)
+	e := h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--timeout", "6m")
+	if !strings.Contains(e.Error, "a sign-in link lasts 5 minutes") || !strings.Contains(e.Error, "--timeout can be at most 5m") {
+		t.Fatalf("error = %q", e.Error)
+	}
+	if len(h.api.allCalls()) != 0 {
+		t.Fatalf("a refused wait called the API: %+v", h.api.allCalls())
+	}
+	h.ok("login", "--timeout", "5m", "--dry-run")
+}
+
 // A key is never an argument: the refusal says how to give it, never
 // holds it, and nothing is stored or sent.
 func TestLoginRefusesAKeyOnTheCommandLine(t *testing.T) {
@@ -538,6 +553,7 @@ func TestLoginInTheBrowser(t *testing.T) {
 		opened   bool
 		openErr  error // what starting the browser answers
 		wantNote string
+		wantErr  string // in the error's words
 	}{
 		{name: "pending then ok", session: cliSession, opened: true, wantNote: "Your browser opens in a moment. Check that the page shows this code:\n\n    abcd-ef01\n\nBrowser did not open? Use this link:\nhttp://localhost:1/auth/cli?code=abcdef0123456789\n",
 			polls: []string{`{"status":"pending"}`, `{"status":"pending"}`, signInAnswer(testDeviceKey, true)}},
@@ -549,7 +565,8 @@ func TestLoginInTheBrowser(t *testing.T) {
 		// middle is not an answer: the wait goes on, and says so once.
 		{name: "a lost connection is ridden out", session: cliSession, opened: true, wantNote: "Lost the connection to OneCLI. Still waiting: trying again\n",
 			polls: []string{dropConnection, dropConnection, signInAnswer(testDeviceKey, true)}},
-		{name: "expired", session: cliSession, polls: []string{`{"status":"expired"}`}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
+		{name: "expired", session: cliSession, polls: []string{`{"status":"expired"}`}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true,
+			wantErr: "a sign-in link lasts 5 minutes"},
 		{name: "times out", session: cliSession, polls: []string{`{"status":"pending"}`}, args: []string{"--timeout", "1s"}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, opened: true},
 		{name: "unknown status", session: cliSession, polls: []string{`{"status":"weird"}`}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
 		{name: "a bad device key", session: cliSession, polls: []string{signInAnswer("oc_key_not_a_device_key", true)}, code: exitcode.CodeError, exit: exitcode.Error, opened: true},
@@ -586,7 +603,9 @@ func TestLoginInTheBrowser(t *testing.T) {
 			})
 			args := append([]string{"login"}, tc.args...)
 			if tc.code != "" {
-				h.fails(tc.code, tc.exit, args...)
+				if e := h.fails(tc.code, tc.exit, args...); !strings.Contains(e.Error, tc.wantErr) {
+					t.Fatalf("error %q lacks %q", e.Error, tc.wantErr)
+				}
 			} else {
 				h.ok(args...)
 				if h.object()["email"] != "ada@example.com" {

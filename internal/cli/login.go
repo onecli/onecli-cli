@@ -79,8 +79,13 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 	return text
 })
 
-// loginTimeout is how long a browser sign-in is waited for by default.
-const loginTimeout = 5 * time.Minute
+// signInLinkLife is how long the server keeps a browser sign-in's link:
+// a wait longer than that could only end in "expired".
+const signInLinkLife = 5 * time.Minute
+
+// loginTimeout is how long a browser sign-in is waited for by default:
+// the link's whole life, also the longest wait --timeout takes.
+const loginTimeout = signInLinkLife
 
 // loginOptions are `onecli login`.
 type loginOptions struct {
@@ -150,7 +155,7 @@ pasted is only removed, never revoked.`,
 	fl.StringVar(&o.AuthKey, "auth-key", "", "Store an auth key you already have: give -, and the key on standard input")
 	fl.StringVar(&o.APIKey, "api-key", "", "Store an API key you already have: give -, and the key on standard input")
 	fl.BoolVar(&o.NoOpen, "no-open", false, "Print the sign-in link without opening a browser")
-	fl.DurationVar(&o.Timeout, "timeout", loginTimeout, "How long to wait for the browser sign-in")
+	fl.DurationVar(&o.Timeout, "timeout", loginTimeout, "How long to wait for the browser sign-in, at most 5m: a sign-in link lasts 5 minutes")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would happen, without signing in")
 	fl.BoolVar(&o.UseOnly, "use-only", false, "Ask for a device key that only starts agent sessions, and manages nothing")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent signs in: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
@@ -218,12 +223,15 @@ func (o *loginOptions) run(ctx context.Context) error {
 		return err
 	}
 	var in auth.SignIn
-	if paste != nil {
+	switch {
+	case paste != nil:
 		if in, err = paste.read(f, o); err != nil {
 			return err
 		}
-	} else if o.Timeout <= 0 {
+	case o.Timeout <= 0:
 		return validationErr("--timeout must be positive")
+	case o.Timeout > signInLinkLife:
+		return validationErr("a sign-in link lasts 5 minutes: --timeout can be at most 5m")
 	}
 	host := f.APIHost()
 	if err := checkLabel("kind", o.Kind); err != nil {
@@ -638,7 +646,7 @@ func (b *browserLogin) run(ctx context.Context) (*api.CLIAuthPoll, error) {
 			return p, nil
 		case p.Status == "expired":
 			return nil, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-				msg: "the sign-in link expired or was already used", action: "run 'onecli login' again"}
+				msg: "the sign-in link expired or was already used: a sign-in link lasts 5 minutes", action: "run 'onecli login' again"}
 		case p.Status == "pending":
 		default:
 			return nil, fmt.Errorf("unexpected sign-in status %q", p.Status)
