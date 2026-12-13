@@ -59,8 +59,8 @@ func newCheckCmd(f *Factory) *cobra.Command {
 			"person's approval, or refused, and by which rule. Nothing is sent.\n" +
 			"An unknown answer is never an allow: the command then fails.\n\n" +
 			"When the vault has a service for the call and this session does not\n" +
-			"list it, the answer is no_service with the code not_in_session. A\n" +
-			"person can add the service on the session's page.\n" +
+			"list it, the answer is no_service with the code not_in_session.\n" +
+			"Whoever can manage your session can add the service.\n" +
 			"When the session lists the service and the vault does not give it to\n" +
 			"agents, the answer is no_service with the code permission_not_set\n" +
 			"(nobody set what agents may do with it) or permission_never (it is set\n" +

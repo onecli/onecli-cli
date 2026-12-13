@@ -305,7 +305,8 @@ Errors go to stderr: `✗ message` and the next step at a terminal,
 5 forbidden or denied, 130 interrupted. Exit 2 has two codes:
 `AUTH_REQUIRED` (sign in, or connect: a session that is over never comes
 back) and `SESSION_PAUSED` (the agent session is paused and works again by
-itself: connect nothing, tell your person). `exec` and `run` exit with the command's own code.
+itself: connect nothing, tell whoever can manage your session). `exec` and
+`run` exit with the command's own code.
 
 Every command that changes something takes `--dry-run`. Deleting a vault
 or a service, ending an agent session and revoking an API key ask first;

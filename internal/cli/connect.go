@@ -86,7 +86,7 @@ API's own host. Where this place reaches the gateway somewhere else, say
 so: --gateway <host:port>, the host a name or an IPv4 address.
 
 Inside 'onecli run' it is refused: the run has its own agent session.
-For another service, ask your person to add it on the session's page.`,
+For another service, ask whoever can manage your session to add it.`,
 		Example: `  # With a token you were handed, kept out of shell history
   printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
   ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env
@@ -183,7 +183,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if insideRun() {
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
 			msg:    "this is already inside onecli run, which has its own agent session",
-			action: "to use another service, ask your person to add it on the session's page. If the run's session is over, " + actionRunAgain}
+			action: "to use another service, ask whoever can manage your session to add it. If the run's session is over, " + actionRunAgain}
 	}
 	if err := checkSessionName(o.Name); err != nil {
 		return err
@@ -419,7 +419,7 @@ func (o *connectOptions) ask(ctx context.Context, client *sessionapi.Client, in 
 			// the action adds only the commands.
 			return sessionapi.Session{}, &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: e.Message,
 				action: waitAction(e.RetryAfter, "wait") + ", then run 'onecli connect' again. " +
-					"With a token from your person, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"}
+					"With a token from whoever can manage your session, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"}
 		}
 		return sessionapi.Session{}, sessionFail(err)
 	}

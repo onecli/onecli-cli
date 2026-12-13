@@ -59,9 +59,9 @@ const (
 )
 
 // actionRunAgain is the next step where a session is over inside an
-// `onecli run`: connect is refused there, and the run's session is the
-// person's to start.
-const actionRunAgain = "tell your person: they start the agent again with onecli run"
+// `onecli run`: connect is refused there, and the run's session is for
+// whoever started the run to start again.
+const actionRunAgain = "tell whoever can manage your session: they start the agent again with onecli run"
 
 // connectAction is the next step when there is no live session here:
 // connect, but for a command inside an `onecli run`.
@@ -139,7 +139,7 @@ const sessionOverCode = "session_over"
 
 // actionPaused is the next step for a paused session. The server's
 // sentence says why and whom to tell. This adds only what not to do.
-const actionPaused = "tell your person. This session is not over: the same token works again by itself. Do not run 'onecli connect' for a new one"
+const actionPaused = "tell whoever can manage your session. This session is not over: the same token works again by itself. Do not run 'onecli connect' for a new one"
 
 // isPaused reports whether err is the refusal of a paused session's token.
 func isPaused(err error) bool {

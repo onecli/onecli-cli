@@ -131,8 +131,8 @@ func endSession(ctx context.Context, client *sessionapi.Client, token string) (e
 	case isPaused(err):
 		// Not over, and its token is refused now: it cannot end itself.
 		return endOutcome{}, &cliError{code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired, msg: e.Message,
-			action: "tell your person. The session was not ended and nothing was removed: it works again by itself, so do not " +
-				"start a new one. A person can end it with 'onecli sessions end <session>'. To remove only what is here, " +
+			action: "tell whoever can manage your session. The session was not ended and nothing was removed: it works again by itself, so do not " +
+				"start a new one. They can end it with 'onecli sessions end <session>'. To remove only what is here, " +
 				"run 'onecli disconnect --local-only'"}
 	case refused && e.StatusCode == http.StatusUnauthorized && e.Code == sessionOverCode:
 		// The server knows the token and says its session is over.
