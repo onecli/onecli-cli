@@ -278,7 +278,7 @@ func TestLogoutEndsASessionWithItsOwnToken(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		byKey int                         // what DELETE /v2/agent-sessions/{id} answers the starting key
-		own   func(w http.ResponseWriter) // what DELETE /v2/agent-sessions/me answers the token; nil: never asked
+		own   func(w http.ResponseWriter) // what DELETE /v2/agent-sessions/me answers the token (nil: never asked)
 		// token is the session's token as filed ("": a real one).
 		token string
 		// notEnded is sessions_not_ended.
