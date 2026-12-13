@@ -223,7 +223,7 @@ name, or an app or a host only one service of the vault has. A word two
 services share is a `CONFLICT` that lists them.
 
 **Other:** `onecli update`, `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
-`onecli completion bash|zsh|fish|powershell`, and the help topics
+and the help topics
 `onecli help output`, `onecli help exit-codes`, `onecli help environment`.
 
 ## Agent sessions

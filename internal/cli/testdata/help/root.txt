@@ -35,7 +35,6 @@ Other commands:
   sandbox     Check the sandbox 'onecli run --enforce' uses
   version     Show the version
   update      Update onecli to the newest release
-  completion  Print a shell completion script
   help        Help for a command, or a topic: output, exit-codes, environment
 
 Flags:

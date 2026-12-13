@@ -129,13 +129,10 @@ func NewRootCmd(f *Factory) *cobra.Command {
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
 
-	root.InitDefaultCompletionCmd()
-	for _, c := range root.Commands() {
-		if c.Name() == "completion" {
-			c.GroupID = groupOther
-			c.Short = "Print a shell completion script"
-		}
-	}
+	// No `onecli completion`: it only set up Tab for a person's shell, and
+	// every command in the list is one more line an agent reads. Cobra adds
+	// the command by itself unless told not to.
+	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(newHelpCmd())
 	root.SetHelpCommandGroupID(groupOther)
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
