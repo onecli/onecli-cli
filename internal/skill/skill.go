@@ -74,8 +74,13 @@ func Path(home, dir string) string {
 type Agent struct {
 	// Name is how the agent is named to a person.
 	Name string
-	// Dir is its config folder, relative to the home folder.
+	// Dir is the folder its skills folder is in, relative to the home
+	// folder.
 	Dir string
+	// Found is the agent's own config folder, when its skills are not in
+	// it: Codex keeps its config in ~/.codex and reads skills from
+	// ~/.agents. "" means Dir. The agent is here when either exists.
+	Found string
 }
 
 // Syncer keeps the skill files of this computer's agents.
@@ -223,16 +228,16 @@ func checkPage(page string) error {
 	return nil
 }
 
-// install writes doc as the skill of every agent whose config folder
-// exists, and returns the names of the agents it wrote for. It never makes
-// an agent's config folder. A skill file is written when it is missing, or
-// when this CLI wrote it (ownMark) and its text differs from doc: a file
-// someone else put there stays as it is.
+// install writes doc as the skill of every agent found here (see here),
+// and returns the names of the agents it wrote for. It never makes a
+// folder for an agent that is not here. A skill file is written when it is
+// missing, or when this CLI wrote it (ownMark) and its text differs from
+// doc: a file someone else put there stays as it is.
 func (s *Syncer) install(doc []byte) ([]string, error) {
 	var wrote []string
 	var errs []error
 	for _, a := range s.Agents {
-		if fi, err := os.Stat(filepath.Join(s.Home, a.Dir)); err != nil || !fi.IsDir() {
+		if !s.here(a) {
 			continue
 		}
 		path := Path(s.Home, a.Dir)
@@ -255,6 +260,20 @@ func (s *Syncer) install(doc []byte) ([]string, error) {
 		wrote = append(wrote, a.Name)
 	}
 	return wrote, errors.Join(errs...)
+}
+
+// here reports whether the agent is on this computer: the folder its
+// skills are in exists, or its own config folder does.
+func (s *Syncer) here(a Agent) bool {
+	for _, dir := range []string{a.Dir, a.Found} {
+		if dir == "" {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(s.Home, dir)); err == nil && fi.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // Notice returns the agents whose skill file was written since a person

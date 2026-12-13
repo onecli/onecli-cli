@@ -129,13 +129,41 @@ func TestTheSkillIsThePageFromThePersonsAPIWithNoCredential(t *testing.T) {
 		t.Fatalf("the skill fetch: %+v", calls)
 	}
 	for _, agent := range supportedAgents {
-		data, err := os.ReadFile(skill.Path(home, agent.spec.baseDir))
+		data, err := os.ReadFile(skill.Path(home, agent.spec.syncedSkillsDir()))
 		if err != nil || string(data) != skill.Document("# OneCLI for agents\n") {
 			t.Fatalf("%s skill: %q, %v", agent.spec.agentName, data, err)
 		}
 	}
 	if dir, err := config.UpdateDir(); err != nil || dir != s.Dir {
 		t.Fatalf("skill stamp is not beside the update state: %q, %v", dir, err)
+	}
+}
+
+// The folder an agent keeps its config in is not always the one it reads
+// skills from. These are the two that differ.
+func TestTheSkillGoesWhereEachAgentReadsSkills(t *testing.T) {
+	for _, tc := range []struct{ agent, installed, skills string }{
+		{"Codex", ".codex", ".agents"},
+		{"OpenCode", ".opencode", filepath.Join(".config", "opencode")},
+		{"OpenCode", filepath.Join(".config", "opencode"), filepath.Join(".config", "opencode")},
+	} {
+		t.Run(tc.agent+" in "+tc.installed, func(t *testing.T) {
+			home, _ := sessionHome(t)
+			h := newHarness(t)
+			s := h.skills()
+			if err := os.MkdirAll(filepath.Join(home, tc.installed), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(skill.Path(home, tc.skills)); err != nil {
+				t.Fatalf("no skill where %s reads skills: %v", tc.agent, err)
+			}
+			if got := s.Notice(); !slices.Equal(got, []string{tc.agent}) {
+				t.Fatalf("wrote for %v, want only %s", got, tc.agent)
+			}
+		})
 	}
 }
 

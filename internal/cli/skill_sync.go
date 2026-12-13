@@ -37,12 +37,21 @@ func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
 	}
 	agents := make([]skill.Agent, 0, len(supportedAgents))
 	for _, a := range supportedAgents {
-		agents = append(agents, skill.Agent{Name: a.spec.agentName, Dir: a.spec.baseDir})
+		agents = append(agents, skill.Agent{Name: a.spec.agentName, Dir: a.spec.syncedSkillsDir(), Found: a.spec.ownDir})
 	}
 	return &skill.Syncer{
 		Version: version, APIHost: apiHost, Dir: dir, Home: home, Agents: agents,
 		Fetch: sessionapi.New(apiHost).Skill, Now: time.Now,
 	}, nil
+}
+
+// syncedSkillsDir is the folder, relative to the home folder, the skill
+// sync writes this agent's skill under.
+func (a agentSpec) syncedSkillsDir() string {
+	if a.skillsDir != "" {
+		return a.skillsDir
+	}
+	return a.baseDir
 }
 
 // syncSkill runs after every command, whatever its answer. It starts the

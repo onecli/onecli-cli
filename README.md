@@ -377,9 +377,12 @@ sessions the sign-in's commands share). Settings are in
 
 After a command, onecli keeps its skill in the skills folder of each coding
 agent whose config folder exists in your home: Claude Code, Cursor, Codex,
-Hermes, jcode, OpenCode and OpenClaw. No session or sign-in is needed. It
-reads the page the OneCLI API serves, in the background, so a command never
-waits for it. A file someone else put there is never overwritten.
+Hermes, jcode, OpenCode and OpenClaw. It goes where the agent reads skills:
+`~/.agents/skills` for Codex and `~/.config/opencode/skills` for OpenCode,
+`skills` in the agent's own config folder for the others. No session or
+sign-in is needed. It reads the page the OneCLI API serves, in the
+background, so a command never waits for it. A file someone else put there
+is never overwritten.
 
 `connect` writes the session's proxy settings into Claude Code's
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.

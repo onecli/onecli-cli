@@ -236,6 +236,33 @@ func TestSyncWritesOnlyTheSkillOfAgentsFound(t *testing.T) {
 	}
 }
 
+// Codex keeps its config in ~/.codex and reads skills from ~/.agents, so
+// either folder shows it is here, and the skill goes where it is read.
+func TestSyncFindsAnAgentByItsOwnConfigFolder(t *testing.T) {
+	t.Parallel()
+	for _, found := range []string{".codex", ".agents"} {
+		s, _ := syncing(t)
+		s.Agents = []Agent{{Name: "Codex", Dir: ".agents", Found: ".codex"}, {Name: "jcode", Dir: ".jcode"}}
+		agentDir(t, s, found)
+		if err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(Path(s.Home, ".agents"))
+		if err != nil || string(data) != Document("# OneCLI for agents\n") {
+			t.Fatalf("with %s: skill = %q, %v", found, data, err)
+		}
+		if _, err := os.Stat(filepath.Join(s.Home, ".codex", "skills")); !os.IsNotExist(err) {
+			t.Fatalf("with %s: wrote into the config folder Codex does not read skills from", found)
+		}
+		if _, err := os.Stat(filepath.Join(s.Home, ".jcode")); !os.IsNotExist(err) {
+			t.Fatalf("with %s: made the folder of an agent not found", found)
+		}
+		if got := s.Notice(); !reflect.DeepEqual(got, []string{"Codex"}) {
+			t.Fatalf("with %s: notice %v, want Codex", found, got)
+		}
+	}
+}
+
 func TestNoticeKeepsEveryAgentWrittenSinceLastNotice(t *testing.T) {
 	t.Parallel()
 	s, c := syncing(t)
