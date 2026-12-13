@@ -236,7 +236,6 @@ type createSessionOptions struct {
 	Sources  []string
 	Life     lifeFlags
 	Name     string
-	Reason   string
 	Kind     string
 	Provider string
 	DryRun   bool
@@ -310,7 +309,6 @@ Running the command twice starts two sessions.
 	fl.StringSliceVar(&o.Sources, "sources", nil, sourcesFlagHelp)
 	addLifeFlags(cmd, &o.Life, "")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
-	fl.StringVar(&o.Reason, "reason", "", reasonFlagHelp)
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent uses it: claude, codex, cursor, hermes, jcode, opencode, openclaw")
 	fl.StringVar(&o.Provider, "provider", "", "A `label` for where it runs, such as a sandbox provider")
 	addDryRunFlag(cmd, &o.DryRun)
@@ -328,10 +326,6 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	if err := checkLabel("provider", o.Provider); err != nil {
 		return err
 	}
-	reason, err := sessionReason(o.Reason, cmd.Flags().Changed("reason"))
-	if err != nil {
-		return err
-	}
 	life, err := o.Life.read()
 	if err != nil {
 		return err
@@ -344,7 +338,7 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name, Reason: reason, Kind: o.Kind, Provider: o.Provider}
+	in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name, Kind: o.Kind, Provider: o.Provider}
 	if len(o.Services) != 1 || o.Services[0] != api.AllServices {
 		if in.Services, err = resolveServiceIDs(ctx, client, vaultID, o.Services); err != nil {
 			return err
@@ -360,7 +354,7 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	}
 	got, err := client.StartSession(ctx, in)
 	if err != nil {
-		return startFail(err, reason)
+		return namedSessionFail(err)
 	}
 	if !sessionenv.ValidToken(got.Token) {
 		return validationErr("the server's answer had no agent session token")

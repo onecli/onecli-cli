@@ -97,7 +97,6 @@ type NewSession struct {
 	// from. "all" services never includes one.
 	SourceIDs []string `json:"sourceIds,omitempty"`
 	Name      string   `json:"name,omitempty"`
-	Reason    string   `json:"reason,omitempty"`
 	ExpiresIn int      `json:"expiresIn,omitempty"`
 	ExpiresAt string   `json:"expiresAt,omitempty"`
 	NoExpiry  bool     `json:"noExpiry,omitempty"`

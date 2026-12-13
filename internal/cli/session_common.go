@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
@@ -377,24 +376,4 @@ func matchService(services []api.Service, ref string) []api.Service {
 		}
 	}
 	return nil
-}
-
-// reasonFlagHelp is shared by commands that start a session with a sign-in.
-const reasonFlagHelp = "Why the session is started, kept in the audit log (1 to 500 characters). Never put a key, a token or anything private in this `text`"
-
-// sessionReason checks a reason before any call, and trims it for the API.
-// An unset flag is omitted. A given but blank reason is not an unset one.
-func sessionReason(value string, given bool) (string, error) {
-	if !given {
-		return "", nil
-	}
-	// Check before trimming too: a trailing newline is still a control character.
-	if strings.ContainsFunc(value, unicode.IsControl) {
-		return "", validationErr("invalid --reason: use 1 to 500 characters, and no control character")
-	}
-	value = strings.TrimSpace(value)
-	if value == "" || textLength(value) > 500 {
-		return "", validationErr("invalid --reason: use 1 to 500 characters, and no control character")
-	}
-	return value, nil
 }

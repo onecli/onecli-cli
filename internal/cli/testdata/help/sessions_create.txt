@@ -40,9 +40,6 @@ Flags:
       --no-expiry           the session lasts until someone ends it
       --provider label      A label for where it runs, such as a sandbox
                             provider
-      --reason text         Why the session is started, kept in the audit
-                            log (1 to 500 characters). Never put a key, a
-                            token or anything private in this text
       --services services   The services it can use, comma-separated, or
                             the word all
       --sources id          Also let it read from these paired password

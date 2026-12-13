@@ -74,10 +74,6 @@ Flags:
                             someone ends it
       --no-profile          Do not add the line that reads agent.env to
                             your shell profile
-      --reason text         With your sign-in: Why the session is started,
-                            kept in the audit log (1 to 500 characters).
-                            Never put a key, a token or anything private
-                            in this text
       --services services   With your sign-in: only these services,
                             comma-separated (unset: all of them)
       --sources id          With your sign-in: Also let it read from these
