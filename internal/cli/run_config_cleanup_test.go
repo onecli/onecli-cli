@@ -191,10 +191,10 @@ func TestDisconnectRemovesTheProxyLinesRunWrote(t *testing.T) {
 	}
 }
 
-// attach and disconnect write an agent's settings file the same way: in
+// connect and disconnect write an agent's settings file the same way: in
 // place, private first. A person's ~/.claude/settings.json that is a link
 // into a dotfiles folder stays a link, and the file it names is changed.
-func TestAttachKeepsALinkedSettingsFile(t *testing.T) {
+func TestConnectKeepsALinkedSettingsFile(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("links and file modes differ on Windows")
 	}
@@ -234,7 +234,7 @@ func TestAttachKeepsALinkedSettingsFile(t *testing.T) {
 	if err := setSettingsEnv(link, pairs); err != nil {
 		t.Fatal(err)
 	}
-	check("attach", true)
+	check("connect", true)
 	if changed, err := unsetSettingsEnv(link, pairs); err != nil || !changed {
 		t.Fatalf("unset: changed %v, %v", changed, err)
 	}

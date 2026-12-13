@@ -31,10 +31,11 @@ func newDisconnectCmd(f *Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "disconnect",
 		Short: "End this agent session",
-		Long: `End this agent session: its token stops working for good. It also undoes
-'onecli attach', takes the proxy lines 'onecli run' wrote out of Codex's
-config.toml and Cursor's settings.json, and deletes agent.env and the
-profile line that reads it.
+		Long: `End this agent session: its token stops working for good. It also takes
+the proxy settings out of Claude Code's settings.json, and the proxy lines
+'onecli run' wrote out of Codex's config.toml and Cursor's settings.json.
+It deletes agent.env and the profile line that reads it. The OneCLI skill
+stays installed.
 
 The session ended is the one agent.env holds. When ONECLI_AGENT_TOKEN in
 this shell is another session's token, that session is ended too, and the
@@ -81,7 +82,7 @@ var disconnectView = output.Message(func(r disconnectResult, st output.Style) st
 		b.WriteString(st.Success("Removed the line that reads it from your shell profile") + "\n")
 	}
 	for _, d := range r.Detached {
-		b.WriteString(st.Success("Undid attach in "+d) + "\n")
+		b.WriteString(st.Success("Removed proxy settings from "+d) + "\n")
 	}
 	if r.Next != "" {
 		b.WriteString("\n" + r.Next + "\n")
@@ -231,13 +232,13 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		}
 	}
 
-	// Undo attach first, while agent.env still names the values it wrote.
+	// Undo the settings first, while agent.env still names their values.
 	if home, err := os.UserHomeDir(); err == nil {
 		pairs := make([][2]string, 0, len(vals))
 		for k, v := range vals {
 			pairs = append(pairs, [2]string{k, v})
 		}
-		res.Detached = detachAll(home, pairs)
+		res.Detached = undoAgentSettings(home, pairs)
 	}
 	if err := os.Remove(envPath); err == nil {
 		res.AgentEnvDeleted = true

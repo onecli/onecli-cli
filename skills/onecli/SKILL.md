@@ -35,7 +35,6 @@ onecli connect                    # prints a link and a code for your person on 
 onecli services                   # what this session can use: apps and keys, never a value
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
 onecli exec -- curl https://api.github.com/user   # one command through the gateway
-onecli attach claude              # put the skill and proxy settings into your config
 onecli disconnect                 # end the session when you are done
 ```
 
@@ -214,9 +213,9 @@ These use the person's own API key (`onecli login`). Run them only when your
 person asks you, in so many words, to manage OneCLI for them. Never to give
 yourself or another agent what nobody asked you to give.
 
-**A manager never connects itself.** Do not run `onecli connect` or
-`onecli attach` in your own place, and never use these commands on a
-session of your own: for that you tell your person.
+**A manager never connects itself.** Do not run `onecli connect` in your
+own place, and never use these commands on a session of your own: for
+that you tell your person.
 
 ```bash
 onecli whoami

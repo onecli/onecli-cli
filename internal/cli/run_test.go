@@ -1145,14 +1145,14 @@ func TestAGatewayInAgentEnvIsUsedAsWritten(t *testing.T) {
 				t.Errorf("run: the agent's proxy is %q, want it as written", shown(got))
 			}
 
-			// exec and attach read the same settings.
+			// exec and connect read the same settings.
 			f := newHarness(t).factory()
 			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := cfg.Env["HTTPS_PROXY"]; got != want {
-				t.Errorf("exec and attach: the proxy is %q, want it as written", shown(got))
+				t.Errorf("exec and connect: the proxy is %q, want it as written", shown(got))
 			}
 			h = newHarness(t)
 			h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)

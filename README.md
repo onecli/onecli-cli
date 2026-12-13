@@ -105,7 +105,6 @@ onecli status                    Show this agent session
 onecli services                  List the services this session can use
 onecli check <method> <url>      Ask what a call would do, without sending it
 onecli exec -- <command>         Run one command through the gateway (an agent runs this)
-onecli attach [<agent>]          Add the OneCLI skill and proxy settings to an agent
 onecli disconnect                End this agent session
 ```
 
@@ -380,6 +379,10 @@ agent whose config folder exists in your home: Claude Code, Cursor, Codex,
 Hermes, jcode, OpenCode and OpenClaw. No session or sign-in is needed. It
 reads the page the OneCLI API serves, in the background, so a command never
 waits for it. A file someone else put there is never overwritten.
+
+`connect` writes the session's proxy settings into Claude Code's
+`~/.claude/settings.json` too, when `~/.claude` exists, for its next start.
+`disconnect` removes those settings, but leaves the skill installed.
 
 It syncs once a day, and when the CLI's version or the API changes. A failed
 try is made again after an hour. After a command, a person at a terminal is

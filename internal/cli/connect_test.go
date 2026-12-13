@@ -566,7 +566,7 @@ func TestAnAgentEnvWithNoTokenIsNoSession(t *testing.T) {
 	}
 	h := newHarness(t)
 	for _, args := range [][]string{{"status"}, {"services"}, {"check", "GET", "https://api.github.com/user"},
-		{"exec", "--", "true"}, {"attach", "claude"}} {
+		{"exec", "--", "true"}} {
 		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
 		if !strings.Contains(e.Error, "holds no session token") || !strings.Contains(e.Action, "onecli connect") {
 			t.Fatalf("%v: %+v", args, e)
@@ -810,7 +810,7 @@ func TestConnectWritesTheGatewayAsThisMachineReachesIt(t *testing.T) {
 }
 
 // The same rule where there is no agent.env: a token set by hand in the
-// shell, for `onecli exec` and `onecli attach`. The gateway the server
+// shell, for `onecli exec` and the agent settings. The gateway the server
 // names is used as this machine reaches it.
 func TestAShellTokensGatewayIsAsThisMachineReachesIt(t *testing.T) {
 	sessionHome(t)

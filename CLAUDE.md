@@ -36,7 +36,7 @@ internal/cli/        # the command tree, one file per command family
   flags.go checks.go #   shared flags (--yes, --dry-run) and input checks
   errors.go          #   cliError → exit code + {error, code, action}
   help.go            #   help layout and topics (output, exit-codes, environment)
-  connect.go status.go services.go check.go exec.go attach.go disconnect.go run*.go
+  connect.go status.go services.go check.go exec.go agent_settings.go disconnect.go run*.go
                      #   agent commands, one file each (run has several)
   held_session.go    #   the session this place holds: its token, agent.env, the certificate
   kind.go platform.go #  which agent and system this is

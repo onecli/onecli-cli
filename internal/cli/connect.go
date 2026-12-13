@@ -130,6 +130,9 @@ var connectedView = output.Message(func(r connectedResult, st output.Style) stri
 	b.WriteString(st.Success("Started agent session "+r.Name+" ("+r.SessionID+") on vault "+r.VaultID) + "\n")
 	b.WriteString("  " + st.Dim("gateway  ") + " " + r.Gateway + "\n")
 	b.WriteString("  " + st.Dim("agent.env") + " " + r.AgentEnv + "\n")
+	if r.Settings != "" {
+		b.WriteString("  " + st.Dim("settings ") + " " + r.Settings + "\n")
+	}
 	if r.Profile != "" {
 		b.WriteString("  " + st.Dim("profile  ") + " " + r.Profile + "\n")
 	}
@@ -237,6 +240,8 @@ func (o *connectOptions) run(ctx context.Context) error {
 		"agent_env": dir + "/" + sessionenv.FileName,
 		"ca_file":   dir + "/" + sessionenv.CAFileName,
 	}
+
+	addConnectSettingsFile(files)
 
 	// What each way sends, and the call that makes the session.
 	var start func(context.Context) (sessionapi.Session, error)
@@ -351,6 +356,9 @@ func (o *connectOptions) run(ctx context.Context) error {
 		return err
 	}
 	res.Sources = gotSources
+	if res.SettingsWarning != "" {
+		f.Printer().Warn(res.SettingsWarning)
+	}
 	return f.Printer().Print(res, connectedView)
 }
 

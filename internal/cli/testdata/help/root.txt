@@ -11,7 +11,6 @@ Agent commands (run them where the agent runs):
   services    List the services this session can use
   check       Ask what a call would do, without sending it
   exec        Run one command through the gateway (an agent runs this)
-  attach      Add the OneCLI skill and proxy settings to an agent
   disconnect  End this agent session
 
 Sign in (once per device or machine):
