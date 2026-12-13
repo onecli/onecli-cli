@@ -225,7 +225,7 @@ is offered as a hint, never used. A `<service>` is its id, or its exact
 name, or an app or a host only one service of the vault has. A word two
 services share is a `CONFLICT` that lists them.
 
-**Other:** `onecli update`, `onecli config get|set`, `onecli sandbox audit`, `onecli version`,
+**Other:** `onecli update`, `onecli config get|set`, `onecli version`,
 and the help topics
 `onecli help output`, `onecli help exit-codes`, `onecli help environment`.
 

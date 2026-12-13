@@ -133,7 +133,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 	inGroup(groupManage, root,
 		newVaultsCmd(f), newMachinesCmd(f), newDevicesCmd(f), newKeysCmd(f), newDemoCmd(f),
 	)
-	inGroup(groupOther, root, newConfigCmd(f), newSandboxCmd(f), newVersionCmd(f), newUpdateCmd(f))
+	inGroup(groupOther, root, newConfigCmd(f), newVersionCmd(f), newUpdateCmd(f))
 
 	// No `onecli completion`: it only set up Tab for a person's shell, and
 	// every command in the list is one more line an agent reads. Cobra adds

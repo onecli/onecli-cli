@@ -102,9 +102,10 @@ func TestDockerAnswers(t *testing.T) {
 	})
 }
 
-// The audit itself, not only the tests, skips the docker-socket probe when
-// Docker is stopped, instead of reporting an "ok" that proved nothing.
-func TestAuditSkipsDockerProbeWhenDockerIsStopped(t *testing.T) {
+// The probe runner itself, not only the tests around it, skips the
+// docker-socket probe when Docker is stopped, instead of reporting an "ok"
+// that proved nothing.
+func TestDockerProbeIsSkippedWhenDockerIsStopped(t *testing.T) {
 	socket := stoppedDockerSocket(t, shortSocketDir(t))
 	home := throwawayHome(t)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache")) // the inert app bundle

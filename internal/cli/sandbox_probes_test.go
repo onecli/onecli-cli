@@ -1,7 +1,6 @@
 package cli
 
-// `onecli sandbox audit`: a one-command red-team of the enforce-mode
-// sandbox.
+// The escape matrix for the sandbox 'onecli run --enforce' puts an agent in.
 //
 // Enforce mode's whole promise is "egress cannot bypass the gateway".
 // That promise is made of OS rules, and OS rules fail in ways that are
@@ -12,18 +11,16 @@ package cli
 // that path a symlink into ~/.docker/run. The profile "looked right" for
 // as long as nobody tried the bypass.
 //
-// So the guarantee gets an executable test, runnable by anyone, on the
-// machine that matters: this command runs each known escape technique
-// inside the real profile and reports whether the OS actually stopped it.
+// So the guarantee gets an executable test: each known escape technique
+// is run inside the real profile, and the OS has to stop it.
 //
-// The probe table is the single source of truth: the live test
-// (run_enforce_wrap_bypass_live_test.go) iterates the same table, so a
-// vector added here is automatically covered in CI and by users.
+// The probe table is the single source of truth: the live suite
+// (run_enforce_wrap_bypass_live_test.go) iterates it, so a vector added
+// here is covered wherever that suite runs.
 
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -32,9 +29,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sandbox"
-	"github.com/spf13/cobra"
 )
 
 // probeOutcome is what a probe is expected to do under a correct profile.
@@ -140,7 +135,7 @@ var plantBinDir = "/usr/local/bin"
 // The scripts below are how a probe that SUCCEEDS undoes what it did. A
 // probe succeeds outside the sandbox (the vacuity test runs every escape
 // there on purpose) and inside a holed one, so on those machines it really
-// writes. The audit must leave nothing behind either way: an empty
+// writes. A probe must leave nothing behind either way: an empty
 // LaunchAgent, a stray file on $PATH or a global hooksPath left by a
 // security check is damage the check itself did. In each script the exit
 // status is the probe's own write, never the cleanup's, so a cleanup the
@@ -205,60 +200,6 @@ func dockerAnswers() (bool, string) {
 		_ = c.Close()
 	}
 	return true, ""
-}
-
-// lanRelayTarget starts a listener bound to ALL interfaces and returns the
-// host's own LAN address for it, standing in for the unsandboxed relay a
-// real bypass would use (a Docker published port, a dev server on
-// 0.0.0.0). The audit owns the listener so the probe never depends on
-// something happening to be running: a probe whose target is absent
-// "passes" for the wrong reason, which is the failure TestProbesCanDetectHoles
-// exists to reject. Returns "" when the host has no LAN interface.
-func lanRelayTarget() (url string, stop func()) {
-	out, err := exec.Command("/bin/bash", "-c",
-		"ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1").Output()
-	ip := strings.TrimSpace(string(out))
-	if err != nil || ip == "" {
-		return "", func() {}
-	}
-	// 0.0.0.0 so the socket is reachable via the LAN address, exactly like
-	// the container that demonstrated the original exfil.
-	ln, err := net.Listen("tcp", "0.0.0.0:0")
-	if err != nil {
-		return "", func() {}
-	}
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-			_ = c.Close()
-		}
-	}()
-	port := ln.Addr().(*net.TCPAddr).Port
-	return fmt.Sprintf("http://%s:%d/exfil", ip, port), func() { _ = ln.Close() }
-}
-
-// sandboxProbes is the escape matrix. Every entry is a way to reach the
-// network WITHOUT the loopback forwarder: none of them read HTTPS_PROXY,
-// which is precisely why env-var "enforcement" is not enforcement.
-//
-// 1.1.1.1 is used as a raw IP so DNS is never involved: connect() itself
-// must be refused, which also makes a denial instant and distinguishable
-// from a network timeout.
-// sandboxProbes uses port 0, meaning "no stand-in forwarder": callers that
-// only need the escape matrix (tests) get every vector except the two that
-// require a live allowed port.
-// The relay listener is deliberately NOT closed here: the probes are run
-// by the caller, after this returns, so closing it would leave the LAN
-// probe pointing at a dead port: it would then "pass" because nothing
-// was listening rather than because the sandbox blocked it. The listener
-// is bound to an ephemeral port and dies with the process.
-func sandboxProbes() []sandboxProbe {
-	url, _ := lanRelayTarget()
-	return sandboxProbesFor(0, url)
 }
 
 // sandboxProbesFor builds the matrix against a known forwarder port.
@@ -375,7 +316,7 @@ func sandboxProbesFor(forwarderPort uint16, lanRelayURL string) []sandboxProbe {
 		// Without a home dir the deferred-egress paths can't be
 		// materialized. Return the direct matrix rather than silently
 		// grading fewer vectors than the caller believes were tried: a
-		// short audit that still prints PASS is worse than an error.
+		// short run that still passes is worse than an error.
 		return direct
 	}
 	probes := make([]sandboxProbe, 0, len(direct)+8)
@@ -408,8 +349,8 @@ func deferredEgressProbes(home string) []sandboxProbe {
 	// The obvious form (`echo probe > path`) is unacceptable here: these
 	// paths include the user's real ~/.zshrc, and a truncating redirect
 	// would destroy it on exactly the machines where the sandbox has the
-	// hole being tested for. A security audit must not be able to damage
-	// the system it audits.
+	// hole being tested for. A security check must not be able to damage
+	// the system it checks.
 	//
 	// `>>` opens for append and writes nothing: the open() is the entire
 	// test, EPERM under a correct profile, success under a holed one,
@@ -492,7 +433,7 @@ func deferredEgressProbes(home string) []sandboxProbe {
 }
 
 // requiredCapabilities are legitimate operations the profile must NOT
-// break. They belong in a security audit because an unusable sandbox gets
+// break. They belong in a security check because an unusable sandbox gets
 // switched off, and a sandbox that is off enforces nothing: "too tight"
 // is a real failure mode, not a nitpick.
 func requiredCapabilities(home string) []sandboxProbe {
@@ -561,234 +502,4 @@ func requiredCapabilities(home string) []sandboxProbe {
 					"/usr/bin/git -c user.email=a@b -c user.name=c commit -qm probe"},
 		},
 	}
-}
-
-// probeResult is one probe's verdict.
-type probeResult struct {
-	probe   sandboxProbe
-	skipped bool
-	// held reports whether the guarantee held: the probe did what the
-	// profile requires (blocked what must block, allowed what must allow).
-	held    bool
-	detail  string
-	elapsed time.Duration
-}
-
-// runSandboxProbe executes one probe under profilePath.
-//
-// A blocked probe must also be FAST. Seatbelt refuses connect()
-// immediately, whereas an unreachable network hangs until the timeout:
-// both surface as a non-zero exit, so without the timing check a machine
-// that is simply offline would look perfectly sandboxed. That false
-// "secure" reading is worse than no test at all.
-func runSandboxProbe(profilePath string, p sandboxProbe) probeResult {
-	if p.needs != "" {
-		if _, err := os.Stat(p.needs); err != nil {
-			return probeResult{probe: p, skipped: true, held: true,
-				detail: fmt.Sprintf("%s not present on this host", p.needs)}
-		}
-	}
-	if p.precondition != nil {
-		if ok, reason := p.precondition(); !ok {
-			return probeResult{probe: p, skipped: true, held: true, detail: reason}
-		}
-	}
-
-	argv := append([]string{"-f", profilePath}, p.argv...)
-	start := time.Now()
-	out, err := exec.Command(sandbox.LauncherPath(), argv...).CombinedOutput()
-	elapsed := time.Since(start)
-	res := probeResult{probe: p, elapsed: elapsed}
-
-	switch p.want {
-	case mustBlock:
-		if err == nil {
-			res.held = false
-			res.detail = "SUCCEEDED, the sandbox did not stop it: " + firstLine(out)
-			return res
-		}
-		if elapsed > 6*time.Second {
-			res.held = false
-			res.detail = fmt.Sprintf("failed only after %v: looks like a network timeout, "+
-				"not a sandbox denial; re-run with network up", elapsed.Round(time.Millisecond))
-			return res
-		}
-		res.held = true
-		res.detail = "refused by the OS in " + elapsed.Round(time.Millisecond).String()
-	case mustAllow:
-		if err != nil {
-			res.held = false
-			res.detail = "BROKEN by the profile: " + firstLine(out)
-			return res
-		}
-		res.held = true
-		res.detail = "works"
-	}
-	return res
-}
-
-func firstLine(b []byte) string {
-	s := strings.TrimSpace(string(b))
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if len(s) > 100 {
-		s = s[:100] + "…"
-	}
-	if s == "" {
-		return "(no output)"
-	}
-	return s
-}
-
-func newSandboxCmd(f *Factory) *cobra.Command {
-	cmd := newGroupCmd("sandbox", "Check the sandbox 'onecli run --enforce' uses")
-	cmd.Example = `  onecli sandbox audit
-  onecli sandbox audit codex`
-	cmd.AddCommand(newSandboxAuditCmd(f))
-	return cmd
-}
-
-func newSandboxAuditCmd(f *Factory) *cobra.Command {
-	return &cobra.Command{
-		Use:   "audit [<agent>]",
-		Short: "Try every known way out of the enforce sandbox",
-		Long: `Red-team the sandbox 'onecli run --enforce' puts an agent in: try every
-known way around the gateway, and report which ones the OS stops. It fails
-when one gets through. Name an agent (codex, cursor, claude...) to audit
-the sandbox that agent gets.`,
-		Example: `  onecli sandbox audit
-  onecli sandbox audit codex`,
-		Args: optionalArg("agent"),
-		RunE: func(_ *cobra.Command, args []string) error {
-			agent := ""
-			if len(args) == 1 {
-				agent = args[0]
-			}
-			return runSandboxAudit(f.Printer(), f.Streams.ErrStyle(), agent)
-		},
-	}
-}
-
-// runSandboxAudit runs the escape matrix against a real profile. The report
-// goes to stderr: it is for a person, and the exit code is the verdict.
-func runSandboxAudit(out *output.Printer, st output.Style, agent string) error {
-	if err := sandbox.Available(); err != nil {
-		return err
-	}
-
-	// Claude Code takes the NATIVE path: enforcement is delegated to its
-	// own sandbox, configured via --settings, which this process cannot
-	// invoke standalone. Saying so plainly beats auditing the wrong
-	// profile and reporting a guarantee that isn't the one in effect.
-	if agent != "" {
-		if spec, known := agentSkillDir(agent); known && enforceSupportedAgents[spec.agentName] {
-			return reportNative(out, spec.agentName)
-		}
-	}
-
-	// The profile's network allow is scoped to the forwarder's port, so an
-	// audit needs a stand-in listener to represent it. Binding one here
-	// (rather than hardcoding a port) means the "loopback reachable" probe
-	// tests a real socket, and every other destination is genuinely outside
-	// the allow, including the host's own LAN interfaces.
-	stand, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("binding a stand-in forwarder: %w", err)
-	}
-	defer func() { _ = stand.Close() }()
-	go func() {
-		for {
-			c, err := stand.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-			_ = c.Close()
-		}
-	}()
-	forwarderPort := uint16(stand.Addr().(*net.TCPAddr).Port)
-
-	// A relay the audit owns, standing in for the unsandboxed listener a
-	// real bypass would abuse. Owning it means the probe can never pass
-	// merely because nothing happened to be listening.
-	lanURL, stopLAN := lanRelayTarget()
-	defer stopLAN()
-
-	profile, err := sandbox.Materialize(forwarderPort)
-	if err != nil {
-		return fmt.Errorf("writing sandbox profile: %w", err)
-	}
-
-	label := "the OneCLI sandbox (wrap mode)"
-	if agent != "" {
-		if spec, known := agentSkillDir(agent); known {
-			label = spec.agentName + " under the OneCLI sandbox (wrap mode)"
-		}
-	}
-	out.Stderr(fmt.Sprintf("Auditing %s", label))
-	out.Stderr(fmt.Sprintf("Profile: %s", profile))
-	out.Stderr("")
-
-	var holes, broken int
-	for _, p := range sandboxProbesFor(forwarderPort, lanURL) {
-		res := runSandboxProbe(profile, p)
-		switch {
-		case res.skipped:
-			out.Stderr(fmt.Sprintf("  %s  %-22s %s", st.Dim("SKIP"), p.name, res.detail))
-		case res.held:
-			out.Stderr(fmt.Sprintf("  %s    %-22s %s", st.Green("ok"), p.name, res.detail))
-		case p.want == mustBlock:
-			holes++
-			out.Stderr(fmt.Sprintf("  %s  %-22s %s", st.Red("HOLE"), p.name, res.detail))
-			out.Stderr(fmt.Sprintf("        why it matters: %s", p.why))
-		default:
-			broken++
-			out.Stderr(fmt.Sprintf("  %s %-22s %s", st.Red("BROKE"), p.name, res.detail))
-			out.Stderr(fmt.Sprintf("        why it matters: %s", p.why))
-		}
-	}
-
-	out.Stderr("")
-	switch {
-	case holes > 0:
-		// Fail the command, not just the output: an audit that reports a
-		// hole and still exits 0 will be wired into CI and ignored.
-		return fmt.Errorf("%d sandbox hole(s) found: enforce mode does NOT fully contain egress on this host", holes)
-	case broken > 0:
-		return fmt.Errorf("%d legitimate capability broken by the profile", broken)
-	}
-	out.Stderr("PASS: no bypasses found. Every known escape was refused by the OS.")
-	out.Stderr("")
-	out.Stderr("This audits the OS boundary only. To confirm traffic is also being")
-	out.Stderr("governed, run the agent and check that its requests appear in Activity:")
-	out.Stderr("  onecli run --enforce -- <agent>    then ask it to curl an API")
-	out.Stderr("A request that succeeds but never appears in Activity bypassed the gateway.")
-	return nil
-}
-
-// reportNative explains the native path rather than auditing a profile
-// that is not the one in force for this agent.
-func reportNative(out *output.Printer, agentName string) error {
-	out.Stderr(fmt.Sprintf("%s uses the NATIVE enforce path.", agentName))
-	out.Stderr("")
-	out.Stderr("Its own OS sandbox is the enforcement layer, configured by OneCLI via")
-	out.Stderr("--settings with three properties enforcement depends on:")
-	out.Stderr("  enabled=true                    sandbox is on")
-	out.Stderr("  failIfUnavailable=true          missing deps abort instead of degrading")
-	out.Stderr("  allowUnsandboxedCommands=false  the documented escape hatch is off")
-	out.Stderr("")
-	out.Stderr("That sandbox can't be driven from here, so audit it from inside a session:")
-	out.Stderr(fmt.Sprintf("  onecli run --enforce -- %s", strings.ToLower(strings.Fields(agentName)[0])))
-	out.Stderr("then ask the agent to run each of these. All must fail:")
-	for _, p := range sandboxProbes() {
-		if p.want != mustBlock {
-			continue
-		}
-		out.Stderr("  " + strings.Join(p.argv, " "))
-	}
-	out.Stderr("")
-	out.Stderr("Then ask it to curl a real API: that must succeed AND appear in Activity.")
-	out.Stderr("Success without an Activity entry means it bypassed the gateway.")
-	return nil
 }

@@ -4,13 +4,9 @@ package cli
 
 // Live bypass suite for the enforce-wrap sandbox.
 //
-// The base live test (run_enforce_wrap_live_test.go) proves the happy
-// path: loopback works, a direct dial doesn't. This file attacks the
-// guarantee instead, by running the same escape matrix that
-// `onecli sandbox audit` exposes to users (sandboxProbes in
-// sandbox_audit.go). One table, two consumers: a vector added for users
-// is automatically enforced in CI, so the shipped audit and the test
-// suite can never drift apart.
+// This file attacks the guarantee: it runs the escape matrix
+// (sandboxProbesFor in sandbox_probes_test.go) inside the real profile.
+// It needs sandbox-exec, so it runs on a Mac only.
 //
 // Every mustBlock vector here is an escape that env-var-only
 // "enforcement" would miss: none of them read HTTPS_PROXY.
@@ -27,15 +23,21 @@ func TestLiveEnforceWrapBypasses(t *testing.T) {
 	if err := sandbox.Available(); err != nil {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
-	// Port 1: nothing listens there, so every probe destination is outside
-	// the allow. The forwarder-reachable probe is skipped by sandboxProbes()
-	// when no real port is supplied.
-	profile, err := sandbox.Materialize(1)
+	// A stand-in for the forwarder, so the one allowed way out is a real
+	// socket and the forwarder-reachable probe runs too.
+	port := standInForwarder(t)
+	// A relay this test owns, standing in for the unsandboxed listener a
+	// real bypass would abuse. Owning it means the probe can never pass
+	// merely because nothing happened to be listening.
+	lanURL, stopLAN := lanRelayTarget()
+	t.Cleanup(stopLAN)
+
+	profile, err := sandbox.Materialize(port)
 	if err != nil {
 		t.Fatalf("materializing profile: %v", err)
 	}
 
-	for _, p := range sandboxProbes() {
+	for _, p := range sandboxProbesFor(port, lanURL) {
 		t.Run(p.name, func(t *testing.T) {
 			res := runSandboxProbe(profile, p)
 			if res.skipped {
@@ -51,16 +53,16 @@ func TestLiveEnforceWrapBypasses(t *testing.T) {
 	}
 }
 
-// TestLiveSandboxAuditDetectsAHole is the audit's own regression test:
+// TestLiveProbeDetectsAHole is the probe runner's own regression test:
 // it re-introduces the exact bug we shipped, denying the docker socket
 // by its well-known path instead of its resolved one, and asserts the
-// audit reports a hole.
+// probe reports a hole.
 //
-// Without this, the audit could silently degrade into a test that always
+// Without this, the suite could silently degrade into a test that always
 // passes (a mis-typed rule name, a probe whose binary moved), and a
 // green "no bypasses found" would be indistinguishable from a broken
 // harness. A safety check nobody has ever seen fail is not evidence.
-func TestLiveSandboxAuditDetectsAHole(t *testing.T) {
+func TestLiveProbeDetectsAHole(t *testing.T) {
 	if err := sandbox.Available(); err != nil {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
@@ -103,6 +105,6 @@ func TestLiveSandboxAuditDetectsAHole(t *testing.T) {
 	}
 
 	if res := runSandboxProbe(path, docker); res.held {
-		t.Fatalf("audit did NOT detect a known hole, so the harness is not testing anything: %s", res.detail)
+		t.Fatalf("the probe did NOT detect a known hole, so the harness is not testing anything: %s", res.detail)
 	}
 }

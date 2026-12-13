@@ -45,7 +45,7 @@ func TestCheckPlatformAllowsUnix(t *testing.T) {
 	}
 }
 
-// No probe may hand a URL to open or xdg-open: if one did, the audit would
+// No probe may hand a URL to open or xdg-open: if one did, the tests would
 // launch a real browser on the machine running it.
 func TestNoProbeOpensAURL(t *testing.T) {
 	for _, p := range sandboxProbesFor(1, "http://127.0.0.1:1/") {
