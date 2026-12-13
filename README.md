@@ -363,6 +363,7 @@ sandbox at once; `start`, `open` and `end` take `--dry-run`.
 | The shell profile that reads agent.env | `ONECLI_PROFILE` | |
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
+| Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
 
 The variable wins over the setting. A sign-in is stored in
 `~/.onecli/credentials` (mode 0700), each file mode 0600: `device-key`,
@@ -371,6 +372,21 @@ The variable wins over the setting. A sign-in is stored in
 were made at, the only one they are sent to), and `sessions.json` (the
 sessions the sign-in's commands share). Settings are in
 `~/.onecli/config.json`.
+
+## The OneCLI skill
+
+After a command, onecli keeps its skill in the skills folder of each coding
+agent whose config folder exists in your home: Claude Code, Cursor, Codex,
+Hermes, jcode, OpenCode and OpenClaw. No session or sign-in is needed. It
+reads the page the OneCLI API serves, in the background, so a command never
+waits for it. A file someone else put there is never overwritten.
+
+It syncs once a day, and when the CLI's version or the API changes. A failed
+try is made again after an hour. After a command, a person at a terminal is
+told once which agents got the skill. In CI (`CI` set) nothing is synced.
+To stop it, run `onecli config set skill off`. `ONECLI_SKILL=auto|off` wins
+over the setting, and any other value turns it off. Files already written
+stay.
 
 ## Updates
 

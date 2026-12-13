@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/skill"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
@@ -310,5 +311,56 @@ func TestWithoutKeysDropsEveryCopyOfAKey(t *testing.T) {
 	}, held, "")
 	if want := []string{"TERM=xterm", "EMPTY=", "LANG=C"}; !slices.Equal(got, want) {
 		t.Fatalf("WithoutKeys = %q, want %q", got, want)
+	}
+}
+
+func TestSkillMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, file string
+		want            skill.Mode
+	}{
+		{"default", "", "", skill.Auto},
+		{"from the config file", "", "off", skill.Off},
+		{"the variable over the file", "auto", "off", skill.Auto},
+		{"a variable that is not a mode", "false", "auto", skill.Off},
+		{"a file value that is not a mode", "", "notify", skill.Off},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("ONECLI_ENV", "")
+			t.Setenv(skill.ModeVar, tc.env)
+			if tc.file != "" {
+				// Written by hand: config set takes only a mode.
+				path := filepath.Join(dir, ".onecli", "config.json")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(`{"skill":"`+tc.file+`"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := SkillMode(); got != tc.want {
+				t.Errorf("SkillMode() = %q, want %q", got, tc.want)
+			}
+			if got, err := GetConfigValue("skill"); err != nil || got != string(tc.want) {
+				t.Errorf("GetConfigValue(skill) = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSetConfigValueSkillTakesOnlyAMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ONECLI_ENV", "")
+	for _, bad := range []string{"sometimes", "notify", ""} {
+		if err := SetConfigValue("skill", bad); !errors.Is(err, ErrInvalidConfigValue) {
+			t.Fatalf("err = %v, want ErrInvalidConfigValue", err)
+		}
+	}
+	for _, mode := range []string{"auto", "off"} {
+		if err := SetConfigValue("skill", mode); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

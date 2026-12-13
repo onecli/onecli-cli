@@ -12,6 +12,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/skill"
 	"github.com/spf13/cobra"
 )
 
@@ -85,8 +86,7 @@ const attachSkillName = "onecli"
 
 // attachSkill wraps the agent page in the front matter agents load skills by.
 func attachSkill(page string) string {
-	return "---\nname: onecli\ndescription: >-\n  OneCLI: call APIs through the OneCLI gateway with no key of your own.\n" +
-		"  Load when an API call needs a credential, a call is refused or held,\n  or you need to know what you can use.\n---\n\n" + page
+	return skill.Document(page)
 }
 
 // attachTargets returns the agents to attach to.

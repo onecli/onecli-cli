@@ -1,0 +1,314 @@
+// Package skill keeps the OneCLI skill in the skills folder of each coding
+// agent found on this computer, so an agent knows how to use onecli before
+// it has connected. The skill is the page the API serves at GET /v2/skill,
+// which names the addresses of the deployment that serves it: its text is
+// never kept in this CLI. The CLI syncs it in a detached background run
+// (see Sync), so no command waits on the network for it.
+package skill
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/onecli/onecli-cli/v3/internal/claim"
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
+)
+
+// Timing.
+const (
+	// syncInterval is how often the skill is read again.
+	syncInterval = 24 * time.Hour
+	// retryInterval is how soon a failed sync runs again.
+	retryInterval = time.Hour
+	// syncTimeout bounds a whole background sync.
+	syncTimeout = time.Minute
+	// claimTTL is how long a claimed sync may run before another run takes
+	// it over: longer than syncTimeout.
+	claimTTL = 5 * time.Minute
+)
+
+// maxPageBytes is the largest page that is written. The page is a few
+// kilobytes.
+const maxPageBytes = 256 << 10
+
+// The files the sync keeps in Dir, beside the update check's. Each has one
+// writer, so runs never overwrite each other's: skill.json is written by
+// the background sync, skill-notified by the run that shows a notice, and
+// skill.lock is the claim on the background sync.
+const (
+	stampFile  = "skill.json"
+	noticeFile = "skill-notified"
+	claimFile  = "skill.lock"
+)
+
+// ownMark starts every skill file this CLI writes: the front matter of
+// Document. A file that starts another way is someone else's.
+const ownMark = "---\nname: onecli\n"
+
+// Document wraps the page in the front matter agents load skills by.
+func Document(page string) string {
+	return ownMark + "description: >-\n  OneCLI: call APIs through the OneCLI gateway with no key of your own.\n" +
+		"  Load when an API call needs a credential, a call is refused or held,\n  or you need to know what you can use.\n---\n\n" + page
+}
+
+// Path is the skill file of the agent whose config folder is dir, under
+// home.
+func Path(home, dir string) string {
+	return filepath.Join(home, dir, "skills", "onecli", "SKILL.md")
+}
+
+// Agent is a coding agent that loads skills from its config folder.
+type Agent struct {
+	// Name is how the agent is named to a person.
+	Name string
+	// Dir is its config folder, relative to the home folder.
+	Dir string
+}
+
+// Syncer keeps the skill files of this computer's agents.
+type Syncer struct {
+	// Version is this CLI's version.
+	Version string
+	// APIHost is the API the page is read from.
+	APIHost string
+	// Dir is the folder the sync keeps its files in.
+	Dir string
+	// Home is the home folder the agents' config folders are in.
+	Home string
+	// Agents are the agents the CLI knows. The paths written come from
+	// them alone, never from the page.
+	Agents []Agent
+	// Fetch reads the page from APIHost, with no credential.
+	Fetch func(ctx context.Context) (string, error)
+	// Now is the clock.
+	Now func() time.Time
+}
+
+// stamp is what the background sync leaves for the next runs. It holds
+// nothing secret.
+type stamp struct {
+	// Version and APIHost are the CLI and the API of the last try. A
+	// change of either makes a sync due at once.
+	Version string `json:"version"`
+	APIHost string `json:"api_host"`
+	// Tried is when the last sync ran, and Synced when one last succeeded.
+	Tried  time.Time `json:"tried_at"`
+	Synced time.Time `json:"synced_at"`
+	// Hash is the SHA-256 of the page last synced.
+	Hash string `json:"hash,omitempty"`
+	// Written is when each agent's skill file was last written, by the
+	// agent's name: what the notice after a command tells a person.
+	Written map[string]time.Time `json:"written,omitempty"`
+}
+
+// ClaimSync reports whether the background sync is due and, when it is,
+// claims it, so that of the runs that see it due, one starts it. The run
+// that claims starts Sync, which gives the claim back; ReleaseSync gives
+// it back when the sync could not start. A claim never given back (the
+// sync died) lapses after claimTTL.
+func (s *Syncer) ClaimSync() bool {
+	path := filepath.Join(s.Dir, claimFile)
+	if !s.due() || !claim.Take(path, s.Now(), claimTTL) {
+		return false
+	}
+	// Read again under the claim: a sync that ended between the first read
+	// and the claim has done this one's work.
+	if !s.due() {
+		s.ReleaseSync()
+		return false
+	}
+	return true
+}
+
+// ReleaseSync gives back a claim ClaimSync made.
+func (s *Syncer) ReleaseSync() {
+	claim.Release(filepath.Join(s.Dir, claimFile))
+}
+
+// due reports whether the background sync is due: it never ran, the CLI's
+// version or the API changed since it did, or the last try is a day old.
+// A try that failed is made again after an hour.
+func (s *Syncer) due() bool {
+	now := s.Now()
+	host := s.host()
+	if host == "" {
+		return false // no API to read the page from
+	}
+	st := s.readStamp()
+	if st.Version != s.Version || st.APIHost != host {
+		return true
+	}
+	wait := syncInterval
+	if !st.Synced.Equal(st.Tried) {
+		wait = retryInterval
+	}
+	// A last try in the future means the clock went back.
+	return !now.Before(st.Tried.Add(wait)) || st.Tried.After(now)
+}
+
+// host is APIHost as the stamp records it: without a user part, a query
+// or a fragment, so nothing secret is kept. "" when it is not an address.
+func (s *Syncer) host() string {
+	u, err := url.Parse(s.APIHost)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return strings.TrimRight(u.String(), "/")
+}
+
+// Sync is the background sync, run by whoever claimed it (ClaimSync), and
+// it gives the claim back. It reads the page and writes it, wrapped by
+// Document, as the skill of every agent whose config folder exists (see
+// install). A page that is not plain text is written nowhere. A failed
+// sync is tried again in an hour.
+func (s *Syncer) Sync(ctx context.Context) error {
+	defer s.ReleaseSync()
+	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
+	defer cancel()
+	now := s.Now()
+	st := s.readStamp()
+	st.Version, st.APIHost, st.Tried = s.Version, s.host(), now
+	page, err := s.Fetch(ctx)
+	if err == nil {
+		err = checkPage(page)
+	}
+	if err != nil {
+		return errors.Join(err, s.writeStamp(st))
+	}
+	wrote, err := s.install([]byte(Document(page)))
+	for _, name := range wrote {
+		if st.Written == nil {
+			st.Written = map[string]time.Time{}
+		}
+		st.Written[name] = now
+	}
+	if err == nil {
+		sum := sha256.Sum256([]byte(page))
+		st.Synced, st.Hash = now, hex.EncodeToString(sum[:])
+	}
+	return errors.Join(err, s.writeStamp(st))
+}
+
+// checkPage refuses a page that must not become a skill file. An agent
+// follows what the file says, so the page is untrusted input: it must be
+// text, of a size a skill has, with nothing hidden in it.
+func checkPage(page string) error {
+	switch {
+	case strings.TrimSpace(page) == "":
+		return errors.New("the skill page is empty")
+	case len(page) > maxPageBytes:
+		return fmt.Errorf("the skill page is larger than %d KB", maxPageBytes>>10)
+	case !utf8.ValidString(page):
+		return errors.New("the skill page is not UTF-8 text")
+	}
+	for _, r := range page {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return fmt.Errorf("the skill page holds a control character (U+%04X)", r)
+		}
+	}
+	return nil
+}
+
+// install writes doc as the skill of every agent whose config folder
+// exists, and returns the names of the agents it wrote for. It never makes
+// an agent's config folder. A skill file is written when it is missing, or
+// when this CLI wrote it (ownMark) and its text differs from doc: a file
+// someone else put there stays as it is.
+func (s *Syncer) install(doc []byte) ([]string, error) {
+	var wrote []string
+	var errs []error
+	for _, a := range s.Agents {
+		if fi, err := os.Stat(filepath.Join(s.Home, a.Dir)); err != nil || !fi.IsDir() {
+			continue
+		}
+		path := Path(s.Home, a.Dir)
+		old, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
+		switch {
+		case err == nil && (bytes.Equal(old, doc) || !bytes.HasPrefix(old, []byte(ownMark))):
+			continue
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := filelock.WriteFile(filepath.Dir(path), filepath.Base(path), doc); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		wrote = append(wrote, a.Name)
+	}
+	return wrote, errors.Join(errs...)
+}
+
+// Notice returns the agents whose skill file was written since a person
+// was last told, in the order of Agents. Noticed records that it was
+// shown.
+func (s *Syncer) Notice() []string {
+	written := s.readStamp().Written
+	if len(written) == 0 {
+		return nil
+	}
+	// Unreadable reads as never told.
+	var told time.Time
+	if data, err := os.ReadFile(filepath.Join(s.Dir, noticeFile)); err == nil {
+		told, _ = time.Parse(time.RFC3339Nano, string(data))
+	}
+	var names []string
+	for _, a := range s.Agents {
+		if at, ok := written[a.Name]; ok && at.After(told) {
+			names = append(names, a.Name)
+		}
+	}
+	return names
+}
+
+// Noticed records that a person was told which agents got the skill, now.
+// The time is kept in the file, not as the file's own: a file's time is
+// too coarse on some systems to tell a notice from the sync before it.
+func (s *Syncer) Noticed() {
+	_ = filelock.WriteFile(s.Dir, noticeFile, []byte(s.Now().Format(time.RFC3339Nano)))
+}
+
+// readStamp reads what the last sync kept. A missing or unreadable file
+// reads as no stamp: a sync is due.
+func (s *Syncer) readStamp() stamp {
+	data, err := os.ReadFile(filepath.Join(s.Dir, stampFile))
+	if err != nil {
+		return stamp{}
+	}
+	var st stamp
+	if json.Unmarshal(data, &st) != nil {
+		return stamp{}
+	}
+	return st
+}
+
+// writeStamp replaces the stamp file in one rename, so a run reading it
+// never sees half of it.
+func (s *Syncer) writeStamp(st stamp) error {
+	data, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return err
+	}
+	return filelock.WriteFile(s.Dir, stampFile, data)
+}

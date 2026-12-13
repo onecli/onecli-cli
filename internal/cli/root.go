@@ -43,9 +43,14 @@ func Main(version string, args []string) int {
 		runForwarder(version, flag, pid)
 		return 0
 	}
-	// Hidden too: the background update check (see startUpdateCheck).
+	// Hidden too: the background update check (see startUpdateCheck) and
+	// the background skill sync (see syncSkill).
 	if len(args) == 1 && args[0] == updateCheckArg {
 		runUpdateCheck(version)
+		return 0
+	}
+	if len(args) == 1 && args[0] == skillSyncArg {
+		runSkillSync(version)
 		return 0
 	}
 
@@ -77,6 +82,7 @@ func Run(ctx context.Context, f *Factory, args []string) int {
 	if code == exitcode.Success {
 		f.noticeUpdate()
 	}
+	f.syncSkill(cmd, code == exitcode.Success)
 	return code
 }
 
@@ -171,6 +177,11 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 		return usageErr(cmd, err.Error())
 	}
 	f.startUpdateCheck(cmd)
+	// run replaces this process with the agent, so it has no after-command
+	// hook. Start its skill sync here, before that replacement.
+	if topCommand(cmd).Name() == "run" {
+		f.syncSkill(cmd, false)
+	}
 	return nil
 }
 

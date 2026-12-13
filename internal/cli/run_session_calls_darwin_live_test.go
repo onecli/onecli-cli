@@ -51,7 +51,7 @@ func TestLiveAgentCommandsInsideAnEnforcedRun(t *testing.T) {
 	// The API itself is out of the sandbox's reach, as the real one is.
 	env := []string{
 		"HOME=" + home, "PATH=/usr/bin:/bin", runSessionVar + "=" + run.handle,
-		"ONECLI_API_HOST=" + h.api.srv.URL, "ONECLI_UPDATE=off", "NO_COLOR=1",
+		"ONECLI_API_HOST=" + h.api.srv.URL, "ONECLI_UPDATE=off", "ONECLI_SKILL=off", "NO_COLOR=1",
 	}
 	inside := func(args ...string) (stdout, stderr string, err error) {
 		cmd := exec.Command(sandbox.LauncherPath(), append([]string{"-f", profile}, args...)...)

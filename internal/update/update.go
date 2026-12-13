@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
+	"github.com/onecli/onecli-cli/v3/internal/skill"
 )
 
 // Where releases are listed and downloaded from.
@@ -315,7 +316,7 @@ func probe(ctx context.Context, path string, v Version) error {
 	return nil
 }
 
-// firstRun runs a binary just written, with its update check off, and
+// firstRun runs a binary just written, with its background jobs off, and
 // returns what it printed. Linux refuses to start a file while any process
 // holds it open for writing ("text file busy"), and a process forked while
 // it was being written holds it until that process starts its own program.
@@ -323,7 +324,7 @@ func probe(ctx context.Context, path string, v Version) error {
 func firstRun(ctx context.Context, path string, args ...string) ([]byte, error) {
 	for wait := 10 * time.Millisecond; ; wait *= 2 {
 		cmd := exec.CommandContext(ctx, path, args...)
-		cmd.Env = append(os.Environ(), ModeVar+"="+string(Off))
+		cmd.Env = append(os.Environ(), ModeVar+"="+string(Off), skill.ModeVar+"="+string(skill.Off))
 		out, err := cmd.Output()
 		if !errors.Is(err, syscall.ETXTBSY) || wait > time.Second {
 			return out, err

@@ -89,7 +89,7 @@ func TestLiveNoKeyReachesACommandOnecliStarts(t *testing.T) {
 					c.Dir = t.TempDir()
 					c.Env = append([]string{
 						"HOME=" + home, "PATH=" + os.Getenv("PATH"), marker,
-						"ONECLI_API_HOST=" + h.api.srv.URL, "ONECLI_UPDATE=off", "NO_COLOR=1",
+						"ONECLI_API_HOST=" + h.api.srv.URL, "ONECLI_UPDATE=off", "ONECLI_SKILL=off", "NO_COLOR=1",
 					}, key.env...)
 					var o, e bytes.Buffer
 					c.Stdout, c.Stderr = &o, &e
@@ -153,7 +153,7 @@ func TestAFailedKeyHandOffIsSaid(t *testing.T) {
 	bin := builtOnecli(t)
 	run := func(env ...string) string {
 		cmd := exec.Command(bin, "version")
-		cmd.Env = append([]string{"HOME=" + t.TempDir(), "ONECLI_API_HOST=http://127.0.0.1:1", "ONECLI_UPDATE=off", "NO_COLOR=1"}, env...)
+		cmd.Env = append([]string{"HOME=" + t.TempDir(), "ONECLI_API_HOST=http://127.0.0.1:1", "ONECLI_UPDATE=off", "ONECLI_SKILL=off", "NO_COLOR=1"}, env...)
 		var e bytes.Buffer
 		cmd.Stderr = &e
 		if err := cmd.Run(); err != nil {
