@@ -583,7 +583,7 @@ const issueUnknownField = "unrecognized_keys"
 // so the next step is said here.
 func startFail(err error, reason string) error {
 	e, ok := errors.AsType[*api.APIError](err)
-	if reason != "" && ok && e.StatusCode == http.StatusBadRequest && e.HasIssue(issueUnknownField) {
+	if reason != "" && ok && e.HasIssue(issueUnknownField) {
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, msg: err.Error(),
 			action: "this server is older than --reason: run it again without --reason"}
 	}

@@ -64,7 +64,7 @@ func TestAServerOlderThanReasonSaysToLeaveItOut(t *testing.T) {
 			h := ownerHarness(t)
 			t.Setenv(vaultEnvVar, "Team")
 			h.api.on("POST /v2/agent-sessions", func(w http.ResponseWriter, _ *http.Request) {
-				writeV2Error(w, 400, "validation_failed", "The request is not valid.",
+				writeV2Error(w, 422, "validation_failed", "The request is not valid.",
 					map[string]string{"field": "", "issue": issueUnknownField, "message": `Unrecognized key: "reason"`})
 			})
 			e := h.fails(exitcode.CodeValidation, exitcode.Error, append(append([]string{}, args...), "--reason", "Read issues")...)
