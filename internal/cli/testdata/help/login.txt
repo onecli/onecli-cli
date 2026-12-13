@@ -51,7 +51,8 @@ Flags:
                            cursor, hermes, jcode, opencode, openclaw
                            (unset: guessed)
       --no-open            Print the sign-in link without opening a browser
-      --timeout duration   How long to wait for the browser sign-in
+      --timeout duration   How long to wait for the browser sign-in, at
+                           most 5m: a sign-in link lasts 5 minutes
                            (default 5m0s)
       --use-only           Ask for a device key that only starts agent
                            sessions, and manages nothing

@@ -686,14 +686,34 @@ func (f *Factory) endStoredSessions(ctx context.Context, enders map[string]sessi
 	toEnd, notEnded := sharedSessions(store, enders)
 	for _, sess := range toEnd {
 		// Each is ended with the key that started it, or one of the same
-		// identity. One that is gone already has ended.
+		// identity. One that is gone already has ended. A key the server
+		// refuses (revoked with its machine, say) cannot end it: the
+		// session's own token is asked then.
 		ender := enders[sess.TokenID]
-		if err := api.New(ender.api, ender.key).EndSession(ctx, sess.SessionID); err != nil && !api.IsStatus(err, http.StatusNotFound) {
+		err := api.New(ender.api, ender.key).EndSession(ctx, sess.SessionID)
+		switch {
+		case err == nil, api.IsStatus(err, http.StatusNotFound):
+		case (api.IsStatus(err, http.StatusUnauthorized) || api.IsStatus(err, http.StatusForbidden)) &&
+			endsItself(ctx, ender.api, sess.Token):
+		default:
 			notEnded = append(notEnded, sess.SessionID)
 		}
 	}
 	_ = store.Clear()
 	return notEnded
+}
+
+// endsItself ends a session with its own token at apiHost, the API that
+// made it, and reports whether the session is over: ended now, or over
+// already as the server says (see endSession). Any other answer, a paused
+// session's say, is not an end. A token not shaped like one is sent
+// nowhere.
+func endsItself(ctx context.Context, apiHost, token string) bool {
+	if !sessionenv.ValidToken(token) {
+		return false
+	}
+	got, err := endSession(ctx, sessionapi.New(apiHost), token)
+	return err == nil && got.ended
 }
 
 // openSession resolves the vault the person means and returns its session
