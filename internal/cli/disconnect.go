@@ -245,9 +245,11 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("deleting %s: %w", envPath, err)
 	}
-	if profile, err := sessionenv.ProfilePath(); err == nil {
-		if changed, err := sessionenv.RemoveProfileLine(profile, envPath); err == nil {
-			res.ProfileUpdated = changed
+	if profiles, err := sessionenv.EveryProfilePath(); err == nil {
+		for _, profile := range profiles {
+			if changed, err := sessionenv.RemoveProfileLine(profile, envPath); err == nil && changed {
+				res.ProfileUpdated = true
+			}
 		}
 	}
 	var next []string

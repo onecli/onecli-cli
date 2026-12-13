@@ -360,7 +360,7 @@ sandbox at once; `start`, `open` and `end` take `--dry-run`.
 | The vault the sign-in uses (id, name or slug) | `ONECLI_VAULT` | `vault` |
 | Set by `onecli run` for the agent it starts: a local address its own `onecli` commands use. Not a token | `ONECLI_RUN_SESSION` | |
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
-| The shell profile that reads agent.env | `ONECLI_PROFILE` | |
+| The one shell file that gets the line reading agent.env (default: `~/.profile`, `~/.zprofile` for zsh, and `~/.bash_profile` or `~/.bash_login` when one exists) | `ONECLI_PROFILE` | |
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |

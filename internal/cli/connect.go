@@ -48,8 +48,9 @@ func newConnectCmd(f *Factory) *cobra.Command {
 		Short: "Connect this shell to an agent session",
 		Long: `Connect this shell to an agent session: a token for chosen services of
 one vault, with an end date. It writes agent.env (mode 0600) with the
-session's token and the gateway's address, and a line in your shell
-profile that reads it.
+session's token and the gateway's address, and a line that reads it in
+~/.profile, and in the file zsh or bash reads in its place: ~/.zprofile,
+and ~/.bash_profile or ~/.bash_login when you have one.
 
 Three ways to connect. Use the first one that fits:
   a token you were      with --token - or --from-env: the token whoever
@@ -133,8 +134,8 @@ var connectedView = output.Message(func(r connectedResult, st output.Style) stri
 	if r.Settings != "" {
 		b.WriteString("  " + st.Dim("settings ") + " " + r.Settings + "\n")
 	}
-	if r.Profile != "" {
-		b.WriteString("  " + st.Dim("profile  ") + " " + r.Profile + "\n")
+	for _, profile := range r.Profiles {
+		b.WriteString("  " + st.Dim("profile  ") + " " + profile + "\n")
 	}
 	if r.ExpiresAt != nil {
 		b.WriteString("  " + st.Dim("ends     ") + " " + *r.ExpiresAt + "\n")
