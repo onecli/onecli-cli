@@ -488,3 +488,274 @@ func TestParseMode(t *testing.T) {
 		}
 	}
 }
+
+// serving makes s read each of files from an API that has them, and none
+// that it lacks.
+func serving(s *Syncer, files map[string]string) {
+	s.FetchFile = func(_ context.Context, name string) (string, error) {
+		text, ok := files[name]
+		if !ok {
+			return "", ErrNoFile
+		}
+		return text, nil
+	}
+}
+
+func allFiles(text string) map[string]string {
+	files := map[string]string{}
+	for _, name := range Files {
+		files[name] = text + " " + name + "\n"
+	}
+	return files
+}
+
+func TestSyncWritesTheFilesBesideThePage(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".jcode")
+	serving(s, allFiles("v1"))
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range Files {
+		data, err := os.ReadFile(FilePath(s.Home, ".jcode", name))
+		if err != nil || string(data) != "v1 "+name+"\n" {
+			t.Fatalf("%s = %q, %v", name, data, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Dir(Path(s.Home, ".jcode")))
+	if err != nil || len(entries) != len(Files)+1 {
+		t.Fatalf("the skill folder holds %v, %v: want the page and its %d files", entries, err, len(Files))
+	}
+	if _, err := os.Stat(filepath.Join(s.Home, ".claude")); !os.IsNotExist(err) {
+		t.Fatal("made the config folder of an agent not found")
+	}
+	// Every file written is kept in the stamp as this CLI's own.
+	own := s.readStamp().Files
+	if len(own) != len(Files)+1 {
+		t.Fatalf("the stamp keeps %d files, want the page and its %d: %v", len(own), len(Files), own)
+	}
+	first := own[".jcode/skills/onecli/errors.md"]
+	if first != hashOf([]byte("v1 errors.md\n")) {
+		t.Fatalf("the stamp's hash of errors.md: %q", first)
+	}
+	s.Noticed()
+
+	// One file changes: it alone is written again, and a person is told.
+	files := allFiles("v1")
+	files["errors.md"] = "v2 errors.md\n"
+	serving(s, files)
+	old := c.now.Add(-time.Hour)
+	for _, name := range append([]string{"SKILL.md"}, Files...) {
+		if err := os.Chtimes(FilePath(s.Home, ".jcode", name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append([]string{"SKILL.md"}, Files...) {
+		fi, err := os.Stat(FilePath(s.Home, ".jcode", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if written := !fi.ModTime().Equal(old); written != (name == "errors.md") {
+			t.Fatalf("%s written again: %v", name, written)
+		}
+	}
+	if got := s.readStamp().Files[".jcode/skills/onecli/errors.md"]; got != hashOf([]byte("v2 errors.md\n")) {
+		t.Fatalf("the stamp's hash did not change with the file: %q", got)
+	}
+	if got := s.Notice(); !reflect.DeepEqual(got, []string{"jcode"}) {
+		t.Fatalf("notice %v, want jcode", got)
+	}
+}
+
+// An API older than the files answers each with ErrNoFile: the skill is
+// the page alone, as before, and a file kept from a newer API goes.
+func TestAnAPIWithNoFilesLeavesThePageAlone(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".jcode")
+	serving(s, allFiles("v1"))
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	serving(s, map[string]string{"run.md": "only this\n"})
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(Path(s.Home, ".jcode")))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("the skill folder holds %v, %v: want SKILL.md and run.md", entries, err)
+	}
+	serving(s, nil)
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = os.ReadDir(filepath.Dir(Path(s.Home, ".jcode")))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "SKILL.md" {
+		t.Fatalf("the skill folder holds %v, %v: want SKILL.md alone", entries, err)
+	}
+	st := s.readStamp()
+	if len(st.Files) != 1 || st.Files[".jcode/skills/onecli/SKILL.md"] == "" || !st.Synced.Equal(c.now) {
+		t.Fatalf("stamp of a page with no files: %+v", st)
+	}
+}
+
+// A file beside this CLI's own page that someone changed is theirs from
+// then on: it is not written again, and not removed when the API drops it.
+// The files still this CLI's own follow the API.
+func TestAFileChangedByHandStaysAsItIs(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".jcode")
+	serving(s, allFiles("v1"))
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	mine := FilePath(s.Home, ".jcode", "run.md")
+	if err := os.WriteFile(mine, []byte("my own notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	serving(s, allFiles("v2"))
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(mine); err != nil || string(data) != "my own notes" {
+		t.Fatalf("a file changed by hand was written over: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(FilePath(s.Home, ".jcode", "errors.md")); err != nil || string(data) != "v2 errors.md\n" {
+		t.Fatalf("a file still this CLI's own was not written again: %q, %v", data, err)
+	}
+
+	serving(s, nil)
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(mine))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("the skill folder holds %v, %v: want SKILL.md and the file changed by hand", entries, err)
+	}
+	if data, err := os.ReadFile(mine); err != nil || string(data) != "my own notes" {
+		t.Fatalf("a file changed by hand was removed: %q, %v", data, err)
+	}
+}
+
+// A skill file with exactly the page's text that this CLI never wrote is
+// still someone else's, and gets no files beside it.
+func TestASkillInstalledByHandGetsNoFiles(t *testing.T) {
+	t.Parallel()
+	s, _ := syncing(t)
+	path := Path(s.Home, ".jcode")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(Document("# OneCLI for agents\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	serving(s, allFiles("v1"))
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("their folder holds %v, %v", entries, err)
+	}
+	if own := s.readStamp().Files; len(own) != 0 {
+		t.Fatalf("the stamp claims files it did not write: %v", own)
+	}
+}
+
+// A file that cannot be read, or that is not plain text, fails the whole
+// sync: nothing of the skill is written, and it is tried again in an hour.
+func TestAFileThatFailsWritesNothing(t *testing.T) {
+	t.Parallel()
+	for name, fetch := range map[string]func(context.Context, string) (string, error){
+		"unreachable": func(_ context.Context, name string) (string, error) {
+			if name == "writes.md" {
+				return "", errors.New("no route")
+			}
+			return "fine\n", nil
+		},
+		"not text": func(_ context.Context, name string) (string, error) {
+			if name == "writes.md" {
+				return "hidden\x1b[8m text", nil
+			}
+			return "fine\n", nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, c := syncing(t)
+			agentDir(t, s, ".jcode")
+			s.FetchFile = fetch
+			if err := s.Sync(t.Context()); err == nil || !strings.Contains(err.Error(), "writes.md") {
+				t.Fatalf("sync: %v, want a failure that names writes.md", err)
+			}
+			if _, err := os.Stat(filepath.Join(s.Home, ".jcode", "skills")); !os.IsNotExist(err) {
+				t.Fatal("part of the skill was written")
+			}
+			st := s.readStamp()
+			if !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
+				t.Fatalf("stamp: %+v", st)
+			}
+			c.add(retryInterval)
+			if !s.ClaimSync() {
+				t.Fatal("a failed sync was not due again after an hour")
+			}
+			s.ReleaseSync()
+		})
+	}
+}
+
+// A skill file someone else put there keeps its whole folder: no file is
+// written beside it, and none of theirs is removed.
+func TestSomeoneElsesSkillFolderGetsNoFiles(t *testing.T) {
+	t.Parallel()
+	s, _ := syncing(t)
+	path := Path(s.Home, ".jcode")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"SKILL.md": "# my skill", "run.md": "my own notes"} {
+		if err := os.WriteFile(FilePath(s.Home, ".jcode", name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serving(s, allFiles("v1"))
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("their folder holds %v, %v", entries, err)
+	}
+	if data, err := os.ReadFile(FilePath(s.Home, ".jcode", "run.md")); err != nil || string(data) != "my own notes" {
+		t.Fatalf("their file changed: %q, %v", data, err)
+	}
+	if got := s.Notice(); len(got) != 0 {
+		t.Fatalf("a notice of files not written: %v", got)
+	}
+}
+
+// The names written are this CLI's, each a plain file name in the skill's
+// own folder.
+func TestFilesAreFixedPlainNames(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
+	for _, name := range Files {
+		if name != filepath.Base(name) || !strings.HasSuffix(name, ".md") || strings.ContainsAny(name, `/\ `) || name == "SKILL.md" || seen[name] {
+			t.Errorf("file name %q", name)
+		}
+		seen[name] = true
+		if got, want := FilePath("/h", ".a", name), filepath.Join("/h", ".a", "skills", "onecli", name); got != want {
+			t.Errorf("FilePath = %q, want %q", got, want)
+		}
+	}
+}

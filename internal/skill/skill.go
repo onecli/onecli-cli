@@ -72,6 +72,22 @@ func Path(home, dir string) string {
 	return filepath.Join(home, dir, skillFile)
 }
 
+// Files are the files beside the skill's page, which the page names: what
+// an agent reads when it needs more than the page. The API serves each at
+// GET /v2/skill/{name}. The names are fixed here, so what is written where
+// comes from this CLI alone, never from a page.
+var Files = []string{"run.md", "placeholders.md", "writes.md", "errors.md", "connections.md"}
+
+// ErrNoFile is FetchFile's answer when the API has no file of that name:
+// an API older than the files has none of them.
+var ErrNoFile = errors.New("the skill has no file of that name")
+
+// FilePath is the file name beside the skill file of the agent whose
+// skills folder is in dir, under home.
+func FilePath(home, dir, name string) string {
+	return filepath.Join(filepath.Dir(Path(home, dir)), name)
+}
+
 // Agent is a coding agent that loads skills from its config folder.
 type Agent struct {
 	// Name is how the agent is named to a person.
@@ -100,6 +116,10 @@ type Syncer struct {
 	Agents []Agent
 	// Fetch reads the page from APIHost, with no credential.
 	Fetch func(ctx context.Context) (string, error)
+	// FetchFile reads one of Files from APIHost, with no credential, and
+	// answers ErrNoFile when the API has none of that name. Nil means the
+	// skill is the page alone.
+	FetchFile func(ctx context.Context, name string) (string, error)
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -117,10 +137,10 @@ type stamp struct {
 	// Written is when each agent's skill file was last written, by the
 	// agent's name: what the notice after a command tells a person.
 	Written map[string]time.Time `json:"written,omitempty"`
-	// Files is the SHA-256 of each skill file this CLI wrote, by its path
-	// under the home folder. It is how the CLI knows its own file: one
-	// that still has exactly those bytes. A file it never wrote, or one
-	// changed since, is someone else's.
+	// Files is the SHA-256 of each file this CLI wrote, the skill file and
+	// the files beside it, by its path under the home folder. It is how
+	// the CLI knows its own file: one that still has exactly those bytes.
+	// A file it never wrote, or one changed since, is someone else's.
 	Files map[string]string `json:"files,omitempty"`
 }
 
@@ -181,9 +201,10 @@ func (s *Syncer) host() string {
 }
 
 // Sync is the background sync, run by whoever claimed it (ClaimSync), and
-// it gives the claim back. It reads the page and writes it, wrapped by
-// Document, as the skill of every agent whose config folder exists (see
-// install). A page that is not plain text is written nowhere. A failed
+// it gives the claim back. It reads the page and the files beside it, and
+// writes them as the skill of every agent whose config folder exists (see
+// install): the page wrapped by Document, each file as it is. A text that
+// is not plain text is written nowhere, and neither is the rest. A failed
 // sync is tried again in an hour.
 func (s *Syncer) Sync(ctx context.Context) error {
 	defer s.ReleaseSync()
@@ -196,13 +217,17 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if err == nil {
 		err = checkPage(page)
 	}
+	var files []file
+	if err == nil {
+		files, err = s.fetchFiles(ctx)
+	}
 	if err != nil {
 		return errors.Join(err, s.writeStamp(st))
 	}
 	if st.Files == nil {
 		st.Files = map[string]string{}
 	}
-	wrote, err := s.install([]byte(Document(page)), st.Files)
+	wrote, err := s.install([]byte(Document(page)), files, st.Files)
 	for _, name := range wrote {
 		if st.Written == nil {
 			st.Written = map[string]time.Time{}
@@ -213,6 +238,36 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		st.Synced = now
 	}
 	return errors.Join(err, s.writeStamp(st))
+}
+
+// file is one of Files as the API serves it.
+type file struct {
+	name string
+	text []byte
+}
+
+// fetchFiles reads the files beside the page, in the order of Files. A
+// file the API does not have is left out. Any other failure, or a file
+// that is not plain text, fails them all: a skill is never half new.
+func (s *Syncer) fetchFiles(ctx context.Context) ([]file, error) {
+	if s.FetchFile == nil {
+		return nil, nil
+	}
+	var files []file
+	for _, name := range Files {
+		text, err := s.FetchFile(ctx, name)
+		if errors.Is(err, ErrNoFile) {
+			continue
+		}
+		if err == nil {
+			err = checkPage(text)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		files = append(files, file{name: name, text: []byte(text)})
+	}
+	return files, nil
 }
 
 // checkPage refuses a page that must not become a skill file. An agent
@@ -243,45 +298,112 @@ func checkPage(page string) error {
 }
 
 // install writes doc as the skill of every agent found here (see here),
-// and returns the names of the agents it wrote for. It never makes a
-// folder for an agent that is not here. A skill file is written when it is
-// missing, or when it is this CLI's own (own holds the hash of its bytes)
-// and differs from doc. Any other file stays as it is: one someone put
-// there, also a OneCLI skill installed by hand, and one changed since this
-// CLI wrote it. own is updated with what is written.
+// with files beside it, and returns the names of the agents it wrote for.
+// It never makes a folder for an agent that is not here.
+//
+// One rule holds for the skill file and for each file beside it (see
+// put): it is written when it is missing, or when it is this CLI's own
+// (own holds the hash of its bytes) and differs. Any other file stays as
+// it is: one someone put there, also a OneCLI skill installed by hand, and
+// one changed since this CLI wrote it. own is updated with what is
+// written.
+//
+// The files beside the page go only beside a skill file that is this
+// CLI's own: a skill someone else keeps is theirs, folder and all. One of
+// Files the API no longer has is removed when it is this CLI's own, since
+// no page names it.
 //
 // A file written whose hash is then not kept (the stamp could not be
 // written) reads as someone else's from then on. That errs on the side of
 // never overwriting.
-func (s *Syncer) install(doc []byte, own map[string]string) ([]string, error) {
+func (s *Syncer) install(doc []byte, files []file, own map[string]string) ([]string, error) {
 	var wrote []string
 	var errs []error
 	for _, a := range s.Agents {
 		if !s.here(a) {
 			continue
 		}
-		path := Path(s.Home, a.Dir)
-		key := filepath.ToSlash(filepath.Join(a.Dir, skillFile))
-		old, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
-		switch {
-		case err == nil && (bytes.Equal(old, doc) || own[key] != hashOf(old)):
-			continue
-		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			errs = append(errs, err)
-			continue
+		dir := filepath.Dir(Path(s.Home, a.Dir))
+		key := func(name string) string {
+			return filepath.ToSlash(filepath.Join(a.Dir, filepath.Dir(skillFile), name))
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			errs = append(errs, err)
-			continue
+		page := filepath.Base(skillFile)
+		changed, ours, err := put(dir, page, key(page), doc, own)
+		for _, name := range Files {
+			if err != nil || !ours {
+				break
+			}
+			var did bool
+			if i := indexOf(files, name); i >= 0 {
+				did, _, err = put(dir, name, key(name), files[i].text, own)
+			} else {
+				err = drop(dir, name, key(name), own)
+			}
+			changed = changed || did
 		}
-		if err := filelock.WriteFile(filepath.Dir(path), filepath.Base(path), doc); err != nil {
+		if err != nil {
 			errs = append(errs, err)
-			continue
 		}
-		own[key] = hashOf(doc)
-		wrote = append(wrote, a.Name)
+		if changed {
+			wrote = append(wrote, a.Name)
+		}
 	}
 	return wrote, errors.Join(errs...)
+}
+
+// put makes the file called name in dir hold text, when the rule of
+// install lets it, and records its hash in own under key. It reports
+// whether it wrote, and whether the file there is now this CLI's own.
+func put(dir, name, key string, text []byte, own map[string]string) (wrote, ours bool, err error) {
+	old, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // a fixed name in a fixed folder under the home folder
+	switch {
+	case err == nil && own[key] != hashOf(old):
+		return false, false, nil // someone else's
+	case err == nil && bytes.Equal(old, text):
+		return false, true, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return false, false, err
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return false, false, err
+	}
+	if err := filelock.WriteFile(dir, name, text); err != nil {
+		return false, false, err
+	}
+	own[key] = hashOf(text)
+	return true, true, nil
+}
+
+// drop removes the file called name in dir when it is this CLI's own, and
+// forgets it. A file that is someone else's stays.
+func drop(dir, name, key string, own map[string]string) error {
+	path := filepath.Join(dir, name)
+	old, err := os.ReadFile(path) //nolint:gosec // a fixed name in a fixed folder under the home folder
+	if errors.Is(err, fs.ErrNotExist) {
+		delete(own, key)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if own[key] != hashOf(old) {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	delete(own, key)
+	return nil
+}
+
+// indexOf is where the file called name is in files, or -1.
+func indexOf(files []file, name string) int {
+	for i, f := range files {
+		if f.name == name {
+			return i
+		}
+	}
+	return -1
 }
 
 // hashOf is the SHA-256 of data, in hex.

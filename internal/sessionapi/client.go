@@ -457,7 +457,27 @@ func (c *Client) CA(ctx context.Context) ([]byte, error) {
 
 // Skill fetches the agent page: GET /v2/skill, markdown.
 func (c *Client) Skill(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/v2/skill", nil)
+	return c.skillText(ctx, "/v2/skill")
+}
+
+// ErrNoSkillFile is SkillFile's answer when the API has no file of that
+// name: an API older than the files has none of them.
+var ErrNoSkillFile = errors.New("the skill has no file of that name")
+
+// SkillFile fetches one of the files the agent page names: GET
+// /v2/skill/{name}, markdown.
+func (c *Client) SkillFile(ctx context.Context, name string) (string, error) {
+	text, err := c.skillText(ctx, "/v2/skill/"+url.PathEscape(name))
+	var refused *Error
+	if errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound {
+		return "", ErrNoSkillFile
+	}
+	return text, err
+}
+
+// skillText reads one markdown text of the skill, with no credential.
+func (c *Client) skillText(ctx context.Context, path string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return "", fmt.Errorf("creating request: %w", err)
 	}

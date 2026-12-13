@@ -50,9 +50,17 @@ func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
 	for _, a := range supportedAgents {
 		agents = append(agents, skill.Agent{Name: a.spec.agentName, Dir: a.spec.syncedSkillsDir(), Found: a.spec.ownDir})
 	}
+	api := sessionapi.New(apiHost)
 	return &skill.Syncer{
 		Version: version, APIHost: apiHost, Dir: dir, Home: home, Agents: agents,
-		Fetch: sessionapi.New(apiHost).Skill, Now: time.Now,
+		Fetch: api.Skill, Now: time.Now,
+		FetchFile: func(ctx context.Context, name string) (string, error) {
+			text, err := api.SkillFile(ctx, name)
+			if errors.Is(err, sessionapi.ErrNoSkillFile) {
+				return "", skill.ErrNoFile
+			}
+			return text, err
+		},
 	}, nil
 }
 
