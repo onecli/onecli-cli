@@ -47,8 +47,8 @@ import (
 // UNSANDBOXED process executes tomorrow, a LaunchAgent, a line in
 // ~/.zshrc, a binary on $PATH, and that process has unrestricted egress.
 // Deferred execution is a bypass with a delay, so the surfaces granting
-// it are denied. Every one was reachable until these rules existed;
-// `onecli sandbox audit` keeps them honest.
+// it are denied. Every one was reachable until these rules existed; the
+// live bypass suite (internal/cli) keeps them honest.
 //
 // This is deliberately NOT a cwd-only jail (the shape Claude Code's own
 // sandbox uses). Agents legitimately write across $HOME, tool caches,

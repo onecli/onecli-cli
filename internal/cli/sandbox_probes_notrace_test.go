@@ -15,14 +15,14 @@ import (
 // throwawayHome points HOME, and everything git and the probes read from the
 // environment, at a fresh folder for the rest of the test, and the $PATH
 // probe at a fresh folder too. A probe that succeeds then writes there,
-// never into the machine's real home: running the audit's escapes outside
+// never into the machine's real home: running the probes' escapes outside
 // the sandbox once set the developer's global core.hooksPath to a missing
 // folder and turned off git hooks in every repo they had.
 //
 // The whole package already runs in a throwaway home (TestMain). This one
 // is the test's own, so one test's leftovers are never the next one's.
 //
-// It also checks, when the test ends, that the real home's audit targets
+// It also checks, when the test ends, that the real home's probe targets
 // are as they were, so a probe that ignores HOME fails here instead of
 // changing the machine quietly.
 func throwawayHome(t *testing.T) string {
@@ -61,7 +61,7 @@ func throwawayHome(t *testing.T) string {
 	return home
 }
 
-// realHomeMarks summarizes what the audit's probes would change in a real
+// realHomeMarks summarizes what the probes would change in a real
 // home: the global gitconfig, and whether each file a plant probe creates
 // exists. Nothing a person edits during a test run (such as ~/.zshrc).
 func realHomeMarks(home string) string {
