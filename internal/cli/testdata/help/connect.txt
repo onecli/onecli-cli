@@ -66,7 +66,8 @@ Flags:
       --gateway host:port   The gateway's host:port, the host a name or an
                             IPv4 address (default: from the API host)
       --kind kind           Which kind of agent you are: claude, codex,
-                            cursor, hermes, opencode, openclaw (unset: guessed)
+                            cursor, hermes, jcode, opencode, openclaw
+                            (unset: guessed)
       --name name           The session's name (unset: the server picks one)
       --no-expiry           With your sign-in: the session lasts until
                             someone ends it

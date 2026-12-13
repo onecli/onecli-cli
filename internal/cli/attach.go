@@ -33,14 +33,14 @@ func newAttachCmd(f *Factory) *cobra.Command {
 		Long: `Write the OneCLI skill into an agent's skills folder, and for Claude Code
 the proxy settings into its settings.json, so the agent uses the gateway
 from its next start. With no agent named, every one found in your home
-folder: claude, cursor, codex, hermes, opencode, openclaw.
+folder: claude, cursor, codex, hermes, jcode, opencode, openclaw.
 
 'onecli disconnect' undoes it.`,
 		Example: `  onecli attach
   onecli attach claude
   onecli attach codex --dry-run`,
 		Args:      optionalArg("agent"),
-		ValidArgs: []string{"claude", "cursor", "codex", "hermes", "opencode", "openclaw"},
+		ValidArgs: []string{"claude", "cursor", "codex", "hermes", "jcode", "opencode", "openclaw"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				o.Agent = args[0]
@@ -94,7 +94,7 @@ func attachTargets(home, name string) ([]agentSpec, error) {
 	if name != "" {
 		spec, ok := agentSkillDir(name)
 		if !ok {
-			return nil, validationErr("unknown agent: use claude, cursor, codex, hermes, opencode or openclaw")
+			return nil, validationErr("unknown agent: use claude, cursor, codex, hermes, jcode, opencode or openclaw")
 		}
 		return []agentSpec{spec}, nil
 	}

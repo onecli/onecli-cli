@@ -153,7 +153,7 @@ pasted is only removed, never revoked.`,
 	fl.DurationVar(&o.Timeout, "timeout", loginTimeout, "How long to wait for the browser sign-in")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would happen, without signing in")
 	fl.BoolVar(&o.UseOnly, "use-only", false, "Ask for a device key that only starts agent sessions, and manages nothing")
-	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent signs in: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
+	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent signs in: claude, codex, cursor, hermes, jcode, opencode, openclaw (unset: guessed)")
 	return cmd
 }
 

@@ -116,7 +116,7 @@ For another service, ask your person to add it on the session's page.`,
 	addLifeFlags(cmd, &o.Life, "With your sign-in: ")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
 	fl.StringVar(&o.Reason, "reason", "", "With your sign-in: "+reasonFlagHelp)
-	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, opencode, openclaw (unset: guessed)")
+	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, jcode, opencode, openclaw (unset: guessed)")
 	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "How long to wait for your person when asking them")
 	fl.BoolVar(&o.NoProfile, "no-profile", false, "Do not add the line that reads agent.env to your shell profile")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would be sent and written, without doing it")
