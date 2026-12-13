@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
@@ -100,12 +101,13 @@ func sessionForwarder(f *Factory, settings forwarderSettings) (*sessionSource, s
 	}
 	fs := *settings.Session
 	f.APIHost = func() string { return fs.API }
-	// The key is the one the run started its session with, of either
-	// kind: its shape is checked again, since it crossed a pipe.
-	if validate.AuthKey(settings.Key) != nil {
-		if _, err := checkedAPIKey(settings.Key); err != nil {
-			return nil, "", "", err
-		}
+	// The key is the one the run started its session with, of any kind
+	// (a device's key from 'onecli login', a machine's auth key, a
+	// person's API key): its shape is checked again, since it crossed a
+	// pipe.
+	if !runKeyShaped(settings.Key) {
+		return nil, "", "", &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg: "the key this run started its session with is not a OneCLI key", action: "sign in again: 'onecli login'"}
 	}
 	src, err := f.newSessionSource(settings.Key, fs.Ref)
 	if err != nil {
@@ -120,6 +122,12 @@ func sessionForwarder(f *Factory, settings forwarderSettings) (*sessionSource, s
 	src.vaultID, src.vaultName, src.cur = fs.Session.VaultID, fs.Session.VaultName, fs.Session
 	src.warn = os.Stderr
 	return src, password, fs.Secret, nil
+}
+
+// runKeyShaped reports whether key has the shape of a key a run starts its
+// session with: a device key, an auth key or an API key.
+func runKeyShaped(key string) bool {
+	return validate.DeviceKey(key) == nil || validate.AuthKey(key) == nil || validate.APIKey(key) == nil
 }
 
 // own makes the source hold a session of its own, for one `onecli run`:
