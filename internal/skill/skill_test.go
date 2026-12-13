@@ -288,9 +288,20 @@ func TestNoticeKeepsEveryAgentWrittenSinceLastNotice(t *testing.T) {
 
 func TestSomeoneElsesSkillStays(t *testing.T) {
 	t.Parallel()
-	for _, doc := range []string{"# my skill", "---\nname: other\n---\nmy skill", "", "---\nname: onecli-gateway\n"} {
+	// The skill this repo holds for agents that use the CLI: a person may
+	// install it by hand, and it starts as the CLI's own file does.
+	repoSkill, err := os.ReadFile(filepath.Join("..", "..", "skills", "onecli", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(repoSkill), "---\nname: onecli\n") || !strings.HasPrefix(Document(""), "---\nname: onecli\n") {
+		t.Fatal("the repo's skill and the CLI's no longer start alike: this test proves nothing")
+	}
+	for _, doc := range []string{"# my skill", "---\nname: other\n---\nmy skill", "", "---\nname: onecli-gateway\n",
+		string(repoSkill), Document("an older page, put here by hand")} {
 		t.Run(doc, func(t *testing.T) {
-			s, _ := syncing(t)
+			t.Parallel()
+			s, c := syncing(t)
 			path := Path(s.Home, ".jcode")
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
@@ -298,16 +309,87 @@ func TestSomeoneElsesSkillStays(t *testing.T) {
 			if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// It stays through a first sync, and through one with a new page.
+			for _, page := range []string{"# OneCLI for agents\n", "the new page"} {
+				s.Fetch = func(context.Context) (string, error) { return page, nil }
+				if err := s.Sync(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != doc {
+					t.Fatalf("someone else's skill changed: %q, %v", data, err)
+				}
+				if got := s.Notice(); len(got) != 0 {
+					t.Fatalf("a notice of a file not written: %v", got)
+				}
+				c.add(syncInterval)
+			}
+		})
+	}
+}
+
+// The CLI's own file is the one that still has the bytes it wrote. One a
+// person changed since is theirs, and so is every file once the stamp that
+// records the CLI's writes is gone: it then cannot tell, and never
+// overwrites.
+func TestASkillTheCLIWroteIsItsOwnOnlyWhileUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, s *Syncer, path string) string
+	}{
+		{"a person edited it", func(t *testing.T, _ *Syncer, path string) string {
+			edited := Document("# OneCLI for agents\n") + "\nMy own note.\n"
+			if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return edited
+		}},
+		{"the stamp is gone", func(t *testing.T, s *Syncer, _ string) string {
+			if err := os.Remove(filepath.Join(s.Dir, stampFile)); err != nil {
+				t.Fatal(err)
+			}
+			return Document("# OneCLI for agents\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, c := syncing(t)
+			agentDir(t, s, ".jcode")
 			if err := s.Sync(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if data, err := os.ReadFile(path); err != nil || string(data) != doc {
-				t.Fatalf("someone else's skill changed: %q, %v", data, err)
+			path := Path(s.Home, ".jcode")
+			want := tc.change(t, s, path)
+			s.Fetch = func(context.Context) (string, error) { return "the new page", nil }
+			c.add(syncInterval)
+			if err := s.Sync(t.Context()); err != nil {
+				t.Fatal(err)
 			}
-			if got := s.Notice(); len(got) != 0 {
-				t.Fatalf("a notice of a file not written: %v", got)
+			if data, err := os.ReadFile(path); err != nil || string(data) != want {
+				t.Fatalf("a file that is no longer the CLI's own was overwritten: %q, %v", data, err)
 			}
 		})
+	}
+}
+
+// A person who deletes the file gets the CLI's again.
+func TestADeletedSkillIsWrittenAgain(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".jcode")
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path := Path(s.Home, ".jcode")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != Document("# OneCLI for agents\n") {
+		t.Fatalf("the deleted skill: %q, %v", data, err)
 	}
 }
 

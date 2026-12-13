@@ -381,8 +381,12 @@ Hermes, jcode, OpenCode and OpenClaw. It goes where the agent reads skills:
 `~/.agents/skills` for Codex and `~/.config/opencode/skills` for OpenCode,
 `skills` in the agent's own config folder for the others. No session or
 sign-in is needed. It reads the page the OneCLI API serves, in the
-background, so a command never waits for it. A file someone else put there
-is never overwritten.
+background, so a command never waits for it.
+
+The CLI overwrites a skill file only while it is byte for byte what the CLI
+last wrote there. A file someone else put there stays, also a OneCLI skill
+installed by hand, and so does one you changed. To get the CLI's again,
+delete the file.
 
 `connect` writes the session's proxy settings into Claude Code's
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.

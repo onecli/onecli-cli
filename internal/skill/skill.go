@@ -54,20 +54,22 @@ const (
 	claimFile  = "skill.lock"
 )
 
-// ownMark starts every skill file this CLI writes: the front matter of
-// Document. A file that starts another way is someone else's.
-const ownMark = "---\nname: onecli\n"
-
-// Document wraps the page in the front matter agents load skills by.
+// Document wraps the page in the front matter agents load skills by. Its
+// name is the one any OneCLI skill has, so nothing in the text says who
+// wrote a file: see stamp.Files.
 func Document(page string) string {
-	return ownMark + "description: >-\n  OneCLI: call APIs through the OneCLI gateway with no key of your own.\n" +
+	return "---\nname: onecli\ndescription: >-\n  OneCLI: call APIs through the OneCLI gateway with no key of your own.\n" +
 		"  Load when an API call needs a credential, a call is refused or held,\n  or you need to know what you can use.\n---\n\n" + page
 }
 
-// Path is the skill file of the agent whose config folder is dir, under
+// skillFile is the skill file's path under the folder an agent's skills
+// folder is in.
+var skillFile = filepath.Join("skills", "onecli", "SKILL.md")
+
+// Path is the skill file of the agent whose skills folder is in dir, under
 // home.
 func Path(home, dir string) string {
-	return filepath.Join(home, dir, "skills", "onecli", "SKILL.md")
+	return filepath.Join(home, dir, skillFile)
 }
 
 // Agent is a coding agent that loads skills from its config folder.
@@ -117,6 +119,11 @@ type stamp struct {
 	// Written is when each agent's skill file was last written, by the
 	// agent's name: what the notice after a command tells a person.
 	Written map[string]time.Time `json:"written,omitempty"`
+	// Files is the SHA-256 of each skill file this CLI wrote, by its path
+	// under the home folder. It is how the CLI knows its own file: one
+	// that still has exactly those bytes. A file it never wrote, or one
+	// changed since, is someone else's.
+	Files map[string]string `json:"files,omitempty"`
 }
 
 // ClaimSync reports whether the background sync is due and, when it is,
@@ -194,7 +201,10 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, s.writeStamp(st))
 	}
-	wrote, err := s.install([]byte(Document(page)))
+	if st.Files == nil {
+		st.Files = map[string]string{}
+	}
+	wrote, err := s.install([]byte(Document(page)), st.Files)
 	for _, name := range wrote {
 		if st.Written == nil {
 			st.Written = map[string]time.Time{}
@@ -202,8 +212,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		st.Written[name] = now
 	}
 	if err == nil {
-		sum := sha256.Sum256([]byte(page))
-		st.Synced, st.Hash = now, hex.EncodeToString(sum[:])
+		st.Synced, st.Hash = now, hashOf([]byte(page))
 	}
 	return errors.Join(err, s.writeStamp(st))
 }
@@ -231,9 +240,15 @@ func checkPage(page string) error {
 // install writes doc as the skill of every agent found here (see here),
 // and returns the names of the agents it wrote for. It never makes a
 // folder for an agent that is not here. A skill file is written when it is
-// missing, or when this CLI wrote it (ownMark) and its text differs from
-// doc: a file someone else put there stays as it is.
-func (s *Syncer) install(doc []byte) ([]string, error) {
+// missing, or when it is this CLI's own (own holds the hash of its bytes)
+// and differs from doc. Any other file stays as it is: one someone put
+// there, also a OneCLI skill installed by hand, and one changed since this
+// CLI wrote it. own is updated with what is written.
+//
+// A file written whose hash is then not kept (the stamp could not be
+// written) reads as someone else's from then on. That errs on the side of
+// never overwriting.
+func (s *Syncer) install(doc []byte, own map[string]string) ([]string, error) {
 	var wrote []string
 	var errs []error
 	for _, a := range s.Agents {
@@ -241,9 +256,10 @@ func (s *Syncer) install(doc []byte) ([]string, error) {
 			continue
 		}
 		path := Path(s.Home, a.Dir)
+		key := filepath.ToSlash(filepath.Join(a.Dir, skillFile))
 		old, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
 		switch {
-		case err == nil && (bytes.Equal(old, doc) || !bytes.HasPrefix(old, []byte(ownMark))):
+		case err == nil && (bytes.Equal(old, doc) || own[key] != hashOf(old)):
 			continue
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			errs = append(errs, err)
@@ -257,9 +273,16 @@ func (s *Syncer) install(doc []byte) ([]string, error) {
 			errs = append(errs, err)
 			continue
 		}
+		own[key] = hashOf(doc)
 		wrote = append(wrote, a.Name)
 	}
 	return wrote, errors.Join(errs...)
+}
+
+// hashOf is the SHA-256 of data, in hex.
+func hashOf(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // here reports whether the agent is on this computer: the folder its
