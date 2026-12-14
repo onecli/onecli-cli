@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.15.0](https://github.com/onecli/onecli-cli/compare/v3.14.2...v3.15.0) (2026-12-14)
+
+
+### Features
+
+* **cli:** agent session cleanup ([#181](https://github.com/onecli/onecli-cli/issues/181)) ([7fa19f8](https://github.com/onecli/onecli-cli/commit/7fa19f82be3e65e683de76dbd8a48f55c99f1239))
+* remove the sandbox command ([#186](https://github.com/onecli/onecli-cli/issues/186)) ([b7cb729](https://github.com/onecli/onecli-cli/commit/b7cb729421adf83058328bae5db26865ea302736))
+
+
+### Bug Fixes
+
+* **run:** a run started with a device key gets a working proxy ([#184](https://github.com/onecli/onecli-cli/issues/184)) ([75c8efe](https://github.com/onecli/onecli-cli/commit/75c8efee9d466a100b1602fc2075032ff2796766))
+
 ## [3.14.2](https://github.com/onecli/onecli-cli/compare/v3.14.1...v3.14.2) (2026-12-13)
 
 
