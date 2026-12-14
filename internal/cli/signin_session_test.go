@@ -47,8 +47,9 @@ type signInSessions struct {
 	live []string
 	// status is what a read of a session answers.
 	status string
-	// uniqueNames makes a start refuse a name a live session has, as the
-	// server does. taken are names live before the test's first start.
+	// uniqueNames makes a start refuse a name a live session has, as a
+	// server from before session names were labels does. A current server
+	// takes a repeated name. taken are names live before the test's first start.
 	uniqueNames bool
 	taken       []string
 }
@@ -246,7 +247,9 @@ func TestSharedSessionRequestBody(t *testing.T) {
 	}
 }
 
-// The server refuses a second live session with one name on a vault. A
+// A server from before session names were labels refuses a second live
+// session with one name on a vault, with name_taken. A current server
+// takes it, so the first try passes. Against the older server a
 // name the CLI picks is tried again with a number, as a second vault of
 // one name gets one. Only that cause is tried again, told by the answer's
 // detail and never by its words.

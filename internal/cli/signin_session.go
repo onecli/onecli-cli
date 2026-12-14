@@ -496,8 +496,9 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 	return sess, nil
 }
 
-// issueNameTaken is the detail of the 409 that says a live session on
-// the vault has the name asked for.
+// issueNameTaken is the detail of the 409 a server from before session
+// names were labels gives when a live session on the vault has the name
+// asked for. A current server takes a repeated name.
 const issueNameTaken = "name_taken"
 
 // machineName is this machine's name as a session's: its hostname, or ""
@@ -524,10 +525,11 @@ func runSessionName(command string) string {
 }
 
 // sessionNames are the names a session the CLI names is tried with, in
-// order: name, then "name 2" to "name 9". The server refuses a second
-// live session with one name on a vault, and one machine holds several:
-// two terminals with the same agent, two homes. "" gives one try with no
-// name: the server picks.
+// order: name, then "name 2" to "name 9". A current server takes a
+// repeated name, so its first try passes. A server from before that
+// change refuses a second live session with one name on a vault, with
+// name_taken, and one machine holds several: two terminals with the same
+// agent, two homes. "" gives one try with no name: the server picks.
 func sessionNames(name string) []string {
 	if name == "" {
 		return []string{""}
@@ -544,8 +546,9 @@ func sessionNames(name string) []string {
 }
 
 // startNamedSession starts a session with the first of name's
-// sessionNames that is free. When all are taken the server's own answer
-// comes back.
+// sessionNames that the server takes. Only a server from before session
+// names were labels refuses one. When all are refused the server's own
+// answer comes back.
 func startNamedSession(ctx context.Context, client *api.Client, in api.NewSession, name string) (api.StartedSession, error) {
 	var got api.StartedSession
 	var err error
@@ -557,15 +560,16 @@ func startNamedSession(ctx context.Context, client *api.Client, in api.NewSessio
 	return got, err
 }
 
-// nameTaken reports whether err is the server refusing a session's name
-// because a live session on the vault has it.
+// nameTaken reports whether err is a server from before session names
+// were labels refusing a session's name because a live session on the
+// vault has it.
 func nameTaken(err error) bool {
 	e, ok := errors.AsType[*api.APIError](err)
 	return ok && e.StatusCode == http.StatusConflict && e.HasIssue(issueNameTaken)
 }
 
-// namedSessionFail is ownerFail for a session a person named: a taken
-// name says what to do about it.
+// namedSessionFail is ownerFail for a session a person named: a name an
+// older server refuses as taken says what to do about it.
 func namedSessionFail(err error) error {
 	if nameTaken(err) {
 		return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict, msg: err.Error(),
