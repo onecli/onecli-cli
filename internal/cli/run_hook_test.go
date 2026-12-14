@@ -192,3 +192,33 @@ func TestTheHookScriptSpeaksOnlyUnderTheGateway(t *testing.T) {
 		t.Fatalf("with no gateway: %q, %v, want nothing", out, err)
 	}
 }
+
+// The whole command: a run of Claude Code installs the hook before it
+// starts the agent, and a run of Codex, which takes none, installs none.
+func TestRunInstallsTheHookOnlyForAnAgentThatTakesOne(t *testing.T) {
+	home, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t)
+	h.reading("# OneCLI for agents\n", nil)
+
+	h.ok("run", "--", "claude")
+	if len(h.execed) != 1 {
+		t.Fatalf("run started %d commands", len(h.execed))
+	}
+	script := hookScriptPath(home, ".claude")
+	if data, err := os.ReadFile(script); err != nil || string(data) != gatewayDetectHook {
+		t.Fatalf("Claude Code's hook script = %q, %v", data, err)
+	}
+	entries := hookEntries(t, filepath.Join(home, ".claude", "settings.json"))
+	if len(entries) != 1 {
+		t.Fatalf("Claude Code's UserPromptSubmit entries = %v", entries)
+	}
+	if !strings.Contains(h.stderr.String(), "onecli: installed gateway hook for Claude Code.") {
+		t.Fatalf("stderr %q", h.stderr)
+	}
+
+	h.ok("run", "--", "codex")
+	if exists(hookScriptPath(home, ".agents")) || exists(filepath.Join(home, ".codex", "hooks.json")) || strings.Contains(h.stderr.String(), "hook for Codex") {
+		t.Fatalf("a hook was installed for Codex: stderr %q", h.stderr)
+	}
+}
