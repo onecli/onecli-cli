@@ -102,14 +102,15 @@ func TestRepoSkillSaysHowConnectChoosesAndHowToRecover(t *testing.T) {
 		"whoever manages your session",
 		"`onecli connect --from-env` or `--token -`",
 		"`onecli disconnect` takes proxy",
+		// As the served page says: a manager's plain connect would start a
+		// session with its person's sign-in and point their new shells at it.
+		"**A manager never connects itself.**",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the repo skill is missing %q", want)
 		}
 	}
-	for _, gone := range []string{"onecli attach", "A manager never connects itself"} {
-		if strings.Contains(text, gone) {
-			t.Errorf("the repo skill still says %q", gone)
-		}
+	if strings.Contains(text, "onecli attach") {
+		t.Error("the repo skill still names onecli attach")
 	}
 }

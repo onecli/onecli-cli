@@ -225,10 +225,11 @@ These use the person's own API key (`onecli login`). Run them only when your
 person asks you, in so many words, to manage OneCLI for them. Never to give
 yourself or another agent what nobody asked you to give.
 
-Never use these managing commands to widen, lengthen or restart a session
-whose token you hold. Tell whoever manages that session instead. On your
-person's signed-in computer, `connect` uses their sign-in as described
-above.
+**A manager never connects itself.** Do not run `onecli connect` in your
+own place: on your person's computer it would start a session with their
+sign-in and point new shells at it. Never use these managing commands to
+widen, lengthen or restart a session whose token you hold. Tell whoever
+manages that session instead.
 
 ```bash
 onecli whoami
