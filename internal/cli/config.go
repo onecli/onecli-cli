@@ -38,7 +38,10 @@ func newConfigCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("config", "Read and change settings")
 	cmd.Long = "Read and change the settings in ~/.onecli/config.json.\n\n" + configKeysHelp
 	cmd.Example = `  onecli config get api-host
-  onecli config set api-host https://onecli.example.com`
+  onecli config set api-host https://onecli.example.com
+
+  # Stop keeping the OneCLI skill in coding agents' skills folders
+  onecli config set skill off`
 	cmd.AddCommand(newConfigGetCmd(f), newConfigSetCmd(f))
 	return cmd
 }
@@ -79,10 +82,11 @@ func newConfigGetCmd(f *Factory) *cobra.Command {
 
 func newConfigSetCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
-		Use:       "set <key> <value>",
-		Short:     "Change a setting",
-		Long:      "Change a setting in the config file.\n\n" + configKeysHelp,
-		Example:   `  onecli config set api-host https://onecli.example.com`,
+		Use:   "set <key> <value>",
+		Short: "Change a setting",
+		Long:  "Change a setting in the config file.\n\n" + configKeysHelp,
+		Example: `  onecli config set api-host https://onecli.example.com
+  onecli config set skill off`,
 		Args:      exactArgs("<key>", "<value>"),
 		ValidArgs: configKeys,
 		RunE: func(_ *cobra.Command, args []string) error {
