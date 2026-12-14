@@ -314,12 +314,17 @@ func (c *runOptions) run(ctx context.Context) error {
 	// The agent learns how to work here from the one OneCLI skill, the
 	// same one the skill sync keeps for every agent. A run makes sure it is
 	// in this agent's skills folder before the agent starts, and takes out
-	// what older versions of this command installed in its place.
+	// the second skill older versions of this command installed. An agent
+	// that takes a hook gets one that tells it to load the skill: its
+	// description alone does not always make an agent load it.
 	agentFramework := strings.ToLower(filepath.Base(c.Args[0]))
 	launched, known := agentSkillDir(c.Args[0])
 	skillPath := f.ensureSkill(ctx, out, launched, known)
 	removeOldGatewaySetup(out)
 	if a := launched; known {
+		if !a.skipHook {
+			maybeInstallGatewayHook(out, a.agentName, a.baseDir)
+		}
 		if a.pluginGateway {
 			maybeInstallGatewayPlugin(out, a.agentName, a.baseDir)
 		}
@@ -701,6 +706,7 @@ type agentSpec struct {
 	agentName         string
 	baseDir           string // home-relative config dir (skills/hooks/plugins live here)
 	configDir         string // VS Code-style app dir name; non-empty enables Electron proxy-settings injection.
+	skipHook          bool   // true when the gateway hook is not installed: the agent has no Claude Code-style hooks, or it shows injected hook context as noise (Codex).
 	pluginGateway     bool   // true for agents that load the transform_tool_result recovery plugin (e.g. Hermes).
 	dockerSandbox     bool   // true for agents that run tools in a Docker sandbox needing TERMINAL_DOCKER_* injection.
 	needsAnthropicKey bool   // true for agents that refuse to start without a provider key in the env (e.g. OpenClaw); a placeholder is ensured, the gateway swaps in the real key per request.
@@ -717,17 +723,22 @@ var supportedAgents = []struct {
 	{[]string{"claude"}, agentSpec{agentName: "Claude Code", baseDir: ".claude"}},
 	{[]string{"cursor", "agent"}, agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}},
 	// Codex keeps its config in ~/.codex and reads skills from ~/.agents.
-	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", nativeProxyConfig: ".codex", ownDir: ".codex"}},
-	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}},
-	// jcode loads skills from ~/.jcode/skills.
-	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode"}},
+	// It skips the hook: it echoes injected hook context into the
+	// transcript (Claude injects it silently), so the hook is noise there.
+	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex", ownDir: ".codex"}},
+	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", skipHook: true, pluginGateway: true, dockerSandbox: true}},
+	// jcode loads skills from ~/.jcode/skills. Its hooks are its own (the
+	// [hooks] table of ~/.jcode/config.toml, not a Claude-style
+	// settings.json), so the hook install is skipped.
+	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", skipHook: true}},
 	// OpenCode reads a person's skills from ~/.config/opencode/skills; its
 	// installer puts the binary under ~/.opencode.
 	{[]string{"opencode"}, agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}},
-	// OpenClaw loads skills from ~/.openclaw/skills. Its long-lived
-	// process is `openclaw gateway run`, and it honors the
+	// OpenClaw loads skills from ~/.openclaw/skills; its hook system is its
+	// own (not Claude-style settings.json), so the hook install is skipped.
+	// Its long-lived process is `openclaw gateway run`, and it honors the
 	// injected proxy env via undici's EnvHttpProxyAgent.
-	{[]string{"openclaw"}, agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", needsAnthropicKey: true}},
+	{[]string{"openclaw"}, agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", skipHook: true, needsAnthropicKey: true}},
 }
 
 // anthropicKeyPlaceholder satisfies agents that refuse to start without a

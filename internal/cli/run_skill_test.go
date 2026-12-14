@@ -199,27 +199,26 @@ func settingsOf(t *testing.T, path string) map[string]any {
 	return s
 }
 
-// A run takes out the second skill and the per-prompt hook an older
-// version installed, and nothing else of the agent's settings.
-func TestARunRemovesTheOldGatewaySkillAndHook(t *testing.T) {
+// A run takes out the second skill an older version installed. An agent
+// that takes the hook keeps it: its entry stays as it is, and the script,
+// which named the old skill, is written again to name the one skill.
+func TestARunRemovesTheOldGatewaySkillAndKeepsTheHook(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
 	script := oldInstall(t, home, ".claude")
 	settings := filepath.Join(home, ".claude", "settings.json")
-	write(t, settings, `{
+	before := `{
   "model": "opus<4>",
   "budget": 12345678901234567890,
-  "env": {"MINE": "1"},
   "hooks": {
-    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "bash guard.sh"}]}],
     "UserPromptSubmit": [
-      {"matcher": "", "hooks": [{"type": "command", "command": "bash `+script+`"}]},
-      {"matcher": "", "hooks": [{"type": "command", "command": "bash mine.sh"}]},
-      {"hooks": [{"type": "command", "command": "bash `+script+`"}, {"type": "command", "command": "bash also-mine.sh"}]}
+      {"matcher": "", "hooks": [{"type": "command", "command": "bash ` + script + `"}]},
+      {"matcher": "", "hooks": [{"type": "command", "command": "bash mine.sh"}]}
     ]
   }
 }
-`)
+`
+	write(t, settings, before)
 	// The old skill for an agent the CLI did not know.
 	universal := filepath.Join(home, ".onecli", "skills", "gateway.md")
 	write(t, universal, oldSkill)
@@ -227,53 +226,67 @@ func TestARunRemovesTheOldGatewaySkillAndHook(t *testing.T) {
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())
 
-	for _, gone := range []string{script, filepath.Dir(script), filepath.Join(home, ".claude", "hooks"), filepath.Join(home, ".claude", "skills", "onecli-gateway"), universal} {
+	for _, gone := range []string{filepath.Join(home, ".claude", "skills", "onecli-gateway"), universal} {
 		if exists(gone) {
 			t.Errorf("%s stays", gone)
 		}
 	}
-	data, _ := os.ReadFile(settings)
-	text := string(data)
-	for _, want := range []string{`"model": "opus<4>"`, `"budget": 12345678901234567890`, `"MINE": "1"`, `"bash guard.sh"`, `"bash mine.sh"`, `"bash also-mine.sh"`} {
-		if !strings.Contains(text, want) {
-			t.Errorf("settings lost %s:\n%s", want, text)
-		}
+	if data, err := os.ReadFile(script); err != nil || string(data) != gatewayDetectHook {
+		t.Fatalf("the hook script = %q, %v, want the one that names the onecli skill", data, err)
 	}
-	if strings.Contains(text, "onecli_gateway_detect") {
-		t.Fatalf("the hook entry stays:\n%s", text)
+	if data, _ := os.ReadFile(settings); string(data) != before {
+		t.Fatalf("settings were rewritten:\n%s", data)
 	}
-	entries := settingsOf(t, settings)["hooks"].(map[string]any)["UserPromptSubmit"].([]any)
-	if len(entries) != 2 {
-		t.Fatalf("%d UserPromptSubmit entries, want the two that are not ours: %v", len(entries), entries)
-	}
-	if got := h.stderr.String(); got != "onecli: removed the onecli-gateway skill and its hook from Claude Code: the onecli skill replaces them.\n" {
+	if got := h.stderr.String(); got != "onecli: removed the old onecli-gateway setup from Claude Code: the onecli skill replaces it.\n" {
 		t.Fatalf("stderr %q", got)
 	}
 
 	// A second run finds nothing, says nothing and writes nothing.
-	before, _ := os.ReadFile(settings)
 	f = h.factory()
 	removeOldGatewaySetup(f.Printer())
-	after, _ := os.ReadFile(settings)
-	if h.stderr.Len() != 0 || string(before) != string(after) {
+	if after, _ := os.ReadFile(settings); h.stderr.Len() != 0 || string(after) != before {
 		t.Fatalf("a second run: stderr %q", h.stderr)
 	}
 }
 
-// Settings that held only the old hook are left with no hooks key.
+// An old hook script is written again for every agent that takes the
+// hook, not only the one a run starts: left as it was, it would send that
+// agent to a skill this run removed.
+func TestAnOldHookScriptIsWrittenAgainForEveryAgentThatTakesIt(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	cursor := oldInstall(t, home, ".cursor")
+	f := h.factory()
+	removeOldGatewaySetup(f.Printer())
+	if data, err := os.ReadFile(cursor); err != nil || string(data) != gatewayDetectHook {
+		t.Fatalf("Cursor's hook script = %q, %v", data, err)
+	}
+	// No script is made for an agent that had none.
+	if exists(hookScriptPath(home, ".claude")) || exists(hookScriptPath(home, ".opencode")) {
+		t.Fatal("a hook script was made for an agent that had none")
+	}
+}
+
+// An agent that takes no hook loses the one an older version registered.
+// A file that held only that hook is left with no hooks key.
 func TestRemovingTheOnlyHookLeavesNoEmptyKeys(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
-	script := oldInstall(t, home, ".cursor")
-	settings := filepath.Join(home, ".cursor", "settings.json")
-	write(t, settings, `{"hooks":{"UserPromptSubmit":[{"matcher":"","hooks":[{"type":"command","command":"bash `+script+`"}]}]},"theme":"dark"}`)
+	script := oldInstall(t, home, ".agents")
+	hooks := filepath.Join(home, ".codex", "hooks.json")
+	write(t, hooks, `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash `+script+`"}]}]},"theme":"dark"}`)
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())
-	s := settingsOf(t, settings)
+	s := settingsOf(t, hooks)
 	if _, has := s["hooks"]; has || s["theme"] != "dark" || len(s) != 1 {
-		t.Fatalf("settings = %v", s)
+		t.Fatalf("hooks file = %v", s)
 	}
-	if !strings.Contains(h.stderr.String(), "from Cursor:") {
+	for _, gone := range []string{script, filepath.Dir(script), filepath.Join(home, ".agents", "hooks")} {
+		if exists(gone) {
+			t.Errorf("%s stays", gone)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "from Codex:") {
 		t.Fatalf("stderr %q", h.stderr)
 	}
 }
@@ -324,6 +337,9 @@ func TestRemovingLeavesWhatIsNotOnecli(t *testing.T) {
 			t.Errorf("%s was removed", path)
 		}
 	}
+	if data, _ := os.ReadFile(theirScript); string(data) != "#!/bin/bash\necho mine\n" {
+		t.Errorf("a script that is not onecli's was written over: %q", data)
+	}
 	if data, _ := os.ReadFile(settings); string(data) != odd {
 		t.Fatalf("settings were rewritten: %s", data)
 	}
@@ -332,22 +348,22 @@ func TestRemovingLeavesWhatIsNotOnecli(t *testing.T) {
 	}
 }
 
-// A settings file that is not JSON is left as it is, and so is the script
+// A hooks file that is not JSON is left as it is, and so is the script
 // its entry may still run: an entry with no script fails on every prompt.
 func TestSettingsThatAreNotJSONKeepTheHookWhole(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
-	script := oldInstall(t, home, ".claude")
-	settings := filepath.Join(home, ".claude", "settings.json")
+	script := oldInstall(t, home, ".agents")
+	hooks := filepath.Join(home, ".codex", "hooks.json")
 	jsonc := "{\n  // my hooks\n  \"hooks\": {\"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"bash " + script + "\"}]}]}\n}\n"
-	write(t, settings, jsonc)
+	write(t, hooks, jsonc)
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())
-	if data, _ := os.ReadFile(settings); string(data) != jsonc {
-		t.Fatalf("settings changed: %s", data)
+	if data, _ := os.ReadFile(hooks); string(data) != jsonc {
+		t.Fatalf("the hooks file changed: %s", data)
 	}
-	if !exists(script) {
-		t.Fatal("the script went while its entry stays")
+	if data, err := os.ReadFile(script); err != nil || string(data) != oldHook {
+		t.Fatalf("the script went or changed while its entry stays: %q, %v", data, err)
 	}
 }
 
@@ -377,8 +393,9 @@ func TestNoTextOfThisCLINamesTheOldSkillAsOneToLoad(t *testing.T) {
 }
 
 // The whole command: a run of an agent this CLI does not know starts it
-// with the gateway on, the one skill's path in its environment, and what
-// older versions installed gone. It asks the API for no second skill.
+// with the gateway on, the one skill's path in its environment, and the
+// second skill older versions installed gone. It asks the API for no
+// second skill.
 func TestRunStartsTheAgentWithTheOneSkill(t *testing.T) {
 	home, dir := sessionHome(t)
 	writeEnvFile(t, dir)
@@ -405,10 +422,19 @@ func TestRunStartsTheAgentWithTheOneSkill(t *testing.T) {
 	if *reads != 1+len(skill.Files) {
 		t.Fatalf("%d reads of the skill", *reads)
 	}
-	if exists(script) || exists(filepath.Join(home, ".claude", "skills", "onecli-gateway")) || strings.Contains(h.stderr.String(), "installed gateway") {
-		t.Fatalf("the old skill or hook stays: stderr %q", h.stderr)
+	// The old skill is gone. Claude Code, which takes the hook, keeps its
+	// entry, and its script names the one skill now. The agent this run
+	// starts is not one the CLI knows, so no hook is installed for it.
+	if exists(filepath.Join(home, ".claude", "skills", "onecli-gateway")) || strings.Contains(h.stderr.String(), "installed gateway") {
+		t.Fatalf("the old skill stays, or a hook was installed: stderr %q", h.stderr)
 	}
-	if !strings.Contains(h.stderr.String(), "removed the onecli-gateway skill and its hook from Claude Code") {
+	if data, err := os.ReadFile(script); err != nil || string(data) != gatewayDetectHook {
+		t.Fatalf("Claude Code's hook script = %q, %v", data, err)
+	}
+	if data, _ := os.ReadFile(settings); !strings.Contains(string(data), "onecli_gateway_detect.sh") {
+		t.Fatalf("Claude Code's hook entry went: %s", data)
+	}
+	if !strings.Contains(h.stderr.String(), "removed the old onecli-gateway setup from Claude Code") {
 		t.Fatalf("stderr %q", h.stderr)
 	}
 	for _, call := range append(h.api.seenAt(doorSession), h.api.seenAt(doorPerson)...) {

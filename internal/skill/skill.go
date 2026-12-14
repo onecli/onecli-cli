@@ -58,9 +58,9 @@ const (
 // Document wraps the page in the front matter agents load skills by. Its
 // name is the one any OneCLI skill has, so nothing in the text says who
 // wrote a file: see stamp.Files. The description is all an agent sees
-// before it loads the skill, and nothing else tells it to: it names each
-// moment the skill is for, the first of them before a call, so an agent a
-// run started reads it in time.
+// before it loads the skill, and for an agent that takes no hook nothing
+// else tells it to: it names each moment the skill is for, the first of
+// them before a call, so an agent a run started reads it in time.
 func Document(page string) string {
 	return "---\nname: onecli\ndescription: >-\n  OneCLI: call APIs through the OneCLI gateway with no key of your own.\n" +
 		"  Load before you call an outside API or service (mail, calendar, GitHub,\n" +

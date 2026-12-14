@@ -760,9 +760,9 @@ func TestFilesAreFixedPlainNames(t *testing.T) {
 	}
 }
 
-// The description is the only thing that makes an agent load the skill:
-// no hook tells it to. It is valid front matter, it names the moments the
-// skill is for, and it orders no agent about.
+// For an agent that takes no hook, the description is the only thing that
+// makes it load the skill. It is valid front matter, it names the moments
+// the skill is for, and it orders no agent about.
 func TestTheDescriptionSaysWhenToLoadTheSkill(t *testing.T) {
 	t.Parallel()
 	doc := Document("# OneCLI for agents\n")
