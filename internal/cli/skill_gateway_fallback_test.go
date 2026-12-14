@@ -28,9 +28,10 @@ import (
 // here, so the two texts only ever differ by a stale copy, never by a
 // local change. To refresh: render getGatewaySkill("hermes") from the
 // cloud repo, write it over skill_gateway_fallback.md unchanged, and put
-// its sha256 and the cloud commit below.
+// its sha256 and where it came from below: a commit on the cloud's main,
+// or the pull request it is in (a branch commit is gone once squashed).
 const (
-	gatewaySkillSource = "onecli-cloud d534c6c4e (branch feat/agent-session-friction), packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
+	gatewaySkillSource = "onecli-cloud#2018 (feat/agent-session-friction), packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
 	gatewaySkillSHA256 = "7b582ae72b9d24e1119b44a05b36e968ab2208799caf6560728a5466840a6b5c"
 )
 
