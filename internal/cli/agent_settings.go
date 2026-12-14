@@ -22,7 +22,7 @@ func readSettings(path string) (map[string]any, error) {
 		return settings, nil
 	}
 	if err := json.Unmarshal(data, &settings); err != nil {
-		return nil, errors.New("the file is not plain JSON; it was left as it is")
+		return nil, errors.New("the file is not plain JSON. It was left as it is")
 	}
 	if settings == nil {
 		return nil, errors.New("the file is not a JSON object. It was left as it is")

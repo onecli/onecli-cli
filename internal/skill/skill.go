@@ -217,7 +217,11 @@ func (s *Syncer) Sync(ctx context.Context) error {
 
 // checkPage refuses a page that must not become a skill file. An agent
 // follows what the file says, so the page is untrusted input: it must be
-// text, of a size a skill has, with nothing hidden in it.
+// text, of a size a skill has, with nothing hidden in it. Hidden is a
+// control character, and a format character (Unicode Cf): one that shows
+// as nothing, such as a zero-width space, a direction override or a tag
+// character, which a model reads and a person reviewing the file does not
+// see.
 func checkPage(page string) error {
 	switch {
 	case strings.TrimSpace(page) == "":
@@ -230,6 +234,9 @@ func checkPage(page string) error {
 	for _, r := range page {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return fmt.Errorf("the skill page holds a control character (U+%04X)", r)
+		}
+		if unicode.Is(unicode.Cf, r) {
+			return fmt.Errorf("the skill page holds an invisible character (U+%04X)", r)
 		}
 	}
 	return nil

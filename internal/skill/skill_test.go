@@ -397,6 +397,8 @@ func TestSyncRefusesAPageThatIsNotPlainText(t *testing.T) {
 		{"not UTF-8", "\xff"}, {"too large", strings.Repeat("x", maxPageBytes+1)},
 		{"NUL", "one\x00two"}, {"escape", "one\x1b[0m"}, {"carriage return", "one\rtwo"},
 		{"DEL", "one\x7ftwo"}, {"C1 control", "one\u0085two"},
+		{"zero-width space", "one\u200btwo"}, {"direction override", "one\u202etwo"},
+		{"tag character", "one\U000E0041two"}, {"byte order mark", "\ufeffone"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, c := syncing(t)
