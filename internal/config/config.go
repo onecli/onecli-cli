@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/onecli/onecli-cli/v3/internal/skill"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
@@ -211,8 +212,29 @@ func UpdateMode() update.Mode {
 	return m
 }
 
-// UpdateDir returns the absolute path to the folder the update check keeps
-// its state in. One binary serves every ONECLI_ENV, so there is one folder.
+// SkillMode is what the CLI does about the OneCLI skill on its own.
+// Precedence: ONECLI_SKILL env var > config file > auto. A value that is
+// not a mode turns it off, as for UpdateMode.
+func SkillMode() skill.Mode {
+	v := os.Getenv(skill.ModeVar)
+	if v == "" {
+		if cfg, err := readConfig(); err == nil {
+			v = cfg["skill"]
+		}
+	}
+	if v == "" {
+		return skill.Auto
+	}
+	m, err := skill.ParseMode(v)
+	if err != nil {
+		return skill.Off
+	}
+	return m
+}
+
+// UpdateDir returns the absolute path to the folder the update check and
+// the skill sync keep their state in. One binary serves every ONECLI_ENV,
+// so there is one folder.
 func UpdateDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -248,7 +270,8 @@ var ErrInvalidConfigValue = errors.New("invalid config value")
 // validKeys maps each known config key to its validator.
 // nil means any non-empty string is valid.
 var validKeys = map[string]func(string) error{
-	"api-host": validateURL,
+	"api-host": ValidateAPIHost,
+	"skill":    validateSkillMode,
 	"update":   validateUpdateMode,
 	"vault":    validateVaultRef,
 }
@@ -256,13 +279,14 @@ var validKeys = map[string]func(string) error{
 // configDefaults maps each config key to its default value.
 var configDefaults = map[string]string{
 	"api-host": defaultAPIHost,
+	"skill":    string(skill.Auto),
 	"update":   string(update.Auto),
 	"vault":    "",
 }
 
-// validateURL takes a plain http(s) URL: no user part, query or fragment,
-// since the API key is sent to it.
-func validateURL(u string) error {
+// ValidateAPIHost takes a plain http(s) URL: no user part, query or
+// fragment, since the API key is sent to it.
+func ValidateAPIHost(u string) error {
 	if err := validate.URL(u); err != nil {
 		return err
 	}
@@ -285,6 +309,12 @@ func validateVaultRef(v string) error {
 // validateUpdateMode takes auto, notify or off.
 func validateUpdateMode(v string) error {
 	_, err := update.ParseMode(v)
+	return err
+}
+
+// validateSkillMode takes auto or off.
+func validateSkillMode(v string) error {
+	_, err := skill.ParseMode(v)
 	return err
 }
 
@@ -357,6 +387,8 @@ func GetConfigValue(key string) (string, error) {
 	switch key {
 	case "api-host":
 		return APIHost(), nil
+	case "skill":
+		return string(SkillMode()), nil
 	case "update":
 		return string(UpdateMode()), nil
 	}

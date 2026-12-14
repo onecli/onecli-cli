@@ -77,10 +77,10 @@ func newRunCmd(f *Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "run [flags] -- <command> [args...]",
 		Short: "Start an agent through the gateway (a person runs this)",
-		Long: `Start a coding agent (claude, codex, cursor, hermes, opencode, openclaw, or
-any command) with its calls going through the OneCLI gateway. It sets the
-proxy and the OneCLI certificate, installs the OneCLI skill for agents it
-knows, then replaces itself with the agent.
+		Long: `Start a coding agent (claude, codex, cursor, hermes, jcode, opencode,
+openclaw, or any command) with its calls going through the OneCLI gateway.
+It sets the proxy and the OneCLI certificate, installs the OneCLI skill for
+agents it knows, then replaces itself with the agent.
 
 A person runs it once, to start the agent. Inside it, the agent uses
 'onecli exec' to send one command through the gateway.
@@ -728,6 +728,8 @@ type agentSpec struct {
 	needsAnthropicKey bool   // true for agents that refuse to start without a provider key in the env (e.g. OpenClaw); a placeholder is ensured, the gateway swaps in the real key per request.
 	nativeProxyConfig string // home-relative dir with a TOML config needing proxy_url injection (e.g. ".codex").
 	hooksFile         string // home-relative hook registration file; empty means Claude Code-style <baseDir>/settings.json.
+	skillsDir         string // home-relative dir the skill sync writes the agent's skills under; empty means baseDir.
+	ownDir            string // home-relative config dir that shows the agent is installed, when its skills are elsewhere (e.g. ".codex").
 }
 
 // supportedAgents maps CLI binary base-names to their gateway integration spec.
@@ -741,9 +743,15 @@ var supportedAgents = []struct {
 	// transcript (Claude injects it silently), so the hook is pure noise
 	// there. The onecli-gateway skill installed above auto-loads under the
 	// gateway and carries the same guidance.
-	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex"}},
+	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex", ownDir: ".codex"}},
 	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", skipHook: true, pluginGateway: true, dockerSandbox: true}},
-	{[]string{"opencode"}, agentSpec{agentName: "OpenCode", baseDir: ".opencode"}},
+	// jcode loads skills from ~/.jcode/skills. Its hooks are its own (the
+	// [hooks] table of ~/.jcode/config.toml, not a Claude-style
+	// settings.json), so the hook install is skipped.
+	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", skipHook: true}},
+	// OpenCode reads a person's skills from ~/.config/opencode/skills; its
+	// installer puts the binary under ~/.opencode.
+	{[]string{"opencode"}, agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}},
 	// OpenClaw loads skills from ~/.openclaw/skills; its hook system is its
 	// own (not Claude-style settings.json), so the hook install is skipped.
 	// Its long-lived process is `openclaw gateway run`, and it honors the

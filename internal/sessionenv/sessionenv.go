@@ -499,22 +499,95 @@ func ProfileLine(envFile string) string {
 	return "[ -r '" + envFile + "' ] && . '" + envFile + "'"
 }
 
-// ProfilePath returns ONECLI_PROFILE, then /etc/profile.d/onecli.sh for
-// root, then ~/.profile.
-func ProfilePath() (string, error) {
+// fixedProfile is the one profile when the choice is not left to the
+// shells here: ONECLI_PROFILE, then /etc/profile.d/onecli.sh for root. ""
+// otherwise.
+func fixedProfile() string {
 	if p := os.Getenv(ProfileVar); p != "" {
-		return p, nil
+		return p
 	}
 	if os.Geteuid() == 0 {
 		if st, err := os.Stat("/etc/profile.d"); err == nil && st.IsDir() {
-			return "/etc/profile.d/onecli.sh", nil
+			return "/etc/profile.d/onecli.sh"
 		}
+	}
+	return ""
+}
+
+// bashLoginFiles are the files a bash login shell looks for before
+// ~/.profile, in its order. It reads the first that exists and no other.
+var bashLoginFiles = []string{".bash_profile", ".bash_login"}
+
+// zshProfile is the file a zsh login shell reads: .zprofile in ZDOTDIR,
+// else in the home folder. zsh never reads ~/.profile.
+func zshProfile(home string) string {
+	if dir := os.Getenv("ZDOTDIR"); filepath.IsAbs(dir) {
+		return filepath.Join(dir, ".zprofile")
+	}
+	return filepath.Join(home, ".zprofile")
+}
+
+// ProfilePaths returns the files that get the line that reads agent.env,
+// so that a new login shell reads it whichever shell it is. With
+// ONECLI_PROFILE, or for root with /etc/profile.d, it is that one file.
+// Otherwise it is ~/.profile and the file of each shell that does not
+// read ~/.profile here:
+//
+//   - bash reads ~/.bash_profile, else ~/.bash_login, in its place when
+//     one exists. That one gets the line too. Neither is ever made: a new
+//     ~/.bash_profile would stop bash reading the person's ~/.profile.
+//   - zsh reads ~/.zprofile. It gets the line when it exists, and is
+//     made when zsh is the login shell (SHELL): making it hides nothing.
+//
+// Other shells (fish) cannot read agent.env, which is sh syntax.
+func ProfilePaths() ([]string, error) {
+	if p := fixedProfile(); p != "" {
+		return []string{p}, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("resolving home dir: %w", err)
+		return nil, fmt.Errorf("resolving home dir: %w", err)
 	}
-	return filepath.Join(home, ".profile"), nil
+	paths := []string{filepath.Join(home, ".profile")}
+	for _, name := range bashLoginFiles {
+		if p := filepath.Join(home, name); isFile(p) {
+			paths = append(paths, p)
+			break
+		}
+	}
+	if p := zshProfile(home); isFile(p) || filepath.Base(os.Getenv("SHELL")) == "zsh" {
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
+// EveryProfilePath returns each file ProfilePaths can name here, whatever
+// exists and whatever the login shell is now: where a line added earlier
+// may still be, for taking it out.
+func EveryProfilePath() ([]string, error) {
+	if p := fixedProfile(); p != "" {
+		return []string{p}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("resolving home dir: %w", err)
+	}
+	paths := []string{filepath.Join(home, ".profile")}
+	for _, name := range bashLoginFiles {
+		paths = append(paths, filepath.Join(home, name))
+	}
+	for _, p := range []string{zshProfile(home), filepath.Join(home, ".zprofile")} {
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// isFile reports whether path is a file, or a link to one.
+func isFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
 }
 
 // EnsureProfileLine appends the line that reads envFile to profile, once.

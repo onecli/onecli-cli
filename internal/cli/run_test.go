@@ -115,9 +115,10 @@ func TestAgentSkillDir(t *testing.T) {
 		{"claude", agentSpec{agentName: "Claude Code", baseDir: ".claude"}, true},
 		{"cursor", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
 		{"agent", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
-		{"codex", agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex"}, true},
+		{"codex", agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex", ownDir: ".codex"}, true},
 		{"hermes", agentSpec{agentName: "Hermes", baseDir: ".hermes", skipHook: true, pluginGateway: true, dockerSandbox: true}, true},
-		{"opencode", agentSpec{agentName: "OpenCode", baseDir: ".opencode"}, true},
+		{"jcode", agentSpec{agentName: "jcode", baseDir: ".jcode", skipHook: true}, true},
+		{"opencode", agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}, true},
 		{"openclaw", agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", skipHook: true, needsAnthropicKey: true}, true},
 		{"/usr/local/bin/cursor", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
 		{"unknown", agentSpec{}, false},
@@ -1144,14 +1145,14 @@ func TestAGatewayInAgentEnvIsUsedAsWritten(t *testing.T) {
 				t.Errorf("run: the agent's proxy is %q, want it as written", shown(got))
 			}
 
-			// exec and attach read the same settings.
+			// exec and connect read the same settings.
 			f := newHarness(t).factory()
 			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got := cfg.Env["HTTPS_PROXY"]; got != want {
-				t.Errorf("exec and attach: the proxy is %q, want it as written", shown(got))
+				t.Errorf("exec and connect: the proxy is %q, want it as written", shown(got))
 			}
 			h = newHarness(t)
 			h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)

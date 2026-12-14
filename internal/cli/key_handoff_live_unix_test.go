@@ -43,7 +43,7 @@ func TestKeysThatCannotBeReadBackUseNoStoredSignIn(t *testing.T) {
 	}
 	run := func(env ...string) (int, string) {
 		cmd := exec.Command(bin, "whoami")
-		cmd.Env = append([]string{"HOME=" + home, "ONECLI_UPDATE=off", "NO_COLOR=1"}, env...)
+		cmd.Env = append([]string{"HOME=" + home, "ONECLI_UPDATE=off", "ONECLI_SKILL=off", "NO_COLOR=1"}, env...)
 		var said bytes.Buffer
 		cmd.Stderr = &said
 		err := cmd.Run()
@@ -90,7 +90,7 @@ func TestLiveNoKeyReachesTheBrowserOpener(t *testing.T) {
 	searchPath := stubs + string(os.PathListSeparator) + os.Getenv("PATH")
 	cmd.Env = []string{
 		"HOME=" + t.TempDir(), "PATH=" + searchPath, marker, "OPENER_SEEN=" + seen,
-		"ONECLI_API_HOST=" + h.api.srv.URL, "ONECLI_UPDATE=off", "NO_COLOR=1",
+		"ONECLI_API_HOST=" + h.api.srv.URL, "ONECLI_UPDATE=off", "ONECLI_SKILL=off", "NO_COLOR=1",
 		config.APIKeyVar + "=" + heldKey, config.AuthKeyVar + "=" + heldAuthKey,
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {

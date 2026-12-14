@@ -309,7 +309,7 @@ Running the command twice starts two sessions.
 	fl.StringSliceVar(&o.Sources, "sources", nil, sourcesFlagHelp)
 	addLifeFlags(cmd, &o.Life, "")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
-	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent uses it: claude, codex, cursor, hermes, opencode, openclaw")
+	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent uses it: claude, codex, cursor, hermes, jcode, opencode, openclaw")
 	fl.StringVar(&o.Provider, "provider", "", "A `label` for where it runs, such as a sandbox provider")
 	addDryRunFlag(cmd, &o.DryRun)
 	return cmd

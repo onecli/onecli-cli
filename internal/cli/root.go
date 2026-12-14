@@ -43,9 +43,14 @@ func Main(version string, args []string) int {
 		runForwarder(version, flag, pid)
 		return 0
 	}
-	// Hidden too: the background update check (see startUpdateCheck).
+	// Hidden too: the background update check (see startUpdateCheck) and
+	// the background skill sync (see syncSkill).
 	if len(args) == 1 && args[0] == updateCheckArg {
 		runUpdateCheck(version)
+		return 0
+	}
+	if len(args) == 2 && args[0] == skillSyncArg {
+		runSkillSync(version, args[1])
 		return 0
 	}
 
@@ -77,6 +82,7 @@ func Run(ctx context.Context, f *Factory, args []string) int {
 	if code == exitcode.Success {
 		f.noticeUpdate()
 	}
+	f.syncSkill(cmd, code == exitcode.Success)
 	return code
 }
 
@@ -120,7 +126,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 	)
 	inGroup(groupAgent, root,
 		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f),
-		newExecCmd(f), newAttachCmd(f), newDisconnectCmd(f),
+		newExecCmd(f), newDisconnectCmd(f),
 	)
 	inGroup(groupSignIn, root, newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f))
 	inGroup(groupStart, root, newRunCmd(f), newSessionsCmd(f))
@@ -129,13 +135,10 @@ func NewRootCmd(f *Factory) *cobra.Command {
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newVersionCmd(f), newUpdateCmd(f))
 
-	root.InitDefaultCompletionCmd()
-	for _, c := range root.Commands() {
-		if c.Name() == "completion" {
-			c.GroupID = groupOther
-			c.Short = "Print a shell completion script"
-		}
-	}
+	// No `onecli completion`: it only set up Tab for a person's shell, and
+	// every command in the list is one more line an agent reads. Cobra adds
+	// the command by itself unless told not to.
+	root.CompletionOptions.DisableDefaultCmd = true
 	root.SetHelpCommand(newHelpCmd())
 	root.SetHelpCommandGroupID(groupOther)
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
@@ -174,6 +177,11 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 		return usageErr(cmd, err.Error())
 	}
 	f.startUpdateCheck(cmd)
+	// run replaces this process with the agent, so it has no after-command
+	// hook. Start its skill sync here, before that replacement.
+	if topCommand(cmd).Name() == "run" {
+		f.syncSkill(cmd, false)
+	}
 	return nil
 }
 

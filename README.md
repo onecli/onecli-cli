@@ -68,14 +68,18 @@ pointing at it, such as 1Password, cannot be listed).
 An agent, where it runs:
 
 ```bash
-onecli connect                       # prints a link and a code, then waits
+onecli connect                       # signed in: starts a session. Else a link and a code
 onecli services                      # what this session can use (never a value)
 onecli exec -- curl https://api.github.com/user
 ```
 
-You open the link, pick the vault, the services and the end date, and the
-agent is connected. Or start the session yourself and hand over its token,
-which is shown once:
+On a computer where you ran `onecli login`, `connect` starts the session
+with your sign-in and asks nobody: on the vault `--vault` names, else
+`ONECLI_VAULT`, the nearest `.onecli.json`, the default from
+`onecli vaults use`, or the only vault you reach. With no sign-in it prints
+a link and a code, then waits: you open the link, pick the vault, the
+services and the end date, and the agent is connected. Or start the
+session yourself and hand over its token, which is shown once:
 
 ```bash
 onecli sessions create --vault Production --services github --for 7d
@@ -96,12 +100,11 @@ Run `onecli --help`, or `onecli <command> --help` for flags and examples.
 own token, from agent.env or `ONECLI_AGENT_TOKEN`, never your key:
 
 ```
-onecli connect                   Start an agent session here
+onecli connect                   Connect this shell to an agent session
 onecli status                    Show this agent session
 onecli services                  List the services this session can use
 onecli check <method> <url>      Ask what a call would do, without sending it
 onecli exec -- <command>         Run one command through the gateway (an agent runs this)
-onecli attach [<agent>]          Add the OneCLI skill and proxy settings to an agent
 onecli disconnect                End this agent session
 ```
 
@@ -208,7 +211,7 @@ Which key a command uses, of the ones the run holds:
 
 | The command | Uses |
 |-------------|------|
-| Starts an agent session (`run`, `exec`, `sessions create`, `connect --vault`) | the auth key, else the device key, else the API key |
+| Starts an agent session (`run`, `exec`, `sessions create`, `connect`) | the auth key, else the device key, else the API key |
 | Reads, or changes a session | the API key, else the device key, else the auth key (which sees its machine's vault and the sessions it started) |
 | Manages (vaults, services, machines, devices, requests, API keys) | the API key, else the device key. With an auth key alone it is refused: `FORBIDDEN`, exit 5. A use-only device key is refused by the server: `FORBIDDEN` |
 
@@ -223,7 +226,7 @@ name, or an app or a host only one service of the vault has. A word two
 services share is a `CONFLICT` that lists them.
 
 **Other:** `onecli update`, `onecli config get|set`, `onecli version`,
-`onecli completion bash|zsh|fish|powershell`, and the help topics
+and the help topics
 `onecli help output`, `onecli help exit-codes`, `onecli help environment`.
 
 ## Agent sessions
@@ -302,7 +305,8 @@ Errors go to stderr: `✗ message` and the next step at a terminal,
 5 forbidden or denied, 130 interrupted. Exit 2 has two codes:
 `AUTH_REQUIRED` (sign in, or connect: a session that is over never comes
 back) and `SESSION_PAUSED` (the agent session is paused and works again by
-itself: connect nothing, tell your person). `exec` and `run` exit with the command's own code.
+itself: connect nothing, tell whoever can manage your session). `exec` and
+`run` exit with the command's own code.
 
 Every command that changes something takes `--dry-run`. Deleting a vault
 or a service, ending an agent session and revoking an API key ask first;
@@ -356,9 +360,10 @@ sandbox at once; `start`, `open` and `end` take `--dry-run`.
 | The vault the sign-in uses (id, name or slug) | `ONECLI_VAULT` | `vault` |
 | Set by `onecli run` for the agent it starts: a local address its own `onecli` commands use. Not a token | `ONECLI_RUN_SESSION` | |
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
-| The shell profile that reads agent.env | `ONECLI_PROFILE` | |
+| The one shell file that gets the line reading agent.env (default: `~/.profile`, `~/.zprofile` for zsh, and `~/.bash_profile` or `~/.bash_login` when one exists) | `ONECLI_PROFILE` | |
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
+| Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
 
 The variable wins over the setting. A sign-in is stored in
 `~/.onecli/credentials` (mode 0700), each file mode 0600: `device-key`,
@@ -367,6 +372,34 @@ The variable wins over the setting. A sign-in is stored in
 were made at, the only one they are sent to), and `sessions.json` (the
 sessions the sign-in's commands share). Settings are in
 `~/.onecli/config.json`.
+
+## The OneCLI skill
+
+After a command, onecli keeps its skill in the skills folder of each coding
+agent whose config folder exists in your home: Claude Code, Cursor, Codex,
+Hermes, jcode, OpenCode and OpenClaw. It goes where the agent reads skills:
+`~/.agents/skills` for Codex and `~/.config/opencode/skills` for OpenCode,
+`skills` in the agent's own config folder for the others. No session or
+sign-in is needed. It reads the page the OneCLI API serves, in the
+background, so a command never waits for it. It reads it only over https,
+or over plain http from this computer: an API on another host over plain
+http gets no skill synced, since anyone on the way could change the page.
+
+The CLI overwrites a skill file only while it is byte for byte what the CLI
+last wrote there. A file someone else put there stays, also a OneCLI skill
+installed by hand, and so does one you changed. To get the CLI's again,
+delete the file.
+
+`connect` writes the session's proxy settings into Claude Code's
+`~/.claude/settings.json` too, when `~/.claude` exists, for its next start.
+`disconnect` removes those settings, but leaves the skill installed.
+
+It syncs once a day, and when the CLI's version or the API changes. A failed
+try is made again after an hour. After a command, a person at a terminal is
+told once which agents got the skill. In CI (`CI` set) nothing is synced.
+To stop it, run `onecli config set skill off`. `ONECLI_SKILL=auto|off` wins
+over the setting, and any other value turns it off. Files already written
+stay.
 
 ## Updates
 

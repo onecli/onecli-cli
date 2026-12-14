@@ -142,7 +142,9 @@ func TestWhichKeyACommandUses(t *testing.T) {
 // Removed commands are unknown, never aliased: an old script fails loudly.
 func TestRemovedCommandsAreUnknown(t *testing.T) {
 	for _, args := range [][]string{{"identities", "list", "--vault", "Team"}, {"identities"}, {"identities", "--help"}, {"identities", "list", "--help"},
-		{"request", "github"}, {"request", "--help"}, {"requests", "list"}, {"requests", "--help"}} {
+		{"request", "github"}, {"request", "--help"}, {"requests", "list"}, {"requests", "--help"},
+		{"completion", "bash"}, {"completion"}, {"completion", "--help"},
+		{"attach"}, {"attach", "claude"}, {"attach", "--help"}} {
 		h := ownerHarness(t)
 		e := h.fails(exitcode.CodeUsage, exitcode.Error, args...)
 		if !strings.Contains(e.Error, "unknown") {

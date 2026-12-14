@@ -15,6 +15,7 @@ func TestDetectKind(t *testing.T) {
 		{"codex in its macOS sandbox", map[string]string{"CODEX_SANDBOX": "seatbelt"}, "codex"},
 		{"cursor", map[string]string{"CURSOR_AGENT": "1"}, "cursor"},
 		{"opencode", map[string]string{"OPENCODE": "1"}, "opencode"},
+		{"jcode", map[string]string{"JCODE_SESSION_ID": "session_a_1"}, "jcode"},
 		{"openclaw", map[string]string{"OPENCLAW_SHELL": "exec"}, "openclaw"},
 		{"hermes", map[string]string{"HERMES_AGENT": "true", "AI_AGENT": "hermes-agent"}, "hermes"},
 		// CURSOR_TRACE_ID is in every Cursor terminal, a person's or another agent's.
@@ -23,6 +24,7 @@ func TestDetectKind(t *testing.T) {
 		// Settings people export are not signs.
 		{"a codex home alone is not codex", map[string]string{"CODEX_HOME": "/home/a/.codex"}, ""},
 		{"a hermes setting alone is not hermes", map[string]string{"HERMES_AGENT_TIMEOUT": "60"}, ""},
+		{"a jcode setting alone is not jcode", map[string]string{"JCODE_HOME": "/home/a/.jcode"}, ""},
 		{"an openclaw setting alone is not openclaw", map[string]string{"OPENCLAW_STATE_DIR": "/home/a/.openclaw"}, ""},
 		// An agent started by OpenClaw or Hermes keeps their sign: it is still itself.
 		{"codex started by openclaw", map[string]string{"OPENCLAW_SHELL": "acp-client", "CODEX_THREAD_ID": "t"}, "codex"},

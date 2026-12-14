@@ -129,7 +129,7 @@ func TestASessionThatIsOverIsToldToConnectAgain(t *testing.T) {
 		h := newHarness(t)
 		h.api.on("GET /v2/agent-sessions/me", over)
 		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "status")
-		if e.Error != "This agent session has ended or run out." || e.Action != actionConnect {
+		if e.Error != "This agent session has ended or run out." || !strings.Contains(e.Action, "whoever manages your session") || !strings.Contains(e.Action, "onecli disconnect") {
 			t.Fatalf("error %q, action %q", e.Error, e.Action)
 		}
 	})

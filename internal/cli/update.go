@@ -176,18 +176,28 @@ func (f *Factory) startUpdateCheck(cmd *cobra.Command) {
 }
 
 // checksUpdates reports whether cmd may start the update check: not
-// `onecli update` itself, and not shell completion, which runs as a shell
-// starts and on every Tab.
+// `onecli update` itself, and not a shell's completion request.
 func checksUpdates(cmd *cobra.Command) bool {
+	return topCommand(cmd).Name() != "update" && !completes(cmd)
+}
+
+// topCommand is the command under the root that cmd is, or is part of.
+func topCommand(cmd *cobra.Command) *cobra.Command {
 	top := cmd
 	for top.HasParent() && top.Parent().HasParent() {
 		top = top.Parent()
 	}
-	switch top.Name() {
-	case "update", "completion", cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
-		return false
+	return top
+}
+
+// completes reports whether cmd is a shell's completion request, which
+// runs on every Tab and so starts no background work.
+func completes(cmd *cobra.Command) bool {
+	switch topCommand(cmd).Name() {
+	case cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
+		return true
 	}
-	return true
+	return false
 }
 
 // noticeUpdate tells a person at the terminal, after a command's answer,

@@ -28,10 +28,11 @@ import (
 // here, so the two texts only ever differ by a stale copy, never by a
 // local change. To refresh: render getGatewaySkill("hermes") from the
 // cloud repo, write it over skill_gateway_fallback.md unchanged, and put
-// its sha256 and the cloud commit below.
+// its sha256 and where it came from below: a commit on the cloud's main,
+// or the pull request it is in (a branch commit is gone once squashed).
 const (
-	gatewaySkillSource = "onecli-cloud efa94b550, packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
-	gatewaySkillSHA256 = "8dc23d85f263b6e8a967d38054be1b732d3b5860845814a0a05612aea86faa1f"
+	gatewaySkillSource = "onecli-cloud#2018 (feat/agent-session-friction), packages/api/src/lib/skills/gateway-skill.ts, getGatewaySkill(\"hermes\")"
+	gatewaySkillSHA256 = "7b582ae72b9d24e1119b44a05b36e968ab2208799caf6560728a5466840a6b5c"
 )
 
 func TestGatewaySkillFallbackIsTheServersText(t *testing.T) {
@@ -52,7 +53,9 @@ func TestGatewaySkillFallbackSaysTheRules(t *testing.T) {
 		`open "<url>"`,
 		`xdg-open "<url>"`,
 		`start "" "<url>"`,
-		"You cannot ask for more.",
+		"You cannot give a session you hold a token for a service it lacks, or more",
+		"tell whoever can manage your session",
+		"the person or the agent that set you up here",
 		"`not_in_session`",
 		"`no_service`",
 		"`multiple_services`",

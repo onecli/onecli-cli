@@ -412,7 +412,7 @@ func TestConnectInsideARunIsRefused(t *testing.T) {
 			before := len(h.api.allCalls())
 			e := h.fails(exitcode.CodeValidation, exitcode.Error, args...)
 			if !strings.Contains(e.Error, "already inside onecli run, which has its own agent session") ||
-				!strings.Contains(e.Action, "your person") {
+				!strings.Contains(e.Action, "whoever can manage your session") {
 				t.Fatalf("error %q, action %q", e.Error, e.Action)
 			}
 			if n := len(h.api.allCalls()) - before; n != 0 || run.sessions.count() != 0 {

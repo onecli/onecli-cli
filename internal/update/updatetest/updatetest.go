@@ -188,7 +188,7 @@ func Installed(t *testing.T, version string) string {
 func Says(t *testing.T, path string) string {
 	t.Helper()
 	cmd := exec.Command(path, "version", "--json")
-	cmd.Env = append(os.Environ(), "ONECLI_UPDATE=off")
+	cmd.Env = append(os.Environ(), "ONECLI_UPDATE=off", "ONECLI_SKILL=off")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("running %s: %v", path, err)

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/skill"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
@@ -286,6 +288,9 @@ type harness struct {
 	openErr error
 	// updater is the run's updater; nil acts as a build from source.
 	updater *update.Updater
+	// syncer is what syncs the OneCLI skill for the run; nil syncs nothing
+	// (see skills).
+	syncer *skill.Syncer
 
 	stdout, stderr *bytes.Buffer
 	// streams are the last run's streams.
@@ -335,6 +340,7 @@ func (h *harness) factory() *Factory {
 		SessionAPI:  func() *sessionapi.Client { return sessionapi.New(h.reachedAs(h.api.sessionSrv.URL)) },
 		SignIn:      func() auth.SignIn { return auth.SignIn{APIKey: h.key, AuthKey: h.authKey, DeviceKey: h.deviceKey} },
 		Updater:     h.newUpdater,
+		Skills:      h.newSyncer,
 		Exec: func(binary string, args, env []string) error {
 			h.execed = append(h.execed, execed{binary, args, env})
 			return nil
@@ -362,6 +368,14 @@ func (h *harness) newUpdater() (*update.Updater, error) {
 		return nil, update.ErrNotRelease
 	}
 	return h.updater, nil
+}
+
+// newSyncer stands in for the binary's skill sync: h.syncer, or none.
+func (h *harness) newSyncer() (*skill.Syncer, error) {
+	if h.syncer == nil {
+		return nil, errors.New("no skill sync in this test")
+	}
+	return h.syncer, nil
 }
 
 // openBrowser stands in for the system's opener: it records the link, or
@@ -451,6 +465,7 @@ func sessionHome(t *testing.T) (home, dir string) {
 	}
 	t.Setenv("CI", "")
 	t.Setenv(update.ModeVar, "")
+	t.Setenv(skill.ModeVar, "")
 	for _, k := range agentKindSigns {
 		for _, sign := range k.signs {
 			t.Setenv(sign, "")

@@ -19,6 +19,7 @@ var agentKindSigns = []struct {
 	{"codex", []string{"CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"}},
 	{"cursor", []string{"CURSOR_AGENT"}},
 	{"opencode", []string{"OPENCODE"}},
+	{"jcode", []string{"JCODE_SESSION_ID"}},
 	{"openclaw", []string{"OPENCLAW_SHELL"}},
 	{"hermes", []string{"HERMES_AGENT"}},
 }

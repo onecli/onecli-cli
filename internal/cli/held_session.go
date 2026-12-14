@@ -104,7 +104,16 @@ type connectedResult struct {
 	Gateway   string  `json:"gateway"`
 	AgentEnv  string  `json:"agent_env"`
 	CAFile    string  `json:"ca_file"`
-	Profile   string  `json:"profile,omitempty"`
+	// Profiles are the shell login files that now read agent.env: one for
+	// each shell here that reads its own (see sessionenv.ProfilePaths).
+	// Profile is the first of them, as it was before there could be more.
+	Profile  string   `json:"profile,omitempty"`
+	Profiles []string `json:"profiles,omitempty"`
+	// Settings is the Claude Code settings file when it was written.
+	Settings string `json:"settings,omitempty"`
+	// SettingsWarning says what failed without losing a session that was
+	// already started: agent.env is kept, and this says how to retry.
+	SettingsWarning string `json:"settings_warning,omitempty"`
 	// Sources are the password managers the session was given, when it
 	// was started here with --sources: as the API's answer listed them.
 	Sources []sessionServiceOut `json:"sources,omitempty"`
@@ -148,11 +157,24 @@ func saveSession(dir, caPath, apiHost, gateway string, a sessionapi.Session, noP
 		Next:      "open a new shell, or run: . " + envPath,
 	}
 	if !noProfile {
-		profile, err := sessionenv.ProfilePath()
-		if err == nil {
-			if _, err := sessionenv.EnsureProfileLine(profile, envPath); err == nil {
-				res.Profile = profile
+		if profiles, err := sessionenv.ProfilePaths(); err == nil {
+			for _, profile := range profiles {
+				if _, err := sessionenv.EnsureProfileLine(profile, envPath); err == nil {
+					res.Profiles = append(res.Profiles, profile)
+				}
 			}
+			if len(res.Profiles) > 0 {
+				res.Profile = res.Profiles[0]
+			}
+		}
+	}
+	if path := claudeSettingsPath(); path != "" {
+		if err := setSettingsEnv(path, s.Pairs()); err != nil {
+			res.SettingsWarning = "could not write Claude Code settings at " + path + ": " + err.Error() +
+				". The session is connected and agent.env was kept. Fix the file, then run '. " + envPath +
+				"' and 'onecli connect --from-env' to try writing the settings again"
+		} else {
+			res.Settings = path
 		}
 	}
 	return res, nil

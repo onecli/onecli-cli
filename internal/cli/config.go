@@ -10,11 +10,13 @@ import (
 )
 
 // configKeys are the keys a person sets.
-var configKeys = []string{"api-host", "update", "vault"}
+var configKeys = []string{"api-host", "skill", "update", "vault"}
 
 const configKeysHelp = `Keys:
   api-host   The OneCLI API (default https://api.onecli.sh;
              ONECLI_API_HOST wins)
+  skill      auto (default): keep the OneCLI skill in the skills folder
+             of each coding agent found here; off (ONECLI_SKILL wins)
   update     auto (default): install a release once it is a day old;
              notify: say when one is out; off (ONECLI_UPDATE wins)
   vault      The vault your sign-in uses when none is named, as
@@ -36,7 +38,10 @@ func newConfigCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("config", "Read and change settings")
 	cmd.Long = "Read and change the settings in ~/.onecli/config.json.\n\n" + configKeysHelp
 	cmd.Example = `  onecli config get api-host
-  onecli config set api-host https://onecli.example.com`
+  onecli config set api-host https://onecli.example.com
+
+  # Stop keeping the OneCLI skill in coding agents' skills folders
+  onecli config set skill off`
 	cmd.AddCommand(newConfigGetCmd(f), newConfigSetCmd(f))
 	return cmd
 }
@@ -77,10 +82,11 @@ func newConfigGetCmd(f *Factory) *cobra.Command {
 
 func newConfigSetCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
-		Use:       "set <key> <value>",
-		Short:     "Change a setting",
-		Long:      "Change a setting in the config file.\n\n" + configKeysHelp,
-		Example:   `  onecli config set api-host https://onecli.example.com`,
+		Use:   "set <key> <value>",
+		Short: "Change a setting",
+		Long:  "Change a setting in the config file.\n\n" + configKeysHelp,
+		Example: `  onecli config set api-host https://onecli.example.com
+  onecli config set skill off`,
 		Args:      exactArgs("<key>", "<value>"),
 		ValidArgs: configKeys,
 		RunE: func(_ *cobra.Command, args []string) error {

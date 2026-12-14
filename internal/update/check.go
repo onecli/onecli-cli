@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/claim"
 )
 
 // The files the update check keeps in Dir. Each has one writer, so runs
@@ -58,29 +59,14 @@ func (u *Updater) due() bool {
 	return !now.Before(next) || next.After(now.Add(checkInterval))
 }
 
-// claim creates the claim file, or takes it over once it has lapsed.
+// claim takes the claim on the background check (see claim.Take).
 func (u *Updater) claim() bool {
-	if err := os.MkdirAll(u.Dir, 0o700); err != nil {
-		return false
-	}
-	path := filepath.Join(u.Dir, claimFile)
-	for range 2 {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			return f.Close() == nil
-		}
-		fi, statErr := os.Stat(path)
-		if !errors.Is(err, fs.ErrExist) || statErr != nil || u.Now().Sub(fi.ModTime()) < claimTTL {
-			return false
-		}
-		_ = os.Remove(path) // a check that died: take its claim over
-	}
-	return false
+	return claim.Take(filepath.Join(u.Dir, claimFile), u.Now(), claimTTL)
 }
 
 // ReleaseCheck gives back a claim ClaimCheck made.
 func (u *Updater) ReleaseCheck() {
-	_ = os.Remove(filepath.Join(u.Dir, claimFile))
+	claim.Release(filepath.Join(u.Dir, claimFile))
 }
 
 // Check is the background check, run by whoever claimed it (ClaimCheck),

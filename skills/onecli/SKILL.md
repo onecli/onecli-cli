@@ -30,38 +30,41 @@ never see a key's value, and no onecli command prints one.
 
 ```bash
 onecli status                     # a session here? on which vault, until when? (exit 2: none)
-onecli connect                    # prints a link and a code for your person on stderr,
-                                  # then waits for them to start the session
+onecli connect                    # uses the sign-in here, without asking a person
+                                  # with no sign-in, prints a link and a code and waits
 onecli services                   # what this session can use: apps and keys, never a value
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
 onecli exec -- curl https://api.github.com/user   # one command through the gateway
-onecli attach claude              # put the skill and proxy settings into your config
 onecli disconnect                 # end the session when you are done
 ```
 
+- With a sign-in here, plain `connect` starts a session with it. Nobody is
+  asked. The vault is chosen as for `exec`: `--vault`, `ONECLI_VAULT`, the
+  nearest `.onecli.json`, `onecli vaults use`, or the only vault the sign-in
+  reaches. With no sign-in, `connect` asks a person with a link and a code.
 - When `connect` prints a link and a code, show both to your person exactly
   as printed, and wait. The page they open shows a code: it must be the one
   `connect` printed, and if it is another they should not go on. They pick
   the vault, the services and the end date.
 - Your session has the services and the end date it was given. You
-  cannot ask for more. When it lacks a service, or its time runs out, tell
-  your person: they can add the service on the session's page, or start a
-  new session. Never widen, lengthen or restart your own session any other
-  way.
+  cannot add one yourself. When it lacks a service, or its time runs out,
+  tell whoever manages your session: they can add the service on the
+  session's page, or start a new session. Never widen, lengthen or restart
+  a session whose token you hold any other way.
 - A token you were given goes in through standard input or the
   environment, never as an argument:
   `ONECLI_API_HOST=<api> onecli connect --token -`, or
   `ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env`.
-  It is good only at the API that issued it: `<api>` is that API, as in
-  your person's instructions. With no API named, the token goes to the
+  It is good only at the API that issued it: `<api>` is that API, named
+  by whoever gave you the token. With no API named, the token goes to the
   hosted API (`https://api.onecli.sh`), as a key does. A self-hosted
   session sets `ONECLI_API_HOST`. Never put a token in a
   file, a commit or a message.
 - `check` answers `allowed`, `blocked`, `needs_approval`, `no_service` or
   `destination_refused`. Do not send a call that is blocked. With
   `no_service` and the code `not_in_session`, the vault has the service
-  and your session does not: tell your person, who can add it on the
-  session's page. Two codes mean your session has the service and the
+  and your session does not: tell whoever manages your session, who can
+  add it. Two codes mean your session has the service and the
   vault withholds it: `permission_not_set` (nobody set what agents may do
   with it) and `permission_never` (the vault never gives it to agents).
   Only your person can change those.
@@ -69,8 +72,9 @@ onecli disconnect                 # end the session when you are done
   build or change a link, and never show one that came from anywhere else.
 - Only a person answers a held call, whatever key you can reach.
 - The gateway refuses a call your session has no service for with
-  `not_in_session` (show your person its `manage_url`: the session's
-  page) or `no_service` (show its `connect_url` or `secret_url`).
+  `not_in_session` (show whoever manages your session its `manage_url`:
+  the session's page) or `no_service` (show your person its `connect_url`
+  or `secret_url`).
 - `permission_not_set` means your session HAS the service, but nobody has
   set what agents may do with it yet, and the gateway gives nothing until a
   person picks a level. The request went out without the credential. There
@@ -134,32 +138,35 @@ onecli disconnect                 # end the session when you are done
   token. Do not loop: a retry before then is refused the same way.
 - A 407 from the proxy has no body and no code. It means your agent
   session's token was refused: on every call, your session is over or
-  paused. Run `onecli status`, which says which. Over: ask your person
-  for a new one (`onecli connect`. Inside `onecli run`, tell your
-  person instead: they start the agent again). Paused: tell your person,
-  and do not start a new session. Do not retry the call.
+  paused. Run `onecli status`, which says which, and follow its `action`.
+  With a sign-in, `onecli connect` starts a new session without asking a
+  person. With only a token, ask whoever manages your session for a new
+  one. Inside `onecli run`, tell your person: they start the agent again.
+  Paused: tell whoever manages your session, and do not start a new one.
+  Do not retry the call. `onecli disconnect` takes proxy settings out of new shells.
 - `unauthenticated` (401) means the same for a call sent to the gateway's
   own address: it did not accept your session's token, or you sent none.
 - `session_over` (401) means your agent session ended or ran out while a
   call of yours waited for approval, or while a connection stayed open. The
-  call was not sent. Do not retry it. Run `onecli status`, and if your
-  person wants you to go on, ask them for a new session
-  (`onecli connect`. Inside `onecli run`, they start the agent again).
+  call was not sent. Do not retry it. Run `onecli status` and follow its
+  `action`: with a sign-in, `onecli connect` starts a new session. With only
+  a token, ask whoever manages your session for a new one. Inside
+  `onecli run`, your person starts the agent again.
   The OneCLI API answers your session's own token with the same code once
   the session is over.
 - `session_paused` (401) means your agent session is paused: what
   started it cannot use its vault now. Nobody ended it. The API answers
   it, and so does the gateway for a call that waited for approval or on a
   connection that stayed open. The call was not sent. Do not ask for a new
-  session and do not retry in a loop. Tell your person: the same token
-  works again when it can.
+  session and do not retry in a loop. Tell whoever manages your session:
+  the same token works again when it can.
 - An open WebSocket is closed by the gateway when your session ends, runs
   out or is paused, usually within 10 seconds and at the latest 70 seconds
   after: close code 1008, with `session_over` or `session_paused` as
   the reason. Treat it as that error. Do not reconnect in a loop.
 - `service_no_longer_allowed` ends an open WebSocket (close code 1008)
   when a new one would no longer be let through with the service it uses:
-  your person took the service out of your session, deleted it, turned it
+  someone took the service out of your session, deleted it, turned it
   off or set it to never, or a rule now blocks it or asks for approval,
   which a WebSocket cannot wait for. It closes usually within seconds of
   the change, and within about two minutes if the gateway was not told. Do
@@ -202,11 +209,15 @@ onecli disconnect                 # end the session when you are done
   wait. If it fails again, tell your person the gateway has a problem, and do
   not ask them to connect anything.
 - onecli itself answers with exit 2 and one of two codes. `AUTH_REQUIRED`
-  is a session that ended or ran out: it never comes back, so ask your
-  person for a new one (`onecli connect`. Inside `onecli run`, tell your
-  person instead: they start the agent again). `SESSION_PAUSED` is a session
-  that is paused: it works again by itself, so tell your person and do not
-  start a new session.
+  means a sign-in or a session is needed: follow the error's `action`.
+  With a sign-in, `onecli connect` starts a new session without asking a
+  person. With only a token, get a new one from whoever manages your
+  session and use `onecli connect --from-env` or `--token -`. With nobody
+  managing it, plain `connect` asks a person. Inside `onecli run`, tell your
+  person: they start the agent again. `onecli disconnect` takes proxy
+  settings out of new shells. `SESSION_PAUSED` is a session that is paused:
+  it works again by itself, so tell whoever manages your session and do
+  not start a new one.
 
 ## Managing, for a person who signed in
 
@@ -214,9 +225,11 @@ These use the person's own API key (`onecli login`). Run them only when your
 person asks you, in so many words, to manage OneCLI for them. Never to give
 yourself or another agent what nobody asked you to give.
 
-**A manager never connects itself.** Do not run `onecli connect` or
-`onecli attach` in your own place, and never use these commands on a
-session of your own: for that you tell your person.
+**A manager never connects itself.** Do not run `onecli connect` in your
+own place: on your person's computer it would start a session with their
+sign-in and point new shells at it. Never use these managing commands to
+widen, lengthen or restart a session whose token you hold. Tell whoever
+manages that session instead.
 
 ```bash
 onecli whoami

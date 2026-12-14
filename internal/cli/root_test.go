@@ -79,7 +79,7 @@ func TestEveryCommandHasHelp(t *testing.T) {
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		for _, sub := range c.Commands() {
-			if sub.Hidden || sub.Name() == "completion" || sub.Name() == "help" {
+			if sub.Hidden || sub.Name() == "help" {
 				continue
 			}
 			t.Run(sub.CommandPath(), func(t *testing.T) {

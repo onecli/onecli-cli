@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
@@ -169,7 +170,7 @@ func TestConnectRateLimitedSaysTheWaitAndTheOtherWay(t *testing.T) {
 		writeV2Error(w, 429, "rate_limited", serverWords)
 	})
 	e := h.fails(exitcode.CodeRateLimited, exitcode.Error, "connect")
-	want := "wait 59 minutes (3497 seconds), then run 'onecli connect' again. With a token from your person, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"
+	want := "wait 59 minutes (3497 seconds), then run 'onecli connect' again. With a token from whoever can manage your session, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"
 	if e.Action != want || e.Error != serverWords {
 		t.Fatalf("error %q, action %q", e.Error, e.Action)
 	}
@@ -178,17 +179,34 @@ func TestConnectRateLimitedSaysTheWaitAndTheOtherWay(t *testing.T) {
 	}
 }
 
+// connectForms are the ways connect starts a session that is not held
+// yet: asking a person, where there is no sign-in, and with the sign-in,
+// on the vault it picks or the one --vault names.
+var connectForms = map[string]struct {
+	harness func(*testing.T) *harness
+	args    []string
+}{
+	"asking": {func(t *testing.T) *harness {
+		h := ownerHarness(t)
+		h.key = ""
+		return h
+	}, []string{"connect", "--timeout", "1m"}},
+	"the sign-in": {func(t *testing.T) *harness {
+		h := ownerHarness(t)
+		t.Setenv(vaultEnvVar, "vlt_1")
+		return h
+	}, []string{"connect"}},
+	"a vault": {ownerHarness, []string{"connect", "--vault", "vlt_1"}},
+}
+
 // One session per place: a place that holds a live one must disconnect
 // first, whichever way it connects.
 func TestConnectRefusesWhenThisPlaceHoldsASession(t *testing.T) {
-	for name, args := range map[string][]string{
-		"asking":  {"connect", "--timeout", "1m"},
-		"a vault": {"connect", "--vault", "vlt_1"},
-	} {
+	for name, tc := range connectForms {
 		t.Run(name, func(t *testing.T) {
-			h := ownerHarness(t)
+			h := tc.harness(t)
 			writeEnvFile(t, os.Getenv(sessionenv.HomeVar))
-			e := h.fails(exitcode.CodeConflict, exitcode.Conflict, args...)
+			e := h.fails(exitcode.CodeConflict, exitcode.Conflict, tc.args...)
 			if !strings.Contains(e.Action, "onecli disconnect") {
 				t.Fatalf("action = %q", e.Action)
 			}
@@ -332,6 +350,148 @@ func TestConnectWithVaultStartsASessionWithThePersonsKey(t *testing.T) {
 	}
 }
 
+// Plain connect on a computer with a sign-in starts the session with it,
+// as connect --vault does: nobody is asked, no link and no code are
+// shown. The vault is the one the sign-in's other commands use, and the
+// end is left to the server.
+func TestPlainConnectStartsASessionWithTheSignIn(t *testing.T) {
+	cases := []struct {
+		name string
+		// key and authKey are the sign-in. vaults are the ones it reaches,
+		// env what ONECLI_VAULT names and project what .onecli.json does.
+		key, authKey string
+		vaults       []api.Vault
+		env, project string
+		want         string
+	}{
+		{name: "the only vault", key: testKey, vaults: sessionVaults[:1], want: "vlt_1"},
+		{name: "a machine's auth key", authKey: testAuthKey, vaults: sessionVaults[:1], want: "vlt_1"},
+		{name: "the vault ONECLI_VAULT names", key: testKey, vaults: sessionVaults, env: "production", want: "vlt_2"},
+		{name: "the vault .onecli.json names", key: testKey, vaults: sessionVaults, project: "Production", want: "vlt_2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := sessionHarness(t, tc.vaults)
+			h.key, h.authKey = tc.key, tc.authKey
+			dir := os.Getenv(sessionenv.HomeVar)
+			t.Setenv(vaultEnvVar, tc.env)
+			if tc.project != "" {
+				writeFile(t, projectFileName, `{"vault": "`+tc.project+`"}`)
+			}
+			h.ok("connect", "--no-profile")
+			if res := h.object(); res["session_id"] != "ses_s1" || res["vault_id"] != tc.want {
+				t.Fatalf("result = %v", res)
+			}
+			h.mustNotContain(testRunToken, testKey, testAuthKey)
+			if n := len(h.api.callsTo(routeRequests)); n != 0 {
+				t.Fatalf("%d requests to a person although this computer has a sign-in", n)
+			}
+			if strings.Contains(h.stderr.String(), "user_code") || !strings.Contains(h.stderr.String(), "Using vault ") {
+				t.Fatalf("stderr = %q", h.stderr)
+			}
+			if s.count() != 1 || s.starters[0] != tc.key+tc.authKey {
+				t.Fatalf("%d sessions started, by %q", s.count(), s.starters)
+			}
+			body := s.started[0]
+			if body["vaultId"] != tc.want || body["services"] != "all" {
+				t.Fatalf("body = %v", body)
+			}
+			// No end is named: the server's default holds, not one of the CLI's.
+			for _, k := range []string{"expiresIn", "expiresAt", "noExpiry"} {
+				if _, named := body[k]; named {
+					t.Fatalf("the request names an end (%s): %v", k, body)
+				}
+			}
+			vals, _ := sessionenv.Read(filepath.Join(dir, sessionenv.FileName))
+			if vals[sessionenv.TokenVar] != testRunToken || vals[sessionenv.SessionIDVar] != "ses_s1" {
+				t.Fatalf("agent.env = %v", vals)
+			}
+		})
+	}
+}
+
+// A sign-in that reaches several vaults, with none named and nobody at a
+// terminal to pick: connect lists them and starts nothing. It never
+// falls back to asking a person with a link.
+func TestPlainConnectWithSeveralVaultsListsThemAndAsksNobody(t *testing.T) {
+	h, s := sessionHarness(t, sessionVaults)
+	dir := os.Getenv(sessionenv.HomeVar)
+	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "connect")
+	if !strings.Contains(e.Error, "Team (vlt_1)") || !strings.Contains(e.Error, "Production (vlt_2)") ||
+		!strings.Contains(e.Action, "--vault <vault>") {
+		t.Fatalf("error %q, action %q", e.Error, e.Action)
+	}
+	if n := len(h.api.writes()); n != 0 || s.count() != 0 {
+		t.Fatalf("%d writes, %d sessions started", n, s.count())
+	}
+	if _, err := os.Stat(filepath.Join(dir, sessionenv.FileName)); !os.IsNotExist(err) {
+		t.Fatal("agent.env written")
+	}
+}
+
+// With a sign-in, the services, the password managers and the end go
+// with plain connect too: the vault is the one the sign-in picks.
+func TestPlainConnectWithASignInTakesServicesAndAnEnd(t *testing.T) {
+	h := ownerHarness(t)
+	t.Chdir(t.TempDir())
+	t.Setenv(vaultEnvVar, "Team")
+	h.ok("connect", "--no-profile", "--services", "github,Stripe", "--sources", "bitwarden", "--for", "7d")
+	calls := h.api.callsTo("POST /v2/agent-sessions")
+	if len(calls) != 1 || calls[0].Body["vaultId"] != "vlt_1" || calls[0].Body["expiresIn"] != 604800.0 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if got := string(mustJSON(t, calls[0].Body["services"])) + string(mustJSON(t, calls[0].Body["sourceIds"])); got != `["svc_1","svc_2"]["src_1"]` {
+		t.Fatalf("services and sources = %s", got)
+	}
+	h.mustNotContain(sessionCanary, testKey)
+}
+
+// With no sign-in, what a session can use and when it ends are not the
+// agent's to say, and the refusal says who decides.
+func TestConnectSaysWhyServicesAndAnEndAreRefused(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		env  string
+		want string
+	}{
+		{name: "no sign-in", args: []string{"connect", "--services", "github"},
+			want: "--services, --sources, --for and --no-expiry need a sign-in ('onecli login'): with none, your person picks them on the page the link opens"},
+		{name: "a held token", args: []string{"connect", "--from-env", "--for", "7d"}, env: testToken,
+			want: "--services, --sources, --for and --no-expiry do not go with a token you already hold: its session has them already"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionHome(t)
+			t.Setenv(sessionenv.TokenVar, tc.env)
+			h := newHarness(t)
+			if e := h.fails(exitcode.CodeValidation, exitcode.Error, tc.args...); e.Error != tc.want {
+				t.Fatalf("error = %q", e.Error)
+			}
+			if n := len(h.api.allCalls()); n != 0 {
+				t.Fatalf("%d calls before the refusal", n)
+			}
+		})
+	}
+}
+
+// Where there is no agent session, the next step says what plain connect
+// does in that place: with a sign-in it starts one, with none it asks.
+func TestTheNextStepSaysWhatConnectDoesHere(t *testing.T) {
+	for name, tc := range map[string]struct{ key, want string }{
+		"a sign-in":  {testKey, actionConnectSignIn},
+		"no sign-in": {"", actionConnectAsk},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.key = tc.key
+			if e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "disconnect"); e.Action != tc.want {
+				t.Fatalf("action = %q, want %q", e.Action, tc.want)
+			}
+		})
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -359,14 +519,19 @@ func TestConnectNoCertificateStartsNothing(t *testing.T) {
 func TestConnectDryRunSendsNothing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args []string
-		path string
+		// key is the person's key ("" for a place with no sign-in), and
+		// vault what ONECLI_VAULT names.
+		key, vault, path string
 	}{
-		"asking":       {[]string{"connect", "--dry-run"}, "/v2/agent-session-requests"},
-		"a vault":      {[]string{"connect", "--vault", "Team", "--services", "github", "--dry-run"}, "/v2/agent-sessions"},
-		"a held token": {[]string{"connect", "--from-env", "--dry-run"}, "/v2/agent-sessions/me"},
+		"asking":       {[]string{"connect", "--dry-run"}, "", "", "/v2/agent-session-requests"},
+		"the sign-in":  {[]string{"connect", "--services", "github", "--dry-run"}, testKey, "Team", "/v2/agent-sessions"},
+		"a vault":      {[]string{"connect", "--vault", "Team", "--services", "github", "--dry-run"}, testKey, "", "/v2/agent-sessions"},
+		"a held token": {[]string{"connect", "--from-env", "--dry-run"}, testKey, "", "/v2/agent-sessions/me"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := ownerHarness(t)
+			h.key = tc.key
+			t.Setenv(vaultEnvVar, tc.vault)
 			t.Setenv(sessionenv.TokenVar, testToken)
 			dir := os.Getenv(sessionenv.HomeVar)
 			h.ok(tc.args...)
@@ -401,7 +566,7 @@ func TestAnAgentEnvWithNoTokenIsNoSession(t *testing.T) {
 	}
 	h := newHarness(t)
 	for _, args := range [][]string{{"status"}, {"services"}, {"check", "GET", "https://api.github.com/user"},
-		{"exec", "--", "true"}, {"attach", "claude"}} {
+		{"exec", "--", "true"}} {
 		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
 		if !strings.Contains(e.Error, "holds no session token") || !strings.Contains(e.Action, "onecli connect") {
 			t.Fatalf("%v: %+v", args, e)
@@ -563,17 +728,14 @@ func TestConnectStartsNothingUnlessTheHeldSessionIsOver(t *testing.T) {
 			}},
 	}
 	for _, tc := range cases {
-		for name, args := range map[string][]string{
-			"asking":  {"connect", "--timeout", "1m"},
-			"a vault": {"connect", "--vault", "vlt_1"},
-		} {
+		for name, form := range connectForms {
 			t.Run(tc.name+" "+name, func(t *testing.T) {
-				h := ownerHarness(t)
+				h := form.harness(t)
 				dir := os.Getenv(sessionenv.HomeVar)
 				writeEnvFile(t, dir)
 				before, _ := os.ReadFile(filepath.Join(dir, sessionenv.FileName))
 				h.api.on("GET /v2/agent-sessions/me", tc.me)
-				e := h.fails(tc.code, tc.exit, args...)
+				e := h.fails(tc.code, tc.exit, form.args...)
 				if !strings.Contains(e.Action, "onecli disconnect") || !strings.Contains(e.Action, "no other was started") {
 					t.Fatalf("action = %q", e.Action)
 				}
@@ -648,7 +810,7 @@ func TestConnectWritesTheGatewayAsThisMachineReachesIt(t *testing.T) {
 }
 
 // The same rule where there is no agent.env: a token set by hand in the
-// shell, for `onecli exec` and `onecli attach`. The gateway the server
+// shell, for `onecli exec` and the agent settings. The gateway the server
 // names is used as this machine reaches it.
 func TestAShellTokensGatewayIsAsThisMachineReachesIt(t *testing.T) {
 	sessionHome(t)
@@ -782,4 +944,59 @@ func TestAGatewayNameWithAnUnderscoreIsWrittenAndReadBack(t *testing.T) {
 	if got := h.stdout.String(); got != "http://x:"+testToken+"@onecli_gateway:10255" {
 		t.Fatalf("exec: the proxy is %q", strings.ReplaceAll(got, testToken, "<token>"))
 	}
+}
+
+// A refused sign-in never falls back to asking a person. Stored keys
+// need a new login, while an environment key must be replaced there.
+func TestConnectWithARefusedSignInSaysWhatStoppedWorking(t *testing.T) {
+	for _, tc := range []struct{ name, device, auth, key, env, want string }{
+		{name: "saved device", device: testDeviceKey, want: "your saved sign-in no longer works"},
+		{name: "saved API key", key: testKey, want: "your saved sign-in no longer works"},
+		{name: "auth key in environment", auth: testAuthKey, env: config.AuthKeyVar, want: config.AuthKeyVar},
+		{name: "API key in environment", key: testKey, env: config.APIKeyVar, want: config.APIKeyVar},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := ownerHarness(t)
+			h.deviceKey, h.authKey, h.key = tc.device, tc.auth, tc.key
+			if tc.env != "" {
+				t.Setenv(tc.env, tc.auth+tc.key)
+			}
+			h.api.on("POST /v2/agent-sessions", func(w http.ResponseWriter, _ *http.Request) {
+				writeV2Error(w, 401, "unauthenticated", "Not signed in.")
+			})
+			e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "connect", "--vault", "Team")
+			if !strings.Contains(e.Action, tc.want) || (tc.env == "" && !strings.Contains(e.Action, "onecli login")) {
+				t.Fatalf("action = %q", e.Action)
+			}
+			if len(h.api.callsTo(routeRequests)) != 0 {
+				t.Fatal("asked a person after the sign-in was refused")
+			}
+			h.mustNotContain(testDeviceKey, testAuthKey, testKey)
+		})
+	}
+}
+
+func TestConnectFromEnvReplacesAnOverSession(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	const fresh = "oc_agent_replacement_CANARY123"
+	t.Setenv(sessionenv.TokenVar, fresh)
+	h := newHarness(t)
+	_, err := sessionenv.Write(dir, sessionenv.Settings{SessionID: "ses_1", VaultID: "vlt_1", Token: testToken,
+		APIHost: h.api.sessionSrv.URL, Scheme: "http", Address: "gw.example.com:10255", CAFile: filepath.Join(dir, sessionenv.CAFileName), BundleFile: filepath.Join(dir, sessionenv.CABundleFileName)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.api.on("GET /v2/agent-sessions/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+testToken {
+			writeV2Error(w, 401, sessionOverCode, "This agent session has ended or run out.")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": "ses_fresh", "vault": map[string]any{"id": "vlt_1"}, "gateway": fixGateway})
+	})
+	h.ok("connect", "--from-env")
+	if got := sessionenv.HeldToken(dir); got != fresh {
+		t.Fatal("the old token was not replaced")
+	}
+	h.mustNotContain(testToken, fresh)
 }

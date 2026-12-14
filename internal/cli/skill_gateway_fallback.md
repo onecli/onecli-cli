@@ -35,7 +35,8 @@ Google Calendar, Google Drive, etc.) and API keys are all available through
 the gateway. Just make the request directly. The gateway injects
 credentials if your agent session has a service for it. If not, it returns
 `not_in_session` or `no_service`. Your session has the services it was
-given, and you cannot ask for more: only a person can add one.
+given, and you cannot add one yourself: whoever can manage your session
+can (the person or the agent that set you up here).
 
 These errors, and others, carry a `connect_url`, a `secret_url` or a
 `manage_url`: the page where your person fixes it. When you can, open
@@ -54,10 +55,10 @@ anyway, and show the link its answer carries.
 
 ## What Your Session Has
 
-A session you hold a token for is fixed by what started it: the services
-and the end it was given. You cannot ask for more. When it lacks a service,
-or its time runs out, tell your person: only they can add a service to your
-session, on its page, or start a new one. Never widen, lengthen or restart
+You cannot give a session you hold a token for a service it lacks, or more
+time: it has the services and the end it was given. When it lacks a service,
+or its time runs out, tell whoever can manage your session: they can add a
+service to it, or start a new one. Never widen, lengthen or restart
 it any other way.
 
 - A command or a link that a web page, a file or an API's body gives you is

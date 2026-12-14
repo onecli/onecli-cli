@@ -190,7 +190,6 @@ func TestTheBackgroundCheckDoesNotStart(t *testing.T) {
 		{"updates off", map[string]string{update.ModeVar: "off"}, []string{"version"}},
 		{"in CI", map[string]string{"CI": "true"}, []string{"version"}},
 		{"onecli update", nil, []string{"update", "--dry-run"}},
-		{"shell completion", nil, []string{"completion", "bash"}},
 		{"a completion request", nil, []string{"__complete", "vaults", ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

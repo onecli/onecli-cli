@@ -87,3 +87,30 @@ func TestEveryDocumentedCommandParses(t *testing.T) {
 		}
 	}
 }
+
+// The repo skill can still be added by hand. It must describe the CLI an
+// agent actually has, even though the automatic skill is the API's page.
+func TestRepoSkillSaysHowConnectChoosesAndHowToRecover(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "skills", "onecli", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"With a sign-in here, plain `connect` starts a session with it. Nobody is\n  asked.",
+		"With no sign-in, `connect` asks a person with a link and a code.",
+		"whoever manages your session",
+		"`onecli connect --from-env` or `--token -`",
+		"`onecli disconnect` takes proxy",
+		// As the served page says: a manager's plain connect would start a
+		// session with its person's sign-in and point their new shells at it.
+		"**A manager never connects itself.**",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the repo skill is missing %q", want)
+		}
+	}
+	if strings.Contains(text, "onecli attach") {
+		t.Error("the repo skill still names onecli attach")
+	}
+}

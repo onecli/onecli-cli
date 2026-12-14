@@ -12,7 +12,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
-// ---- attach ----
+// ---- held settings ----
 
 // ---- exec ----
 

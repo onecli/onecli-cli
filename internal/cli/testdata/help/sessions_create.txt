@@ -35,7 +35,7 @@ Flags:
       --for long            the session ends this long from now: 30m, 12h,
                             7d (5 minutes to 90 days; unset: 1 hour)
       --kind kind           Which kind of agent uses it: claude, codex,
-                            cursor, hermes, opencode, openclaw
+                            cursor, hermes, jcode, opencode, openclaw
       --name name           The session's name (unset: the server picks one)
       --no-expiry           the session lasts until someone ends it
       --provider label      A label for where it runs, such as a sandbox
