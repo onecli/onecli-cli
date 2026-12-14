@@ -102,12 +102,9 @@ func (f *Factory) noticeSkill(s *skill.Syncer) {
 
 // runSkillSync is the background sync this binary runs as
 // `onecli __skill-sync <api>`, started by syncSkill. apiHost is the API
-// of the command that started it, "" for the one this run would use. It
-// prints nothing: what it wrote is kept for the notice of a later run.
+// of the command that started it. It prints nothing: what it wrote is
+// kept for the notice of a later run.
 func runSkillSync(version, apiHost string) {
-	if apiHost == "" {
-		apiHost = NewFactory(version).APIHost()
-	}
 	s, err := newSkillSyncer(version, apiHost)
 	if err != nil {
 		return

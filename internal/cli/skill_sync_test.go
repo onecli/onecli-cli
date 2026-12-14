@@ -237,26 +237,10 @@ func TestConfigRefusesASkillModeThatIsNot(t *testing.T) {
 	}
 }
 
-func TestBackgroundSkillSyncUsesTheConfiguredAPI(t *testing.T) {
-	home, _ := sessionHome(t)
-	h := newHarness(t)
-	t.Setenv("ONECLI_API_HOST", h.api.srv.URL)
-	if err := os.MkdirAll(filepath.Join(home, ".jcode"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	runSkillSync("3.5.0", "")
-	calls := h.api.callsTo("GET /v2/skill")
-	if len(calls) != 1 || calls[0].Auth != "" || calls[0].Door != doorPerson {
-		t.Fatalf("the background skill fetch: %+v", calls)
-	}
-	if data, err := os.ReadFile(skill.Path(home, ".jcode")); err != nil || string(data) != skill.Document("# OneCLI for agents\n") {
-		t.Fatalf("the background sync wrote %q, %v", data, err)
-	}
-}
-
 // The background sync starts without the keys of the command that started
 // it, so a stored sign-in counts for it where it did not for the command.
-// It reads the page from the API it was told, not from the stored one.
+// It reads the page from the API it was told, not from the stored one,
+// with no credential.
 func TestBackgroundSkillSyncReadsTheAPIOfItsCommand(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
@@ -274,7 +258,7 @@ func TestBackgroundSkillSyncReadsTheAPIOfItsCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	runSkillSync("3.5.0", h.api.srv.URL)
-	if calls := h.api.callsTo("GET /v2/skill"); len(calls) != 1 || calls[0].Auth != "" {
+	if calls := h.api.callsTo("GET /v2/skill"); len(calls) != 1 || calls[0].Auth != "" || calls[0].Door != doorPerson {
 		t.Fatalf("the background skill fetch: %+v", calls)
 	}
 	if data, err := os.ReadFile(skill.Path(home, ".jcode")); err != nil || string(data) != skill.Document("# OneCLI for agents\n") {
@@ -294,7 +278,7 @@ func TestBackgroundSkillSyncHonoursOffAndCI(t *testing.T) {
 		for k, v := range env {
 			t.Setenv(k, v)
 		}
-		runSkillSync("3.5.0", "")
+		runSkillSync("3.5.0", h.api.srv.URL)
 		if calls := h.api.allCalls(); len(calls) != 0 {
 			t.Fatalf("a background sync that is off fetched the skill: %+v", calls)
 		}
