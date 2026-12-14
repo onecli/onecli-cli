@@ -381,7 +381,9 @@ Hermes, jcode, OpenCode and OpenClaw. It goes where the agent reads skills:
 `~/.agents/skills` for Codex and `~/.config/opencode/skills` for OpenCode,
 `skills` in the agent's own config folder for the others. No session or
 sign-in is needed. It reads the page the OneCLI API serves, in the
-background, so a command never waits for it.
+background, so a command never waits for it. It reads it only over https,
+or over plain http from this computer: an API on another host over plain
+http gets no skill synced, since anyone on the way could change the page.
 
 The CLI overwrites a skill file only while it is byte for byte what the CLI
 last wrote there. A file someone else put there stays, also a OneCLI skill

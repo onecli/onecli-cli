@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -17,16 +18,25 @@ import (
 // the page from follows it (see syncSkill).
 const skillSyncArg = "__skill-sync"
 
+// errPlainHTTPSkill refuses the skill sync for an API reached over plain
+// http on another host. The page becomes what every agent here follows,
+// kept until the next sync, so one swapped on the way would be too.
+var errPlainHTTPSkill = errors.New("the skill is read only over https, or http to this computer")
+
 // newSkillSyncer is what keeps the OneCLI skill in the skills folder of
 // each agent of supportedAgents found in the home folder. The skill is the
 // page the API at apiHost serves, read with no credential the way a
-// person's API calls go (api.Transport), never through an agent's gateway.
+// person's API calls go (api.Transport), never through an agent's gateway,
+// and never over plain http to another host (errPlainHTTPSkill).
 func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
 	// Environment values can bypass config set. In particular a user part
 	// in the URL would make net/http send Basic auth, but this fetch must
 	// carry no credential at all. Use the config setting's own check.
 	if err := config.ValidateAPIHost(apiHost); err != nil {
 		return nil, err
+	}
+	if sessionapi.PlainRemoteHTTP(apiHost) {
+		return nil, errPlainHTTPSkill
 	}
 	dir, err := config.UpdateDir()
 	if err != nil {

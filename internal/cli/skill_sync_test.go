@@ -322,3 +322,20 @@ func TestSkillSyncRefusesAnAPIURLThatCouldCarryACredential(t *testing.T) {
 		t.Fatal("an unsafe API URL was called")
 	}
 }
+
+// What the page says, every agent here follows until the next sync: it is
+// never read where someone on the way could change it. http to this
+// computer (the harness's own API) is read, as a local stack is.
+func TestSkillSyncSkipsPlainHTTPToAnotherHost(t *testing.T) {
+	sessionHome(t)
+	for _, host := range []string{"http://onecli.example.com", "http://10.0.0.5:10254"} {
+		if _, err := newSkillSyncer("3.5.0", host); !errors.Is(err, errPlainHTTPSkill) {
+			t.Fatalf("a skill sync over plain http to %s: %v", host, err)
+		}
+	}
+	for _, host := range []string{"https://api.onecli.sh", "http://localhost:10254", "http://127.0.0.1:10254"} {
+		if _, err := newSkillSyncer("3.5.0", host); err != nil {
+			t.Fatalf("no skill sync for %s: %v", host, err)
+		}
+	}
+}
