@@ -114,8 +114,6 @@ type stamp struct {
 	// Tried is when the last sync ran, and Synced when one last succeeded.
 	Tried  time.Time `json:"tried_at"`
 	Synced time.Time `json:"synced_at"`
-	// Hash is the SHA-256 of the page last synced.
-	Hash string `json:"hash,omitempty"`
 	// Written is when each agent's skill file was last written, by the
 	// agent's name: what the notice after a command tells a person.
 	Written map[string]time.Time `json:"written,omitempty"`
@@ -212,7 +210,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		st.Written[name] = now
 	}
 	if err == nil {
-		st.Synced, st.Hash = now, hashOf([]byte(page))
+		st.Synced = now
 	}
 	return errors.Join(err, s.writeStamp(st))
 }

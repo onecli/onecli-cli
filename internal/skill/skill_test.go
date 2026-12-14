@@ -2,8 +2,6 @@ package skill
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -151,7 +149,7 @@ func TestFailedSyncIsTriedInAnHour(t *testing.T) {
 		t.Fatal("a failed fetch succeeded")
 	}
 	st := s.readStamp()
-	if !st.Tried.Equal(c.now) || !st.Synced.Equal(before.Synced) || st.Hash != before.Hash {
+	if !st.Tried.Equal(c.now) || !st.Synced.Equal(before.Synced) {
 		t.Fatalf("stamp after a failed fetch: %+v", st)
 	}
 	if s.ClaimSync() {
@@ -195,8 +193,7 @@ func TestSyncWritesOnlyTheSkillOfAgentsFound(t *testing.T) {
 		t.Fatal("made the config folder of an agent not found")
 	}
 	st := s.readStamp()
-	sum := sha256.Sum256([]byte("# OneCLI for agents\n"))
-	if st.Version != s.Version || st.APIHost != s.APIHost || !st.Tried.Equal(c.now) || !st.Synced.Equal(c.now) || st.Hash != hex.EncodeToString(sum[:]) {
+	if st.Version != s.Version || st.APIHost != s.APIHost || !st.Tried.Equal(c.now) || !st.Synced.Equal(c.now) {
 		t.Fatalf("stamp: %+v", st)
 	}
 	if got := s.Notice(); !reflect.DeepEqual(got, []string{"jcode"}) {
@@ -412,7 +409,7 @@ func TestSyncRefusesAPageThatIsNotPlainText(t *testing.T) {
 				t.Fatal("a refused page was written")
 			}
 			st := s.readStamp()
-			if !st.Tried.Equal(c.now) || !st.Synced.IsZero() || st.Hash != "" {
+			if !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
 				t.Fatalf("stamp after a refused page: %+v", st)
 			}
 			if s.ClaimSync() {
