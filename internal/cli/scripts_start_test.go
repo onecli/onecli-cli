@@ -15,14 +15,21 @@ import (
 // currentOnecli stands in for an onecli of this release. It writes each
 // command line it is run with to $HOME/calls, one [argument] after the
 // other, is signed in when $HOME/signed-in is there, and answers a
-// sign-up and a connect with one JSON line.
+// sign-up and a connect with one JSON line. With STUB_BEFORE_SIGNUP set it
+// is a release from before the signup command, and with STUB_NO_SIGNUPS
+// its server takes no agent sign-ups: onecli signup then exits 3.
 const currentOnecli = `#!/bin/sh
 for arg; do printf '[%s]' "$arg"; done >> "$HOME/calls"
 echo >> "$HOME/calls"
 case "$1" in
   --version) echo "onecli 3.16.0" ;;
+  help) [ "$2" = signup ] && [ -n "$STUB_BEFORE_SIGNUP" ] && exit 1 ;;
   whoami) [ -f "$HOME/signed-in" ] && echo '{"email": "ada@example.com"}' ;;
-  signup) echo '{"status":"unclaimed"}' ;;
+  signup)
+    [ -n "$STUB_BEFORE_SIGNUP" ] && exit 1
+    [ -n "$STUB_NO_SIGNUPS" ] && exit 3
+    echo '{"status":"unclaimed"}'
+    ;;
   connect) echo '{"session_id":"ses_1"}' ;;
   config) echo "https://api.onecli.sh" ;;
 esac
@@ -59,8 +66,7 @@ func installedOnecli(r startRun) string {
 // holds everything. signedIn makes the machine signed in.
 func runStart(t *testing.T, terminal, signedIn bool, env []string, args ...string) startRun {
 	t.Helper()
-	installer := "mkdir -p \"$HOME/.local/bin\" && cat > \"$HOME/.local/bin/onecli\" <<'STUB'\n" + currentOnecli + "STUB\nchmod +x \"$HOME/.local/bin/onecli\"\n"
-	home, base := scriptHome(t, map[string][]byte{"install": []byte(installer)})
+	home, base := scriptHome(t, map[string][]byte{"install": installerOf(currentOnecli)})
 	if signedIn {
 		writeFile(t, filepath.Join(home, "signed-in"), "")
 	}
@@ -91,7 +97,8 @@ func runStart(t *testing.T, terminal, signedIn bool, env []string, args ...strin
 
 // With no option start.sh picks the way in by who runs it: a token that
 // was handed over connects, a signed-in machine is left as it is, a
-// person at a terminal signs in, and anyone else signs up alone.
+// person at a terminal signs in, and anyone else signs up alone. Where
+// that last one cannot sign up, it signs in as it did before sign-ups.
 func TestStartPicksTheWayIn(t *testing.T) {
 	const token = "ONECLI_AGENT_TOKEN=" + testToken
 	for _, tc := range []struct {
@@ -104,6 +111,8 @@ func TestStartPicksTheWayIn(t *testing.T) {
 		never []string
 	}{
 		{name: "no terminal: signs up", want: "[signup]", never: []string{"[login]", "[connect]"}},
+		{name: "no terminal, an onecli from before sign-ups: signs in", env: []string{"STUB_BEFORE_SIGNUP=1"}, want: "[login]", never: []string{"[signup]"}},
+		{name: "no terminal, a OneCLI that takes no sign-ups: signs in", env: []string{"STUB_NO_SIGNUPS=1"}, want: "[login]", never: []string{"[connect]"}},
 		{name: "a terminal: signs in", terminal: true, args: []string{"--no-agent"}, want: "[login]", never: []string{"[signup]", "[connect]"}},
 		{name: "a terminal, no browser", terminal: true, args: []string{"--no-agent", "--no-open"}, want: "[login][--no-open]", never: []string{"[signup]"}},
 		{name: "a token: connects", env: []string{token}, want: "[connect][--from-env]", never: []string{"[login]", "[signup]", "[whoami]"}},
@@ -167,5 +176,67 @@ func TestStartRefusesAnOptionWithNoValue(t *testing.T) {
 		if err == nil || !strings.Contains(out, option+" needs a value") {
 			t.Fatalf("%s: %v\n%s", option, err, out)
 		}
+	}
+}
+
+// A run with no terminal tries the sign-up at a OneCLI that takes none,
+// says that nothing was made, and goes on to the sign-in under the same
+// step.
+func TestStartSignsInWhereTheOneCLITakesNoSignUps(t *testing.T) {
+	r := runStart(t, false, false, []string{"STUB_NO_SIGNUPS=1"})
+	if !r.called("[signup]") || !r.called("[login]") {
+		t.Fatalf("onecli was run with %q, want a sign-up and then a sign-in", r.calls)
+	}
+	for _, want := range []string{"This OneCLI takes no agent sign-ups, and no account was made.", "     Signing you in.", "3/3  Your agent does the rest"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("stdout lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	if n := strings.Count(r.stdout, "2/3"); n != 1 {
+		t.Errorf("the second step is numbered %d times:\n%s", n, r.stdout)
+	}
+}
+
+// --signup asks for a sign-up by name, so where none can be made the setup
+// stops and never signs in instead. With the newest release still from
+// before the signup command, it says that the one it needs is on its way.
+func TestStartSignupStopsWhereNoSignUpCanBeMade(t *testing.T) {
+	home, env := scriptHome(t, map[string][]byte{"install": installerOf(currentOnecli)})
+	out, err := runScript(t, append(env, "STUB_NO_SIGNUPS=1"), "start.sh", "--signup")
+	if err == nil || !strings.Contains(out, "the sign-up did not finish") {
+		t.Fatalf("err %v, output:\n%s", err, out)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(home, "calls")); strings.Contains(string(calls), "[login]") {
+		t.Fatalf("the setup signed in after a sign-up that was asked for by name:\n%s", calls)
+	}
+
+	_, env = scriptHome(t, map[string][]byte{"install": installerOf(currentOnecli)})
+	out, err = runScript(t, append(env, "STUB_BEFORE_SIGNUP=1"), "start.sh", "--signup")
+	want := "the newest release is onecli 3.16.0, and this setup needs a newer one that is still being published."
+	if err == nil || !strings.Contains(out, want) {
+		t.Fatalf("err %v, output:\n%s\nwant: %s", err, out, want)
+	}
+}
+
+// staleOnecli stands in for a release that has agent sessions and no
+// signup command.
+const staleOnecli = "#!/bin/sh\n[ \"$1\" = help ] && [ \"$2\" = signup ] && exit 1\n[ \"$1\" = signup ] && exit 1\necho \"onecli 3.15.0\"\nexit 0\n"
+
+// With --signup an onecli on the PATH from before the command is passed
+// over: the newest is installed, and that one signs up.
+func TestStartSignupPassesOverAnOnecliWithNoSignupCommand(t *testing.T) {
+	home, env := scriptHome(t, map[string][]byte{"install": installerOf(currentOnecli)})
+	stale := filepath.Join(t.TempDir(), "onecli")
+	if err := os.WriteFile(stale, []byte(staleOnecli), 0o700); err != nil { //nolint:gosec // a script the test runs
+		t.Fatal(err)
+	}
+	path := "PATH=" + filepath.Dir(stale) + ":" + strings.TrimPrefix(env[0], "PATH=")
+	out, err := runScript(t, append(env, path), "start.sh", "--signup")
+	if err != nil || !strings.Contains(out, "{\"status\":\"unclaimed\"}") {
+		t.Fatalf("err %v, output:\n%s", err, out)
+	}
+	installed := filepath.Join(home, ".local", "bin", "onecli")
+	if !strings.Contains(out, "onecli 3.16.0 installed to "+installed) || !strings.Contains(out, installed+" exec -- <command>") {
+		t.Fatalf("the setup did not go on with the onecli it installed:\n%s", out)
 	}
 }

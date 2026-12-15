@@ -16,6 +16,9 @@ set -e
 # with --signup, it signs this machine up by itself (onecli signup): an
 # account a person claims later with a link. It asks nothing and never
 # waits for anyone. With ONECLI_AGENT_TOKEN set, it connects with that token.
+# Where a run with no terminal cannot sign up (a OneCLI that takes no agent
+# sign-ups, an onecli from before the command), it prints the sign-in link
+# for a person, as it did before sign-ups.
 #
 # It installs no server. To run your own OneCLI in Docker, see
 # https://onecli.sh/install.
@@ -59,7 +62,8 @@ usage() {
 Usage: curl -fsSL https://onecli.sh/start | sh [-s -- OPTIONS]
 
   (no option)        Install onecli and sign in to OneCLI (onecli.sh).
-                     With no terminal attached: sign up with no person
+                     With no terminal attached: sign up with no person,
+                     or print the sign-in link where that cannot be done
   --api-host URL     Sign in to a OneCLI server of your own
   --no-open          Print the sign-in link, do not open a browser
   --no-agent         Do not offer to start an agent, only print the prompt
@@ -80,18 +84,24 @@ Examples:
 EOF
 }
 
-# find_onecli prints the first onecli on the PATH or where the installer
-# puts it that has the commands the quickstart uses, or nothing. The test
-# is `onecli help sessions`: it fails on an onecli with no sessions command.
-# (`onecli sessions --help` does not: an onecli that does not know the
+# has_command says whether the onecli at $1 has the command $2. The test is
+# `onecli help <command>`: it fails on an onecli with no such command.
+# (`onecli <command> --help` does not: an onecli that does not know the
 # command prints its own help and succeeds.)
+has_command() {
+  "$1" help "$2" >/dev/null 2>&1
+}
+
+# find_onecli prints the first onecli on the PATH or where the installer
+# puts it that has the commands this setup uses, or nothing: sessions, which
+# the quickstart uses, and with --signup the newer signup as well.
 find_onecli() {
   for _bin in "$(command -v onecli)" /usr/local/bin/onecli "$HOME/.local/bin/onecli"; do
     [ -x "$_bin" ] || continue
-    if "$_bin" help sessions >/dev/null 2>&1; then
-      echo "$_bin"
-      return
-    fi
+    has_command "$_bin" sessions || continue
+    [ "$WAY" != signup ] || has_command "$_bin" signup || continue
+    echo "$_bin"
+    return
   done
 }
 
@@ -302,8 +312,8 @@ main() {
       fail "could not install onecli. Try: curl -fsSL $CLI_INSTALL_URL | sh"
     ONECLI=$(find_onecli)
     if [ -z "$ONECLI" ]; then
-      # It runs, and it has no sessions command: the installer took the
-      # newest release, and the one this setup needs is not out yet.
+      # It runs, and it lacks a command this setup uses: the installer took
+      # the newest release, and the one this setup needs is not out yet.
       for _bin in /usr/local/bin/onecli "$HOME/.local/bin/onecli"; do
         _found=$("$_bin" --version 2>/dev/null) || continue
         fail "the newest release is $_found, and this setup needs a newer one that is still being published. Run this again in a few minutes."
@@ -339,20 +349,40 @@ main() {
   echo ""
   ME=""
   [ "$WAY" = signup ] || ME=$(signed_in_email)
+  # With no terminal, an onecli from before the signup command signs in
+  # through a browser, as this setup did before sign-ups.
+  if [ "$WAY" = unattended ] && ! has_command "$ONECLI" signup; then
+    WAY=login
+  fi
+  # The number before the sign-in step, blank when a sign-up was tried first.
+  STEP="2/3"
   if [ -z "$ME" ] && [ "$WAY" != login ]; then
     # Nobody is here to sign in. onecli signup asks nothing and waits for
     # nobody. On a machine that signed up before it shows that account.
     say "2/3  Signing this machine up. Nobody is asked: a person claims the"
     say "     account later, with the link in the answer."
     echo ""
+    SIGNUP=0
     "$ONECLI" signup ${SERVICES:+--services "$SERVICES"} ${EMAIL:+--email "$EMAIL"} \
-      ${USE_ONLY:+--use-only} ${NAME:+--name "$NAME"} >&3 ||
-      fail "the sign-up did not finish. With your person here, run: $CMD login"
-    WAY=signup
-  elif [ -n "$ME" ]; then
+      ${USE_ONLY:+--use-only} ${NAME:+--name "$NAME"} >&3 || SIGNUP=$?
+    case "$WAY:$SIGNUP" in
+      *:0) WAY=signup ;;
+      unattended:3)
+        # onecli signup exits 3 at a OneCLI that takes no agent sign-ups,
+        # and has made nothing. Nobody asked for a sign-up by name, so the
+        # setup goes on as it did before sign-ups.
+        echo ""
+        say "     This OneCLI takes no agent sign-ups, and no account was made."
+        WAY=login
+        STEP="   "
+        ;;
+      *) fail "the sign-up did not finish. With your person here, run: $CMD login" ;;
+    esac
+  fi
+  if [ -n "$ME" ]; then
     say "2/3  You are signed in as $ME."
-  else
-    say "2/3  Signing you in. In your browser: sign in, or create your free"
+  elif [ "$WAY" = login ]; then
+    say "$STEP  Signing you in. In your browser: sign in, or create your free"
     say "     account, check the code, then approve this machine."
     echo ""
     "$ONECLI" login ${NO_OPEN:+--no-open} || fail "sign-in did not finish. Run this setup again to retry."
