@@ -1,0 +1,131 @@
+package auth
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// signupFile holds what this machine keeps of the sign-up it made with
+// 'onecli signup'. It goes with the sign-in: a new sign-in and a sign-out
+// remove it.
+const signupFile = "signup.json"
+
+// Signup is this machine's own record of the account it signed up for.
+// The server forgets an unclaimed account at its end, so the record is
+// what says afterwards that there was one. ClaimURL is a secret: it is
+// what the agent hands to its person, and nobody else.
+type Signup struct {
+	// API and TokenID say whose record this is: the API the account was
+	// made at, and the id inside its device key (never the key).
+	API     string `json:"api"`
+	TokenID string `json:"tokenId"`
+
+	ClaimURL  string    `json:"claimUrl"`
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	// VaultID is the vault the key worked in when the record was last
+	// written: the unclaimed account's until the claim is learned.
+	VaultID string `json:"vaultId"`
+	// Claimed says the claim was learned: the device and the vault stored
+	// here are the person's.
+	Claimed bool `json:"claimed,omitempty"`
+
+	// Said is the state the agent was last told, and SaidAt when. A
+	// state is told once, then at most every half hour until the claim.
+	Said   string    `json:"said,omitempty"`
+	SaidAt time.Time `json:"saidAt,omitzero"`
+	// Connected are the asked services the agent was told are connected.
+	Connected []string `json:"connected,omitempty"`
+}
+
+// String hides the claim link from %v and %s.
+func (s Signup) String() string {
+	return fmt.Sprintf("sign-up{key:%s said:%s claimed:%t}", s.TokenID, s.Said, s.Claimed)
+}
+
+// GoString hides the claim link from %#v.
+func (s Signup) GoString() string { return s.String() }
+
+// ReadSignup returns the stored record of a sign-up, if there is one that
+// can be read. The file is written whole, so no lock is taken.
+func (s *Store) ReadSignup() (Signup, bool) {
+	data, err := s.readFile(signupFile)
+	if err != nil || data == "" {
+		return Signup{}, false
+	}
+	var rec Signup
+	if json.Unmarshal([]byte(data), &rec) != nil {
+		return Signup{}, false
+	}
+	return rec, true
+}
+
+// SaveSignup stores rec over any record stored before.
+func (s *Store) SaveSignup(rec Signup) error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.writeSignup(rec)
+}
+
+// UpdateSignup changes the stored record of the sign-up whose key has the
+// id tokenID. Reading it and writing it back is one step, across
+// processes too: two commands that change it at once both keep their
+// change. With no such record stored, nothing is written.
+func (s *Store) UpdateSignup(tokenID string, change func(*Signup)) error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	rec, ok := s.ReadSignup()
+	if !ok || rec.TokenID != tokenID {
+		return nil
+	}
+	change(&rec)
+	return s.writeSignup(rec)
+}
+
+// ForgetSignup removes the stored record of a sign-up. The sign-in stays.
+func (s *Store) ForgetSignup() error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.remove(signupFile)
+}
+
+// writeSignup writes the record whole. Called with the lock held.
+func (s *Store) writeSignup(rec Signup) error {
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding the %s file: %w", signupFile, err)
+	}
+	if err := s.writeFile(s.dir, signupFile, data); err != nil {
+		return fmt.Errorf("writing the %s file: %w", signupFile, err)
+	}
+	return nil
+}
+
+// MoveDevice records that the device key key now belongs to the device
+// id: a claim moved it to a device of the person who claimed. With
+// another key stored meanwhile, nothing is written.
+func (s *Store) MoveDevice(key, id string) error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	in, _, err := s.read()
+	if err != nil || in.DeviceKey != key || in.DeviceID == id {
+		return nil
+	}
+	if err := s.writeFile(s.dir, deviceFile, []byte(id)); err != nil {
+		return fmt.Errorf("writing the %s file: %w", deviceFile, err)
+	}
+	return nil
+}

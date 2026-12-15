@@ -74,6 +74,10 @@ type Session struct {
 	Gateway   Gateway   `json:"gateway"`
 	// CAPEM is the gateway's certificate, fetched once when started.
 	CAPEM string `json:"caPem"`
+	// ServicesSyncedAt is when the session was last given every service
+	// of its vault: when it started, or when a command last checked what
+	// the vault gained since.
+	ServicesSyncedAt time.Time `json:"servicesSyncedAt,omitzero"`
 }
 
 // String hides the token from %v and %s.
@@ -205,17 +209,47 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, start func(context.Co
 // refused. A session another command already put in its place is
 // kept.
 func (s *Store) Drop(k Key, token string) error {
+	return s.change(func(f *file) bool {
+		n := len(f.Sessions)
+		f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
+		return len(f.Sessions) != n
+	})
+}
+
+// Forget removes k's stored session whatever token it holds, and with it
+// every reference remembered for its vault: the vault is gone, or no
+// longer the key's.
+func (s *Store) Forget(k Key) error {
+	return s.change(func(f *file) bool {
+		n := len(f.Sessions)
+		f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool { return o.Key == k })
+		return len(f.Sessions) != n
+	})
+}
+
+// Synced records that k's stored session with token was checked against
+// the services of its vault at the time at.
+func (s *Store) Synced(k Key, token string, at time.Time) error {
+	return s.change(func(f *file) bool {
+		i := slices.IndexFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
+		if i < 0 {
+			return false
+		}
+		f.Sessions[i].ServicesSyncedAt = at
+		return true
+	})
+}
+
+// change reads the stored sessions, applies fn and writes them back when
+// fn reports a change, all under the lock.
+func (s *Store) change(fn func(*file) bool) error {
 	unlock, err := s.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	f := s.read()
-	n := len(f.Sessions)
-	f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool {
-		return o.Key == k && o.Token == token
-	})
-	if len(f.Sessions) == n {
+	if !fn(&f) {
 		return nil
 	}
 	return s.write(f)

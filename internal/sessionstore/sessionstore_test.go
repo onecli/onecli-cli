@@ -372,3 +372,53 @@ func TestTheFolderIsMadePrivate(t *testing.T) {
 		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
 	}
 }
+
+// Forget removes a vault's session whatever its token, with what was
+// remembered for the vault. Another vault's stays.
+func TestForgetRemovesTheSessionAndItsAliases(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	gone, kept := Key{API: "a", TokenID: "t", Vault: "vlt_old"}, Key{API: "a", TokenID: "t", Vault: "vlt_new"}
+	for k, alias := range map[Key]string{gone: Implicit, kept: "team"} {
+		if _, err := st.Get(t.Context(), k, Options{Alias: alias}, starter(&n, session(k.Vault, time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Forget(gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Lookup(gone); ok {
+		t.Fatal("the session was kept")
+	}
+	if _, ok := st.VaultOf("a", "t", Implicit); ok {
+		t.Fatal("the vault is still remembered")
+	}
+	if e, ok := st.VaultOf("a", "t", "team"); !ok || e.VaultID != "vlt_new" {
+		t.Fatalf("the other vault's session: %v, %t", e, ok)
+	}
+}
+
+// Synced records when a session was checked against its vault, for the
+// session that holds the token only.
+func TestSyncedRecordsTheTimeOfTheSessionWithTheToken(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	sess, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := st.Synced(k, "oc_agent_another", at); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.IsZero() {
+		t.Fatalf("another token's check was recorded: %v", got.ServicesSyncedAt)
+	}
+	if err := st.Synced(k, sess.Token, at); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(at) {
+		t.Fatalf("recorded %v, want %v", got.ServicesSyncedAt, at)
+	}
+}
