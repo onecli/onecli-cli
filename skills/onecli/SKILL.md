@@ -47,11 +47,11 @@ onecli status                            # the account, the link and the code, a
   your person that message as it is. The link is for them alone: put it
   in no log, no file and no other chat. The claim page shows the code, and
   it must be the one you were given.
-- Your person claims by signing in or signing up the normal way. The
-  account then joins their organization, and the page walks them through
-  connecting what you asked for. Pass `--email` only with an address your
-  person gave you: then only that address can claim, and OneCLI sends it
-  one mail.
+- Your person claims by signing in or signing up the normal way. This
+  machine then joins their organization as one of their devices, and what
+  you asked for is listed for them to connect. Pass `--email` only with an
+  address your person gave you: then only that address can claim, and
+  OneCLI sends it one mail.
 - Before the claim only `onecli exec` works, and only the Test key's host
   is reached. Any other call is answered with `claim_required` (403):
   nothing was sent. `onecli connect` and `onecli run` answer

@@ -158,8 +158,8 @@ func newSignupCmd(f *Factory) *cobra.Command {
 password, no browser, no question. It is unclaimed: an account of its own
 with one vault and the Test key, which lasts 7 days. Your person claims
 it with the link this prints, signing in or signing up the normal way.
-That approves this machine into their own organization, and the page
-walks them through connecting what you asked for.
+That approves this machine into their own organization as one of their
+devices, where what you asked for is listed for them to connect.
 
 It stores a device key in ~/.onecli/credentials (device-key, mode 0600)
 and never prints it. The key only starts agent sessions until the claim.
