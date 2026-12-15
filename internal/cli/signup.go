@@ -299,7 +299,7 @@ func (f *Factory) signedInAnotherWay() string {
 }
 
 // errNoAgentSignups is the failure of a sign-up at a OneCLI that takes
-// none: an older server, a self-hosted one, or one with it switched off.
+// none: an older server or a self-hosted one.
 func errNoAgentSignups(host string) error {
 	return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
 		msg:    "the OneCLI at " + output.Clean(host) + " takes no agent sign-ups",

@@ -547,8 +547,8 @@ func TestSignupOnASignedInMachineMakesNothing(t *testing.T) {
 }
 
 // A OneCLI that takes no agent sign-ups is said in plain words, with the
-// other way in: an older server, one with it switched off, and one whose
-// route answers 404.
+// other way in: an older server, a self-hosted one, and one whose route
+// answers 404.
 func TestSignupWhereNoneAreTaken(t *testing.T) {
 	for name, set := range map[string]func(h *harness){
 		"an older server": func(h *harness) {
@@ -556,7 +556,7 @@ func TestSignupWhereNoneAreTaken(t *testing.T) {
 				writeJSON(w, 200, map[string]any{"origins": map[string]any{"external": "https://app.example.com"}})
 			})
 		},
-		"switched off": func(h *harness) {
+		"a self-hosted server": func(h *harness) {
 			h.api.on("GET /v1/instance", func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, 200, map[string]any{"capabilities": map[string]any{"agentSignUps": false}})
 			})

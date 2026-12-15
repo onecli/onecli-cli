@@ -20,7 +20,7 @@ type Instance struct {
 	Capabilities InstanceCapabilities `json:"capabilities"`
 }
 
-// InstanceCapabilities are the features a server has switched on.
+// InstanceCapabilities are the features a server's build has.
 // AgentSignUps is false for a server from before agent sign-ups.
 type InstanceCapabilities struct {
 	AgentSignUps bool `json:"agentSignUps"`
