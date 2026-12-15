@@ -203,9 +203,10 @@ func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) [
 	return suppressUndiciProxyWarning(env)
 }
 
-// envLookup is key's value in env, the first one as getenv reads it, or "".
+// envLookup is key's value in env as the command gets it, or "". exec.Cmd
+// keeps the last of a name set more than once, so this reads the last.
 func envLookup(env []string, key string) string {
-	for _, kv := range env {
+	for _, kv := range slices.Backward(env) {
 		if value, ok := strings.CutPrefix(kv, key+"="); ok {
 			return value
 		}
