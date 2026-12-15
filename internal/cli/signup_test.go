@@ -1192,6 +1192,65 @@ func TestTheClaimIsLearnedOnce(t *testing.T) {
 	}
 }
 
+// A claim learned while another terminal signed in leaves that sign-in as
+// it is: its key, its device, and the vault saved for it. The vault of
+// the claim belongs to this sign-up, and is saved only while this
+// sign-up is the one stored.
+func TestAClaimLearnedLateLeavesANewerSignInAlone(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	store := signupStore(t)
+	other := auth.SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}
+	// The other terminal signs in and picks its vault while the answer
+	// that tells of the claim is on its way.
+	s.onRead = func(int) {
+		if _, _, err := store.Replace(other, "https://onecli.example.com"); err != nil {
+			t.Error(err)
+		}
+		if err := config.SetConfigValue("vault", "Staging"); err != nil {
+			t.Error(err)
+		}
+	}
+	h.ok("whoami")
+	if got := config.DefaultVault(); got != "Staging" {
+		t.Fatalf("the vault saved for the newer sign-in is now %q", got)
+	}
+	if in, host, err := store.Read(); err != nil || in != other || host != "https://onecli.example.com" {
+		t.Fatalf("stored %v at %q, %v", in, host, err)
+	}
+}
+
+// A command that learns late that the server keeps only the device
+// forgets its own record, never the record of a sign-up another terminal
+// made since: that one holds the claim link of an account nobody claimed
+// yet.
+func TestARecordForgottenLateLeavesANewerSignUpItsOwn(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	h.ok("whoami")
+	store := signupStore(t)
+	newer := auth.Signup{API: h.api.srv.URL, TokenID: sessionstore.TokenID(signupKeyNext), ClaimURL: testClaimURL, Code: testCode,
+		ExpiresAt: time.Now().Add(7 * 24 * time.Hour), VaultID: "vlt_n"}
+	// The other terminal signs up while the answer that the server keeps
+	// only the device is on its way.
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
+		was, _, err := store.Read()
+		if err == nil {
+			err = store.StoreSignup(was, auth.SignIn{DeviceKey: signupKeyNext, DeviceID: "dev_n"}, h.api.srv.URL, newer, func() {})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		notFound(w)
+	})
+	h.ok("whoami")
+	if rec, ok := store.ReadSignup(); !ok || rec.TokenID != newer.TokenID || rec.ClaimURL != testClaimURL {
+		t.Fatalf("the record of the newer sign-up is %v, %v", rec, ok)
+	}
+}
+
 // Before the claim connect and run are refused, with the command that
 // works, and start nothing. A token handed over is not the sign-up's.
 func TestConnectAndRunWaitForTheClaim(t *testing.T) {

@@ -248,7 +248,7 @@ func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 	case h.rec.Claimed && api.IsStatus(err, http.StatusNotFound):
 		// The server keeps a claimed sign-up for a while, then only the
 		// device: this is a sign-in like any other now.
-		return nil, h.store.ForgetSignup()
+		return nil, h.store.ForgetSignup(h.rec.TokenID)
 	case err != nil:
 		return nil, err
 	default:
@@ -308,13 +308,25 @@ func (h *signupHere) read(s api.Signup) signupOut {
 //     a command would go on extending a session nobody can use.
 //
 // The record is marked last: a step that failed is done again by the
-// next command, and each step can be done twice.
+// next command, and each step can be done twice. The vault is saved in
+// the step that marks it, which runs only while this sign-up is the one
+// stored: a sign-in another command stored since keeps the vault saved
+// for it.
 func (h *signupHere) learnClaim(s api.Signup) error {
-	if err := errors.Join(h.leaveUnclaimedVault(s.Device.ID), config.SetConfigValue("vault", s.VaultID)); err != nil {
+	if err := h.leaveUnclaimedVault(s.Device.ID); err != nil {
+		return err
+	}
+	var vaultErr error
+	err := h.store.UpdateSignup(h.rec.TokenID, func(r *auth.Signup) {
+		if vaultErr = config.SetConfigValue("vault", s.VaultID); vaultErr == nil {
+			r.Claimed, r.VaultID = true, s.VaultID
+		}
+	})
+	if err = errors.Join(vaultErr, err); err != nil {
 		return err
 	}
 	h.rec.Claimed, h.rec.VaultID = true, s.VaultID
-	return h.store.UpdateSignup(h.rec.TokenID, func(r *auth.Signup) { r.Claimed, r.VaultID = true, s.VaultID })
+	return nil
 }
 
 // leaveUnclaimedVault stores that this machine's key belongs to the
@@ -338,7 +350,7 @@ func (h *signupHere) learnOldClaim(deviceID string) error {
 	if err := h.leaveUnclaimedVault(deviceID); err != nil {
 		return err
 	}
-	return h.store.ForgetSignup()
+	return h.store.ForgetSignup(h.rec.TokenID)
 }
 
 // tell says the reminder line on stderr and records what the agent was

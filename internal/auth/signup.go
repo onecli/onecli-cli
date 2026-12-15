@@ -107,7 +107,9 @@ func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup, replaced
 // UpdateSignup changes the stored record of the sign-up whose key has the
 // id tokenID. Reading it and writing it back is one step, across
 // processes too: two commands that change it at once both keep their
-// change. With no such record stored, nothing is written.
+// change. With no such record stored, nothing is written and change does
+// not run: a sign-in stored since replaced it. So change may also save,
+// with file work only, what belongs to this sign-up alone.
 func (s *Store) UpdateSignup(tokenID string, change func(*Signup)) error {
 	release, err := s.lock()
 	if err != nil {
@@ -122,13 +124,18 @@ func (s *Store) UpdateSignup(tokenID string, change func(*Signup)) error {
 	return s.writeSignup(rec)
 }
 
-// ForgetSignup removes the stored record of a sign-up. The sign-in stays.
-func (s *Store) ForgetSignup() error {
+// ForgetSignup removes the stored record of the sign-up whose key has the
+// id tokenID. The sign-in stays. The record of a sign-up stored since is
+// left: it holds that one's claim link.
+func (s *Store) ForgetSignup(tokenID string) error {
 	release, err := s.lock()
 	if err != nil {
 		return err
 	}
 	defer release()
+	if rec, ok := s.ReadSignup(); !ok || rec.TokenID != tokenID {
+		return nil
+	}
 	return s.remove(signupFile)
 }
 

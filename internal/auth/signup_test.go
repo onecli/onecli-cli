@@ -50,12 +50,6 @@ func TestSignupRecordIsPrivateAndReadBack(t *testing.T) {
 	if text := fmt.Sprintf("%v %+v %#v", got, got, got); strings.Contains(text, "SECRET") {
 		t.Fatalf("the claim link is shown: %s", text)
 	}
-	if err := s.ForgetSignup(); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := s.ReadSignup(); ok {
-		t.Fatal("the record was kept")
-	}
 }
 
 // Commands that change the record at the same moment all keep their
@@ -204,6 +198,29 @@ func TestStoreSignupLeavesNothingWhenAWriteFails(t *testing.T) {
 		if _, _, err := s.Read(); !errors.Is(err, ErrNotSignedIn) {
 			t.Fatalf("%s: Read = %v, want no sign-in", failing, err)
 		}
+	}
+}
+
+// The record goes only for the sign-up it is of. A command that learns
+// late that its sign-up is over leaves the record of one stored since,
+// which holds that one's claim link.
+func TestForgetSignupLeavesTheRecordOfAnotherSignup(t *testing.T) {
+	s := NewStore(t.TempDir())
+	signUp(t, s)
+	if err := s.ForgetSignup("def"); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := s.ReadSignup(); !ok || rec.ClaimURL != testSignup().ClaimURL {
+		t.Fatalf("the record of another sign-up was removed: %v, %v", rec, ok)
+	}
+	if err := s.ForgetSignup(testSignup().TokenID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.ReadSignup(); ok {
+		t.Fatal("the record is kept")
+	}
+	if in, _, err := s.Read(); err != nil || in != testSignedUp {
+		t.Fatalf("stored %v, %v", in, err)
 	}
 }
 
