@@ -991,6 +991,26 @@ func TestAnAccountNobodyClaimedIsSaidToHaveEnded(t *testing.T) {
 	}
 }
 
+// An account that ended does not hide a session held here: status shows
+// the session whose token this place holds, as it does on any machine,
+// and still says that the account ended.
+func TestAnEndedAccountDoesNotBlockAHeldSession(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	s.end()
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(-time.Minute) })
+	t.Setenv("ONECLI_AGENT_TOKEN", testToken)
+	h.ok("status")
+	if got := h.object(); got["connected"] != true || got["token_source"] != "ONECLI_AGENT_TOKEN" || got["signup"] != nil {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	if !strings.Contains(h.stderr.String(), "so it ended. Run 'onecli signup' to start again") {
+		t.Fatalf("stderr: %s", h.stderr)
+	}
+	// Asked for the sign-in's own session, the ended account is the answer.
+	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "status", "--vault", "vlt_u")
+}
+
 // A machine that ran nothing for so long that the server kept only the
 // device of its claim still holds a key that works. It is not told the
 // account ended: it takes over the device, drops the vault that is gone,

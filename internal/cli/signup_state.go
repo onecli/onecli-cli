@@ -395,10 +395,10 @@ func (f *Factory) remindOfSignup(cmd *cobra.Command) {
 }
 
 // signupInFull is the sign-up of this machine for `status` and `whoami`,
-// with its reminder said, or nil with none. An account that ended is the
-// command's failure: its key works nowhere, so there is nothing else to
-// show. A question the server did not answer is left out: the command's
-// own call says what is wrong.
+// with its reminder said, or nil with none. An account that ended is an
+// error: its key works nowhere, so a command that needs the key has
+// nothing else to show. A question the server did not answer is left
+// out: the command's own call says what is wrong.
 func (f *Factory) signupInFull(ctx context.Context) (*signupOut, error) {
 	h, ok := f.signupHere()
 	if !ok {
