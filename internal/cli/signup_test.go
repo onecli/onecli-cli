@@ -1329,6 +1329,32 @@ func TestTheReminderIsSaidEveryHalfHourAndOnEachChange(t *testing.T) {
 	}
 }
 
+// A reminder records when it spoke, never what is connected: only a
+// command that shows the services records them as told. The list another
+// command stored while a reminder was asking is kept, so the next wait
+// does not tell of that service again.
+func TestAReminderKeepsTheServicesAnotherCommandReported(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--services", "github")
+	store, tokenID := signupStore(t), record(t).TokenID
+	s.change(func(a *api.Signup) { a.Services[0].State = api.SignupServiceConnected })
+	// A reminder is due. While it asks, status in another terminal shows
+	// the service and records it.
+	changeRecord(t, func(r *auth.Signup) { r.SaidAt = time.Now().Add(-31 * time.Minute) })
+	s.onRead = func(int) {
+		if err := store.UpdateSignup(tokenID, func(r *auth.Signup) { r.Connected = []string{"github"} }); err != nil {
+			t.Error(err)
+		}
+	}
+	h.ok("exec", "--", "true")
+	if !strings.Contains(h.stderr.String(), "onecli: this OneCLI account waits") {
+		t.Fatalf("the reminder was not said: %s", h.stderr)
+	}
+	if got := record(t).Connected; !slices.Equal(got, []string{"github"}) {
+		t.Fatalf("the reminder put the connected services back to %q", got)
+	}
+}
+
 // agedSession makes the shared session look checked d ago.
 func agedSession(t *testing.T, d time.Duration) {
 	t.Helper()

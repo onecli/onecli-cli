@@ -377,9 +377,14 @@ func (h *signupHere) tell(look *signupLook, full bool) {
 	}
 	told := h.rec
 	// A record that cannot be written costs one more reminder, never the
-	// command.
+	// command. What is connected is written only by the command that
+	// showed it: the list another command stored since this one read the
+	// record is not put back to the one read here.
 	_ = h.store.UpdateSignup(told.TokenID, func(r *auth.Signup) {
-		r.Said, r.SaidAt, r.Connected = told.Said, told.SaidAt, told.Connected
+		r.Said, r.SaidAt = told.Said, told.SaidAt
+		if full {
+			r.Connected = told.Connected
+		}
 	})
 }
 
