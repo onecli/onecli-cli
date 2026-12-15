@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -681,6 +682,34 @@ func TestSignupKeepsASignInStoredWhileItRan(t *testing.T) {
 	}
 	if deletes := h.api.callsTo("DELETE /v2/signups/me"); len(deletes) != 1 || deletes[0].Auth != "Bearer "+signupKeyCanary {
 		t.Fatalf("the account nobody holds was not deleted: %+v", deletes)
+	}
+}
+
+// A run whose environment keys could not be read back is not a machine
+// with no sign-in: signup makes nothing, asks the server nothing and
+// leaves what is stored, as every other command does.
+func TestSignupMakesNothingWhenTheRunLostItsKeys(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	stored, host, _ := signupStore(t).Read()
+	rec := record(t)
+	// Such a run holds no key, and never reads the stored one.
+	h.deviceKey = ""
+	t.Cleanup(func() { config.TakeKeysFromEnv(nil, nil) })
+	config.TakeKeysFromEnv(nil, errors.New("nothing was handed over"))
+	calls := len(h.api.allCalls())
+	for _, args := range [][]string{{"signup"}, {"signup", "--dry-run"}, {"signup", "--new", "--services", "github"}} {
+		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
+		if !strings.Contains(e.Error, "could not be read back") || e.Action != "run the command again" {
+			t.Fatalf("%v: %+v", args, e)
+		}
+	}
+	if got := len(h.api.allCalls()); got != calls {
+		t.Fatalf("the server was asked %d times", got-calls)
+	}
+	now, nowHost, err := signupStore(t).Read()
+	if err != nil || now != stored || nowHost != host || fmt.Sprintf("%#v", record(t)) != fmt.Sprintf("%#v", rec) || record(t).ClaimURL != rec.ClaimURL {
+		t.Fatalf("stored %v at %q, %v, record %#v", now, nowHost, err, record(t))
 	}
 }
 

@@ -239,6 +239,11 @@ func (o *signupOptions) run(ctx context.Context) error {
 	}
 	h, mine := f.signupHere()
 	if !mine {
+		// A run that was handed a key and lost it is not a machine with no
+		// sign-in: nothing is made for it.
+		if config.EnvKeysLost() != "" {
+			return f.notSignedIn()
+		}
 		if msg := f.signedInAnotherWay(); msg != "" {
 			return f.Printer().Print(signedInResult{Status: "signed_in", Message: msg, Next: []string{"onecli whoami"}}, signedInView)
 		}
