@@ -434,7 +434,18 @@ func envNames(cfg *api.GatewayConfig, withCA bool) []string {
 		names = append(names, caTrustKeys...)
 		names = append(names, "PGSSLROOTCERT")
 	}
+	names = append(names, gitAndGHNames()...)
 	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// gitAndGHNames are the names childEnv sets for git and gh, as a command
+// started from this environment gets them.
+func gitAndGHNames() []string {
+	names := []string{sessionenv.GHTokenVar}
+	for _, kv := range sessionenv.GitConfigPairs(os.Getenv) {
+		names = append(names, kv[0])
+	}
 	return names
 }
 

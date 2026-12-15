@@ -54,7 +54,7 @@ func TestRunWithTheSessionHeldHere(t *testing.T) {
 			for _, n := range payload["env_injected"].([]any) {
 				names = append(names, n.(string))
 			}
-			for _, want := range []string{"HTTPS_PROXY", "SSL_CERT_FILE"} {
+			for _, want := range []string{"HTTPS_PROXY", "SSL_CERT_FILE", "GH_TOKEN", "ONECLI_GIT_CONFIG_AT", "GIT_CONFIG_COUNT"} {
 				if !slices.Contains(names, want) {
 					t.Fatalf("env_injected = %v lacks %s", names, want)
 				}

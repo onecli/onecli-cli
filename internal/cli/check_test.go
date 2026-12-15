@@ -109,10 +109,10 @@ func TestCheckServiceID(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		args []string
-		want any // the body's serviceId, nil when it has none
+		want string // the body's serviceId, "" when it has none
 		bad  bool
 	}{
-		{name: "not given: no serviceId", want: nil},
+		{name: "not given: no serviceId"},
 		{name: "given: sent", args: []string{"--service-id", "svc_1"}, want: "svc_1"},
 		{name: "a slash", args: []string{"--service-id", "svc/1"}, bad: true},
 		{name: "longer than 64", args: []string{"--service-id", strings.Repeat("a", 65)}, bad: true},
@@ -134,9 +134,9 @@ func TestCheckServiceID(t *testing.T) {
 			if len(calls) != 1 {
 				t.Fatalf("calls = %+v", calls)
 			}
-			got, has := calls[0].Body["serviceId"]
-			if (tc.want == nil && has) || (tc.want != nil && got != tc.want) {
-				t.Fatalf("body = %v, want serviceId %v", calls[0].Body, tc.want)
+			got, has := calls[0].Body["serviceId"].(string)
+			if has != (tc.want != "") || got != tc.want {
+				t.Fatalf("body = %v, want serviceId %q", calls[0].Body, tc.want)
 			}
 		})
 	}
