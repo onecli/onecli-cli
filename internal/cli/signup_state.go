@@ -356,6 +356,8 @@ func (h *signupHere) tell(look *signupLook, full bool) {
 		h.rec.Connected = look.out.connected()
 	}
 	told := h.rec
+	// A record that cannot be written costs one more reminder, never the
+	// command.
 	_ = h.store.UpdateSignup(told.TokenID, func(r *auth.Signup) {
 		r.Said, r.SaidAt, r.Connected = told.Said, told.SaidAt, told.Connected
 	})

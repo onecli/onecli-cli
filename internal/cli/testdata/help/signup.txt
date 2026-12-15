@@ -52,8 +52,8 @@ Flags:
       --new                 Delete the unclaimed account this machine has,
                             and start over
       --no-proof            Do not run the proof
-      --services services   What you need: app ids of the catalogue or
-                            hosts, comma-separated services
+      --services services   The services you need, comma-separated: app
+                            ids of the catalogue or hosts
       --use-only            After the claim this machine only starts agent
                             sessions, and manages nothing
       --wait                Then wait for the first change, as 'onecli

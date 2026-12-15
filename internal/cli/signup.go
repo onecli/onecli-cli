@@ -201,7 +201,7 @@ With your person here, 'onecli login' signs in at once instead.`,
 		},
 	}
 	fl := cmd.Flags()
-	fl.StringSliceVar(&o.Services, "services", nil, "What you need: app ids of the catalogue or hosts, comma-separated `services`")
+	fl.StringSliceVar(&o.Services, "services", nil, "The `services` you need, comma-separated: app ids of the catalogue or hosts")
 	fl.StringVar(&o.Email, "email", "", "Your person's `address`: only it can claim, and it gets one mail")
 	fl.BoolVar(&o.UseOnly, "use-only", false, "After the claim this machine only starts agent sessions, and manages nothing")
 	fl.StringVar(&o.Name, "name", "", "This machine's `name` on the claim page (unset: its hostname)")
@@ -394,6 +394,7 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 		err = store.SaveSignup(rec)
 	}
 	if err != nil {
+		// Half a sign-in must not stay. The failure told is the one above.
 		_, _ = store.Remove(in)
 		return nil, &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
