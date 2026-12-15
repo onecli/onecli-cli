@@ -164,24 +164,26 @@ func TestSessionsCreatePrintsTheTokenOnce(t *testing.T) {
 			}
 		})
 	}
-	// A person reads the token once with the next steps: the CLI's connect,
-	// the variables, and the setup command for a place with no onecli.
+	// A person reads the token once with lines to paste: the variables and
+	// the setup command for a place with no onecli, or the CLI's connect.
 	t.Run("a person reads it once with what to do next", func(t *testing.T) {
 		h := ownerHarness(t).terminal()
 		h.ok("sessions", "create", "--vault", "Team", "--services", "all")
 		out := h.stdout.String()
 		for _, want := range []string{
-			"onecli connect --token -",
-			sessionenv.TokenVar + "=<token>",
-			"With no onecli there, set both in its environment, then run this there once:",
-			sessionenv.SetupCommand,
+			"Its token, shown only now:\n  " + sessionCanary + "\n",
+			"\n  export " + sessionenv.APIHostVar + "=" + h.api.srv.URL + " " + sessionenv.TokenVar + "=" + sessionCanary + "\n" +
+				"Then run this there once:\n  " + sessionenv.SetupCommand + "\n",
+			"\n  " + sessionenv.APIHostVar + "=" + h.api.srv.URL + " onecli connect --token -",
+			"Anyone who holds the token can use the session's services until it ends.",
 		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("stdout lacks %q:\n%s", want, out)
 			}
 		}
-		if strings.Count(out, sessionCanary) != 1 {
-			t.Fatalf("the token is not printed exactly once:\n%s", out)
+		// The token itself, then the line that sets it, and nowhere else.
+		if strings.Count(out, sessionCanary) != 2 || strings.Contains(h.stderr.String(), sessionCanary) {
+			t.Fatalf("the token is not printed in just its two lines:\n%s", out)
 		}
 	})
 	t.Run("only the token, for a script", func(t *testing.T) {
