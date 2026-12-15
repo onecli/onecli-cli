@@ -55,6 +55,8 @@ type fakeSignups struct {
 	added            []string
 	// rateLimited makes a sign-up answer 429.
 	rateLimited bool
+	// onSignup, when set, runs while a sign-up is being made.
+	onSignup func()
 	// onRead, when set, runs before each read of the sign-up, with the
 	// number of the read (from 1).
 	onRead func(n int)
@@ -126,6 +128,9 @@ func signupHarness(t *testing.T) (*harness, *fakeSignups) {
 			w.Header().Set("Retry-After", "300")
 			writeV2Error(w, 429, "rate_limited", "Too many sign-ups came from this address.")
 			return
+		}
+		if s.onSignup != nil {
+			s.onSignup()
 		}
 		s.made++
 		s.key = signupKeyCanary
@@ -646,6 +651,34 @@ func TestSignupRefusesAnAnswerItCannotStore(t *testing.T) {
 	h.mustNotContain(signupKeyCanary)
 	if _, _, err := signupStore(t).Read(); err == nil || len(h.api.callsTo("DELETE /v2/signups/me")) != 1 {
 		t.Fatalf("stored: %v, deletes: %d", err, len(h.api.callsTo("DELETE /v2/signups/me")))
+	}
+}
+
+// A sign-in another terminal stored while the sign-up was being made is
+// left as it is: the account just made is deleted, and nothing of it is
+// stored.
+func TestSignupKeepsASignInStoredWhileItRan(t *testing.T) {
+	h, s := signupHarness(t)
+	other := auth.SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}
+	s.onSignup = func() {
+		if _, _, err := signupStore(t).Replace(other, "https://onecli.example.com"); err != nil {
+			t.Error(err)
+		}
+	}
+	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "signup", "--no-proof")
+	if !strings.Contains(e.Error, "another sign-in was stored") || !strings.Contains(e.Action, "onecli whoami") {
+		t.Fatalf("error %+v", e)
+	}
+	h.mustNotContain(signupKeyCanary, testClaimURL)
+	in, host, err := signupStore(t).Read()
+	if err != nil || in != other || host != "https://onecli.example.com" {
+		t.Fatalf("stored %v at %q, %v", in, host, err)
+	}
+	if _, ok := signupStore(t).ReadSignup(); ok {
+		t.Fatal("the record of the deleted account was stored")
+	}
+	if deletes := h.api.callsTo("DELETE /v2/signups/me"); len(deletes) != 1 || deletes[0].Auth != "Bearer "+signupKeyCanary {
+		t.Fatalf("the account nobody holds was not deleted: %+v", deletes)
 	}
 }
 

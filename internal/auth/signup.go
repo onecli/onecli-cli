@@ -62,13 +62,33 @@ func (s *Store) ReadSignup() (Signup, bool) {
 	return rec, true
 }
 
-// SaveSignup stores rec over any record stored before.
-func (s *Store) SaveSignup(rec Signup) error {
+// ErrSignInChanged is returned when the stored sign-in is no longer the
+// one the caller read: another command stored or removed one meanwhile.
+var ErrSignInChanged = errors.New("the stored sign-in changed")
+
+// StoreSignup stores the sign-in in that a sign-up made at apiHost, with
+// its record rec, in place of the sign-in was: the one the caller read
+// before it asked the server, empty for none. The check and both writes
+// are one step, across processes too, so a key is never stored beside
+// the record of another sign-up. When what is stored is no longer was,
+// nothing is written and the error is ErrSignInChanged: that sign-in is
+// live, and is not this caller's to replace.
+func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup) error {
 	release, err := s.lock()
 	if err != nil {
 		return err
 	}
 	defer release()
+	now, _, err := s.read()
+	switch {
+	case err != nil && !errors.Is(err, ErrNotSignedIn):
+		return err
+	case now != was:
+		return ErrSignInChanged
+	}
+	if err := s.save(in, apiHost); err != nil {
+		return err
+	}
 	return s.writeSignup(rec)
 }
 

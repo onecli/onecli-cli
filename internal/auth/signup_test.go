@@ -17,6 +17,21 @@ func testSignup() Signup {
 		Code: "KTRM-DQWX", ExpiresAt: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC), VaultID: "vlt_u"}
 }
 
+// testSignedUp is the sign-in testSignup is the record of.
+var testSignedUp = SignIn{DeviceKey: "oc_device_abc_one", DeviceID: "dev_1"}
+
+// signUp stores testSignedUp and its record over whatever s holds.
+func signUp(t *testing.T, s *Store) {
+	t.Helper()
+	was, _, err := s.Read()
+	if err != nil && !errors.Is(err, ErrNotSignedIn) {
+		t.Fatal(err)
+	}
+	if err := s.StoreSignup(was, testSignedUp, testSignup().API, testSignup()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The record is kept for its owner alone, and read back as it was.
 func TestSignupRecordIsPrivateAndReadBack(t *testing.T) {
 	dir := t.TempDir()
@@ -24,9 +39,7 @@ func TestSignupRecordIsPrivateAndReadBack(t *testing.T) {
 	if _, ok := s.ReadSignup(); ok {
 		t.Fatal("a record was read from an empty folder")
 	}
-	if err := s.SaveSignup(testSignup()); err != nil {
-		t.Fatal(err)
-	}
+	signUp(t, s)
 	got, ok := s.ReadSignup()
 	if !ok || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", testSignup()) || got.ClaimURL != testSignup().ClaimURL || !got.ExpiresAt.Equal(testSignup().ExpiresAt) {
 		t.Fatalf("read %#v, %t", got, ok)
@@ -49,9 +62,7 @@ func TestSignupRecordIsPrivateAndReadBack(t *testing.T) {
 // change, and one for another key's record changes nothing.
 func TestSignupRecordChangesDoNotOverwriteEachOther(t *testing.T) {
 	s := NewStore(t.TempDir())
-	if err := s.SaveSignup(testSignup()); err != nil {
-		t.Fatal(err)
-	}
+	signUp(t, s)
 	var wg sync.WaitGroup
 	for i := range 20 {
 		wg.Go(func() {
@@ -72,26 +83,66 @@ func TestSignupRecordChangesDoNotOverwriteEachOther(t *testing.T) {
 // sign-out remove it.
 func TestSignupRecordGoesWithItsSignIn(t *testing.T) {
 	s := NewStore(t.TempDir())
-	first := SignIn{DeviceKey: "oc_device_abc_one", DeviceID: "dev_1"}
 	for name, replace := range map[string]func() error{
 		"a new sign-in": func() error {
 			_, _, err := s.Replace(SignIn{APIKey: "oc_key_x_two"}, "https://api.example.com")
 			return err
 		},
-		"a sign-out": func() error { _, err := s.Remove(first); return err },
+		"a sign-out": func() error { _, err := s.Remove(testSignedUp); return err },
 	} {
-		if _, _, err := s.Replace(first, "https://api.example.com"); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.SaveSignup(testSignup()); err != nil {
-			t.Fatal(err)
-		}
+		signUp(t, s)
 		if err := replace(); err != nil {
 			t.Fatal(err)
 		}
 		if _, ok := s.ReadSignup(); ok {
 			t.Errorf("%s kept the record", name)
 		}
+	}
+}
+
+// A sign-up's key and its record are stored as one step, in place of the
+// sign-in the caller read. Of sign-ups that finish at the same moment one
+// is stored, whole, and the others are told the sign-in changed. So is
+// one that read a sign-in another command replaced since.
+func TestStoreSignupNeverPairsAKeyWithAnotherRecord(t *testing.T) {
+	s := NewStore(t.TempDir())
+	const n = 20
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			rec := testSignup()
+			rec.TokenID = fmt.Sprintf("id%d", i)
+			in := SignIn{DeviceKey: "oc_device_" + rec.TokenID + "_one", DeviceID: "dev_1"}
+			errs[i] = NewStore(s.dir).StoreSignup(SignIn{}, in, rec.API, rec)
+		})
+	}
+	wg.Wait()
+	stored := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			stored++
+		case !errors.Is(err, ErrSignInChanged):
+			t.Fatal(err)
+		}
+	}
+	in, _, err := s.Read()
+	rec, ok := s.ReadSignup()
+	if stored != 1 || err != nil || !ok || in.DeviceKey != "oc_device_"+rec.TokenID+"_one" {
+		t.Fatalf("%d stored, the key %v beside the record of %q, %v", stored, in, rec.TokenID, err)
+	}
+
+	later := SignIn{APIKey: "oc_key_x_two"}
+	if _, _, err := s.Replace(later, "https://two.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StoreSignup(in, testSignedUp, testSignup().API, testSignup()); !errors.Is(err, ErrSignInChanged) {
+		t.Fatalf("a sign-up over a sign-in stored since: %v", err)
+	}
+	now, host, err := s.Read()
+	if _, ok := s.ReadSignup(); ok || err != nil || now != later || host != "https://two.example.com" {
+		t.Fatalf("stored %v at %q with a record %t, %v", now, host, ok, err)
 	}
 }
 

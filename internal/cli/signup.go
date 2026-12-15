@@ -372,9 +372,11 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 }
 
 // store checks what the server handed over and stores it: the device key
-// and its device as a sign-in stores them, then the sign-up's record. The
-// sign-in that was stored is replaced: it is this machine's earlier
-// sign-up, which is over. The sessions its commands shared go with it.
+// and its device as a sign-in stores them, with the sign-up's record, in
+// one step. The sign-in this run read at its start is replaced: it is
+// none, or this machine's earlier sign-up, which is over. The sessions
+// its commands shared go with it. A sign-in another command stored since
+// is not replaced: the sign-up fails, and the caller deletes its account.
 func (o *signupOptions) store(ctx context.Context, store *auth.Store, host string, got api.CreatedSignup) (*signupHere, error) {
 	f := o.f
 	tokenID := sessionstore.TokenID(got.DeviceKey)
@@ -389,9 +391,12 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	}
 	in := auth.SignIn{DeviceKey: got.DeviceKey, DeviceID: got.Device.ID}
 	rec := auth.Signup{API: host, TokenID: tokenID, ClaimURL: got.ClaimURL, Code: got.Code, ExpiresAt: ends, VaultID: got.VaultID}
-	old, oldHost, err := store.Replace(in, host)
-	if err == nil {
-		err = store.SaveSignup(rec)
+	was := f.storedSignIn()
+	err := store.StoreSignup(was.in, in, host, rec)
+	if errors.Is(err, auth.ErrSignInChanged) {
+		return nil, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict, cause: err,
+			msg:    "another sign-in was stored on this machine while this sign-up ran, so the new account was not kept",
+			action: "see how this machine is signed in now: 'onecli whoami'"}
 	}
 	if err != nil {
 		// Half a sign-in must not stay. The failure told is the one above.
@@ -400,8 +405,8 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
 			action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli signup' again"}
 	}
-	if !old.Empty() {
-		f.endStoredSessions(ctx, sessionEnders(old, oldHost))
+	if !was.in.Empty() {
+		f.endStoredSessions(ctx, sessionEnders(was.in, was.host))
 	}
 	return &signupHere{f: f, store: store, key: got.DeviceKey, rec: rec}, nil
 }
