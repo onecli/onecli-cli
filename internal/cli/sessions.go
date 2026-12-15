@@ -242,7 +242,13 @@ type createSessionOptions struct {
 }
 
 // startedSessionView shows the token once, with how to use it.
-var startedSessionView = output.Message(func(s startedSessionOut, st output.Style) string {
+var startedSessionView = output.Message(startedSessionText)
+
+// startedSessionText is the view's text. The lines to paste name the API
+// unquoted, so they are given only for an address that is plain enough
+// for a shell (sessionenv.ValidAPIHost). Any other address is said, never
+// put in a line to run.
+func startedSessionText(s startedSessionOut, st output.Style) string {
 	var b strings.Builder
 	ends := "until someone ends it"
 	if s.ExpiresAt != nil {
@@ -254,17 +260,23 @@ var startedSessionView = output.Message(func(s startedSessionOut, st output.Styl
 		b.WriteString(line + "\n")
 	}
 	b.WriteString("\n")
-	apiVar := sessionenv.APIHostVar + "=" + output.Clean(s.API)
+	api := output.Clean(s.API)
 	b.WriteString("Its token, shown only now:\n  " + st.Cyan(s.Token) + "\n\n")
-	b.WriteString("In a sandbox or a server with no onecli, set both in its environment:\n")
-	b.WriteString("  " + st.Cyan("export "+apiVar+" "+sessionenv.TokenVar+"="+s.Token) + "\n")
-	b.WriteString("Then run this there once:\n")
-	b.WriteString("  " + st.Cyan(sessionenv.SetupCommand) + "\n\n")
-	b.WriteString("Where onecli is installed, connect it instead:\n")
-	b.WriteString("  " + st.Cyan(apiVar+" onecli connect --token -") + st.Dim("   (reads the token from standard input)") + "\n\n")
+	if sessionenv.ValidAPIHost(api) {
+		apiVar := sessionenv.APIHostVar + "=" + api
+		b.WriteString("In a sandbox or a server with no onecli, set both in its environment:\n")
+		b.WriteString("  " + st.Cyan("export "+apiVar+" "+sessionenv.TokenVar+"="+s.Token) + "\n")
+		b.WriteString("Then run this there once:\n")
+		b.WriteString("  " + st.Cyan(sessionenv.SetupCommand) + "\n\n")
+		b.WriteString("Where onecli is installed, connect it instead:\n")
+		b.WriteString("  " + st.Cyan(apiVar+" onecli connect --token -") + st.Dim("   (reads the token from standard input)") + "\n\n")
+	} else {
+		b.WriteString("Where the agent runs, set " + sessionenv.TokenVar + " to it, and " +
+			sessionenv.APIHostVar + " to the API that issued it: " + quote(api) + "\n\n")
+	}
 	b.WriteString(st.Dim("Anyone who holds the token can use the session's services until it ends.") + "\n")
 	return b.String()
-})
+}
 
 func newSessionsCreateCmd(f *Factory) *cobra.Command {
 	o := &createSessionOptions{f: f}

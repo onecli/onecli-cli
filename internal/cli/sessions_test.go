@@ -7,6 +7,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -184,6 +185,23 @@ func TestSessionsCreatePrintsTheTokenOnce(t *testing.T) {
 		// The token itself, then the line that sets it, and nowhere else.
 		if strings.Count(out, sessionCanary) != 2 || strings.Contains(h.stderr.String(), sessionCanary) {
 			t.Fatalf("the token is not printed in just its two lines:\n%s", out)
+		}
+	})
+	// An API address a shell could read as code (here a command
+	// substitution) is said, never put in a line to paste and run.
+	t.Run("an API address too odd for a shell gets no line to paste", func(t *testing.T) {
+		out := startedSessionText(startedSessionOut{
+			sessionOut: sessionOut{ID: "ses_new", Name: "box", VaultID: "vlt_1"},
+			Token:      sessionCanary,
+			API:        "https://api.example.test/$(id)",
+		}, output.Style{})
+		if strings.Contains(out, "export ") || strings.Contains(out, "onecli connect") ||
+			strings.Contains(out, sessionenv.SetupCommand) {
+			t.Fatalf("a line to paste names an odd API:\n%s", out)
+		}
+		if !strings.Contains(out, `to the API that issued it: "https://api.example.test/$(id)"`) ||
+			strings.Count(out, sessionCanary) != 1 {
+			t.Fatalf("the token and the API are not said plainly:\n%s", out)
 		}
 	})
 	t.Run("only the token, for a script", func(t *testing.T) {
