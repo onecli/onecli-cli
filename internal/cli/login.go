@@ -47,6 +47,16 @@ type refOut struct {
 	Name string `json:"name"`
 }
 
+// loginNextSteps are what to try after any sign-in: each only starts
+// agent sessions, so every kind of sign-in can run them.
+const loginNextSteps = `
+Next:
+  onecli exec -- <command>                run one command through OneCLI
+  onecli run -- claude                    start an agent through OneCLI
+  onecli sessions create --services all   a session for a sandbox or a server,
+                                          prints its token once
+`
+
 var loginView = output.Message(func(r loginResult, st output.Style) string {
 	var text string
 	switch {
@@ -76,7 +86,7 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 	if r.PreviousKeyRevoked {
 		text += st.Dim("The device key stored here before is revoked.") + "\n"
 	}
-	return text
+	return text + st.Dim(loginNextSteps)
 })
 
 // signInLinkLife is how long the server keeps a browser sign-in's link:
