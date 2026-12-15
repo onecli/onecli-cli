@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -748,11 +749,10 @@ func TestWaitReturnsOnEachChange(t *testing.T) {
 		t.Fatalf("answer %s after %v", h.stdout, h.slept)
 	}
 
-	// Nothing new in time: the state, no change, exit 0. The last pause
-	// is what is left of the 12 seconds.
+	// Nothing new in time: the state, no change, exit 0. A third pause
+	// would end past the 12 seconds, so it is not started.
 	h.ok("wait", "--timeout", "12s")
-	if changes() != `[]` || len(h.slept) != 3 || !slices.Equal(h.slept[:2], []time.Duration{waitEvery, waitEvery}) ||
-		h.slept[2] > 2*time.Second || h.object()["status"] != "claimed" {
+	if changes() != `[]` || !slices.Equal(h.slept, []time.Duration{waitEvery, waitEvery}) || h.object()["status"] != "claimed" {
 		t.Fatalf("answer %s after %v", h.stdout, h.slept)
 	}
 
@@ -797,51 +797,74 @@ func TestWaitTellsOpenedInTheLastDay(t *testing.T) {
 	}
 }
 
-// --timeout is the longest wait takes: a pause the server asks for is cut
-// to the time left, the time an answer takes counts, and the wait ends
-// when the run is interrupted.
+// --timeout is the longest wait takes: an answer is waited for only as
+// long as time is left, a pause that would use up what is left is not
+// started, and the wait ends when the run is interrupted.
 func TestWaitEndsAtItsTimeout(t *testing.T) {
 	h, s := signupHarness(t)
 	signUp(t, h, s, "--no-proof")
-	slept := func() (total time.Duration) {
-		for _, d := range h.slept {
-			total += d
-		}
-		return total
-	}
-
-	// A server that asks for five minutes.
+	// The server answers the first asks of a wait, then as then says.
+	const hang = 5 * time.Second
 	var asked atomic.Int32
-	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
-		if asked.Add(1) == 1 {
-			w.Header().Set("Retry-After", "300")
-			writeV2Error(w, 429, "rate_limited", "Too many requests.")
-			return
+	serve := func(answers int32, then func(w http.ResponseWriter, r *http.Request)) {
+		asked.Store(0)
+		h.slept = nil
+		h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, r *http.Request) {
+			if asked.Add(1) > answers {
+				then(w, r)
+				return
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			writeJSON(w, 200, s.account)
+		})
+	}
+	silent := func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(hang):
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		writeJSON(w, 200, s.account)
-	})
-	h.ok("wait", "--timeout", "10s")
-	if got := slept(); got > 10*time.Second || h.object()["status"] != "unclaimed" {
-		t.Fatalf("wait --timeout 10s slept %v: %s", h.slept, h.stdout)
+	}
+	fiveMinutes := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "300")
+		writeV2Error(w, 429, "rate_limited", "Too many requests.")
 	}
 
-	// A server that takes its time: what is left to sleep is less.
-	const answer, timeout = 200 * time.Millisecond, 300 * time.Millisecond
-	h.slept = nil
-	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(answer)
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		writeJSON(w, 200, s.account)
-	})
-	h.ok("wait", "--timeout", timeout.String())
-	if got := slept(); got > timeout-answer {
-		t.Fatalf("wait slept %v after an answer that took %s of its %s", h.slept, answer, timeout)
+	// A server that never answers: the wait fails at its timeout, long
+	// before the client's own.
+	serve(0, silent)
+	start := time.Now()
+	if code := h.run("wait", "--timeout", "300ms"); code != exitcode.Error || !strings.Contains(h.stderr.String(), "did not answer in time") {
+		t.Fatalf("exit %d, stderr: %s", code, h.stderr)
+	}
+	if took := time.Since(start); took >= hang/2 {
+		t.Fatalf("wait --timeout 300ms took %s", took)
+	}
+
+	// It answered once, then went silent: the second ask has the second
+	// that is left after the pause, and the first answer is the wait's.
+	serve(1, silent)
+	start = time.Now()
+	h.ok("wait", "--timeout", "6s")
+	if took := time.Since(start); took >= hang/2 || !slices.Equal(h.slept, []time.Duration{waitEvery}) ||
+		h.object()["status"] != "unclaimed" || len(h.object()["changes"].([]any)) != 0 {
+		t.Fatalf("wait --timeout 6s took %s after %v: %s", took, h.slept, h.stdout)
+	}
+
+	// A server that asks for five minutes is not waited for past the
+	// timeout: the answer before it stands, and with none it is the error.
+	serve(1, fiveMinutes)
+	h.ok("wait", "--timeout", "20s")
+	if !slices.Equal(h.slept, []time.Duration{waitEvery}) || h.object()["status"] != "unclaimed" {
+		t.Fatalf("wait --timeout 20s slept %v: %s", h.slept, h.stdout)
+	}
+	serve(0, fiveMinutes)
+	if e := h.fails(exitcode.CodeRateLimited, exitcode.Error, "wait", "--timeout", "10s"); len(h.slept) != 0 {
+		t.Fatalf("slept %v before %+v", h.slept, e)
 	}
 
 	// An interrupt ends the pause it is in.
+	serve(math.MaxInt32, silent)
 	ctx, cancel := context.WithCancel(t.Context())
 	f, pausing, never := h.factory(), make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() { close(never) })

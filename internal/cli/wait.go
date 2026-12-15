@@ -81,23 +81,29 @@ on, so your next 'onecli exec' uses it.`,
 			return f.Printer().Print(waitResult{signupOut: look.out.withoutLink(), Changes: append([]string{}, look.changes...)}, waitView)
 		},
 	}
-	cmd.Flags().DurationVar(&timeout, "timeout", waitDefault, "How long to wait for a change")
+	cmd.Flags().DurationVar(&timeout, "timeout", waitDefault, "The longest to wait for a change")
 	return cmd
 }
 
 // waitForChange asks how the sign-up stands every waitEvery until
 // something changed since the agent was last told, nothing can change
 // any more, or timeout passed. A server that does not answer, or asks
-// for a pause, is asked again: its pause is cut to the time left. Once
-// the account is claimed, the sessions this machine's commands share
-// take on what their vaults gained.
+// for a pause, is asked again while time is left. timeout is the longest
+// it takes: an answer is waited for only as long as time is left, and a
+// pause that would use up what is left is not started. It then returns
+// the last answer it got, or with none the failure of the last ask.
+// Once the account is claimed, the sessions this machine's commands
+// share take on what their vaults gained.
 func (h *signupHere) waitForChange(ctx context.Context, timeout time.Duration) (*signupLook, error) {
 	// Time waited is the pauses and the time each answer took. The pauses
 	// are counted, not measured, so a test's sleep ends too.
 	var waited time.Duration
+	var last *signupLook
 	for {
 		asked := time.Now()
-		look, err := h.look(ctx)
+		inTime, cancel := context.WithTimeout(ctx, timeout-waited)
+		look, err := h.look(inTime)
+		cancel()
 		waited += time.Since(asked)
 		answered, _ := errors.AsType[*api.APIError](err)
 		switch {
@@ -108,19 +114,23 @@ func (h *signupHere) waitForChange(ctx context.Context, timeout time.Duration) (
 				msg: "the sign-up of this machine is over: it is signed in like any other now", action: "see 'onecli whoami'"}
 		case answered != nil && answered.StatusCode != http.StatusTooManyRequests:
 			return nil, ownerFail(err)
-		case err == nil && (len(look.changes) > 0 || look.out.settled() || waited >= timeout):
-			if look.out.claimed() {
-				h.f.followStoredVaults(ctx)
-			}
-			return look, nil
-		case err != nil && waited >= timeout:
-			return nil, err
+		case err == nil:
+			last = look
 		}
 		pause := waitEvery
 		if answered != nil {
 			pause = max(pause, time.Duration(answered.RetryAfter)*time.Second)
 		}
-		pause = min(pause, timeout-waited)
+		news := err == nil && (len(look.changes) > 0 || look.out.settled())
+		if news || pause >= timeout-waited {
+			if last == nil {
+				return nil, err
+			}
+			if last.out.claimed() {
+				h.f.followStoredVaults(ctx)
+			}
+			return last, nil
+		}
 		if err := h.f.sleep(ctx, pause); err != nil {
 			return nil, err
 		}

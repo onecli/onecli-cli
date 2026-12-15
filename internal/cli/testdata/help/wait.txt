@@ -21,7 +21,7 @@ Examples:
   onecli wait --fields status,changes
 
 Flags:
-      --timeout duration   How long to wait for a change (default 1m40s)
+      --timeout duration   The longest to wait for a change (default 1m40s)
 
 Global flags:
       --fields keys   Print only these JSON keys, comma-separated (implies
