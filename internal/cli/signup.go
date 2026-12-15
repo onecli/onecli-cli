@@ -14,6 +14,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -375,8 +376,9 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 // and its device as a sign-in stores them, with the sign-up's record, in
 // one step. The sign-in this run read at its start is replaced: it is
 // none, or this machine's earlier sign-up, which is over. The sessions
-// its commands shared go with it. A sign-in another command stored since
-// is not replaced: the sign-up fails, and the caller deletes its account.
+// its commands shared go with it, and so does the vault saved as its
+// default. A sign-in another command stored since is not replaced: the
+// sign-up fails, and the caller deletes its account.
 func (o *signupOptions) store(ctx context.Context, store *auth.Store, host string, got api.CreatedSignup) (*signupHere, error) {
 	f := o.f
 	tokenID := sessionstore.TokenID(got.DeviceKey)
@@ -407,6 +409,12 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	}
 	if !was.in.Empty() {
 		f.endStoredSessions(ctx, sessionEnders(was.in, was.host))
+	}
+	// The vault an earlier sign-in saved as the default is none of this
+	// account's. It has one vault, which a command finds by itself.
+	if err := config.UnsetConfigValue("vault"); err != nil {
+		f.Printer().Warn("the vault saved for an earlier sign-in could not be removed (" + err.Error() +
+			"). Remove it yourself: onecli vaults use --unset")
 	}
 	return &signupHere{f: f, store: store, key: got.DeviceKey, rec: rec}, nil
 }

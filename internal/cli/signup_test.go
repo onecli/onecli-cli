@@ -682,6 +682,25 @@ func TestSignupKeepsASignInStoredWhileItRan(t *testing.T) {
 	}
 }
 
+// A vault an earlier sign-in saved as the default is not a vault of the new
+// account: the sign-up removes it, so the next command finds the
+// account's own vault.
+func TestSignupRemovesTheVaultAnEarlierSignInSaved(t *testing.T) {
+	h, s := signupHarness(t)
+	if err := config.SetConfigValue("vault", "Production"); err != nil {
+		t.Fatal(err)
+	}
+	signUp(t, h, s)
+	h.ok("exec", "--", "true")
+	h.ok("status")
+	if got := config.DefaultVault(); got != "" {
+		t.Fatalf("the saved vault is still %q", got)
+	}
+	if starts := h.api.callsTo("POST /v2/agent-sessions"); len(starts) != 1 || starts[0].Body["vaultId"] != "vlt_u" {
+		t.Fatalf("sessions started: %+v", starts)
+	}
+}
+
 // wait returns on each change since the agent was last told: the link
 // opened, the claim, a service connected. With none in time it prints
 // the same state and still succeeds.
