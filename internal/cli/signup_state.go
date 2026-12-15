@@ -79,11 +79,14 @@ type signupServiceOut struct {
 // claimed reports whether a person claimed the account.
 func (s signupOut) claimed() bool { return s.Status == api.SignupClaimed }
 
+// endsSoonChange is the change that says the end is near.
+const endsSoonChange = "ends_soon"
+
 // said is the state as the record remembers it was told: the status, and
 // that the end is near.
 func (s signupOut) said() string {
 	if s.EndsSoon {
-		return s.Status + " ends_soon"
+		return s.Status + " " + endsSoonChange
 	}
 	return s.Status
 }
@@ -213,7 +216,7 @@ func (f *Factory) signupHere() (*signupHere, bool) {
 
 // signupLook is one look at the sign-up: how it stands now, and what
 // changed since the agent was last told. A change is the new state
-// (opened, claimed, expired, ends_soon), or connected:<service>.
+// (opened, claimed, expired), ends_soon, or connected:<service>.
 type signupLook struct {
 	out     signupOut
 	changes []string
@@ -258,9 +261,14 @@ func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 		}
 	}
 	look := &signupLook{out: out}
-	if said := out.said(); said != h.rec.Said {
-		// The news is the last word: the state, or that the end is near.
-		look.changes = append(look.changes, said[strings.LastIndexByte(said, ' ')+1:])
+	// The state and the warning are two pieces of news: either can change
+	// while the other stays as it was told.
+	told, toldSoon := strings.CutSuffix(h.rec.Said, " "+endsSoonChange)
+	if out.Status != told {
+		look.changes = append(look.changes, out.Status)
+	}
+	if out.EndsSoon && !toldSoon {
+		look.changes = append(look.changes, endsSoonChange)
 	}
 	for _, name := range out.connected() {
 		if !slices.Contains(h.rec.Connected, name) {

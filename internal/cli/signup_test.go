@@ -763,6 +763,37 @@ func TestWaitReturnsOnEachChange(t *testing.T) {
 	}
 }
 
+// The state and the warning that the end is near are two pieces of news:
+// a link opened in the last day is told as opened, and the warning is
+// told once.
+func TestWaitTellsOpenedInTheLastDay(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	changes := func() string {
+		h.ok("wait")
+		data, _ := json.Marshal(h.object()["changes"])
+		return string(data)
+	}
+	opened := func(a *api.Signup) { a.OpenedAt = new("2026-12-16T08:00:00Z") }
+
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(12 * time.Hour) })
+	if got := changes(); got != `["ends_soon"]` {
+		t.Fatalf("the last day began: %s", got)
+	}
+	s.change(opened)
+	if got := changes(); got != `["opened"]` || h.object()["status"] != "opened" || h.object()["ends_soon"] != true {
+		t.Fatalf("the link was opened in the last day: %s", h.stdout)
+	}
+
+	// Both between two looks: both are told, the state first.
+	signUp(t, h, s, "--new", "--no-proof")
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(12 * time.Hour) })
+	s.change(opened)
+	if got := changes(); got != `["opened","ends_soon"]` {
+		t.Fatalf("opened as the last day began: %s", got)
+	}
+}
+
 func TestWaitRefusals(t *testing.T) {
 	h, _ := signupHarness(t)
 	e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "wait")
