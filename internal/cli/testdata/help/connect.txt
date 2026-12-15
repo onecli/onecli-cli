@@ -72,6 +72,8 @@ Flags:
       --name name           The session's name (unset: the server picks one)
       --no-expiry           With your sign-in: the session lasts until
                             someone ends it
+      --no-open             Open no browser. connect never opens one: it
+                            prints the link, so this changes nothing
       --no-profile          Do not add the line that reads agent.env to
                             your shell profile
       --services services   With your sign-in: only these services,

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -57,7 +58,21 @@ const (
 	// keepAliveEvery is how often a run's forwarder looks at its session's
 	// end, to move it forward before it runs low.
 	keepAliveEvery = time.Minute
+	// followVaultEvery is how often, at most, a command checks what the
+	// vault of the shared session gained. A check on every command would
+	// put a call in front of each 'onecli exec'. With this, a service a
+	// person connects works within seconds, and commands run back to back
+	// stay as fast as they were.
+	followVaultEvery = 20 * time.Second
+	// followVaultAdds is how many services one check gives a session at
+	// a time.
+	followVaultAdds = 8
 )
+
+// followVaultTimeout bounds one such check, with every call it makes: it
+// runs before a command that is ready, and must not hold it up for long.
+// Tests shorten it.
+var followVaultTimeout = 5 * time.Second
 
 // addSessionVaultFlag adds the optional --vault of an agent command.
 func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
@@ -65,7 +80,11 @@ func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
 }
 
 // actionSignIn is the next step when this place has no way in at all.
-const actionSignIn = "sign in: 'onecli login'; or ask your person for an agent session: 'onecli connect'"
+const actionSignIn = "sign in: " + actionLoginOrSignup + "; or ask your person for an agent session: 'onecli connect'"
+
+// actionLoginOrSignup names both ways to an account, by whether a person
+// is here to approve in a browser.
+const actionLoginOrSignup = "'onecli login' when your person is here, 'onecli signup' when they are not"
 
 // sessionWay is how an agent command reaches its agent session.
 type sessionWay int
@@ -339,11 +358,11 @@ func (s *sessionSource) Refused(u localproxy.Upstream) bool {
 	switch {
 	case err != nil:
 	case got.Status == "ended" && during:
-		s.drop(bad.Token)
+		s.drop(ctx, bad.Token)
 		s.stop("onecli: the agent session on vault " + output.Clean(s.label()) + " was ended: run the command again to start a new one")
 		return false
 	}
-	s.drop(bad.Token)
+	s.drop(ctx, bad.Token)
 	if _, err := s.renewLocked(ctx, bad.Token); err != nil {
 		if !s.fail(err) {
 			// Not the sign-in (the network, say): try again later.
@@ -363,9 +382,9 @@ func sessionRefused(err error) bool {
 
 // drop forgets a session's token in the cache commands share. Called with
 // s.mu held.
-func (s *sessionSource) drop(token string) {
+func (s *sessionSource) drop(ctx context.Context, token string) {
 	if s.store != nil {
-		_ = s.store.Drop(s.id(), token)
+		_ = s.store.Drop(ctx, s.id(), token)
 	}
 }
 
@@ -489,11 +508,139 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 	sess := sessionstore.Session{
 		SessionID: got.ID, VaultID: s.vaultID, VaultName: s.vaultName, Token: got.Token,
 		ExpiresAt: expires, Gateway: sessionstore.Gateway(got.Gateway), CAPEM: string(pem),
+		ServicesSyncedAt: time.Now(),
+		SeenServices:     mapRows(got.Services, func(sv api.SessionService) string { return sv.ID }),
 	}
 	if err := sess.Check(); err != nil {
 		return sessionstore.Session{}, err
 	}
 	return sess, nil
+}
+
+// followVault gives the shared session sess the services its vault gained
+// since the session started: a session lists the services its vault had
+// then, so one a person connects later would not be used. Only a session
+// the commands of a sign-in share is followed, which is always for all of
+// its vault's services. A run's own session, one for chosen services and
+// one handed over as a token stay as they are. It is checked at most
+// every followVaultEvery, unless always is set. Nothing here fails the
+// command, and a check that failed counts as one: the next is due after
+// followVaultEvery like any other, so a server that refuses the reads is
+// not asked by every command. The whole check ends after
+// followVaultTimeout, done or not, its wait for the stored sessions
+// included: another command holds them while it starts a session.
+//
+// Gained is not the same as lacking: a service a person took out of the
+// session is in the vault and not in the session too, and must stay out.
+// So the stored session remembers the vault's services it was checked
+// against (SeenServices), and only one that is not among them is given.
+// Commands that check at once take turns, each on what the one before
+// stored: one that works from an older list would give the session a
+// service again that a person took out since.
+func (s *sessionSource) followVault(ctx context.Context, sess sessionstore.Session, always bool) {
+	due := func(checked time.Time) bool { return always || time.Since(checked) >= followVaultEvery }
+	if s.store == nil || s.services != nil || !due(sess.ServicesSyncedAt) {
+		return
+	}
+	client := api.New(s.api, s.key)
+	ctx, cancel := context.WithTimeout(ctx, followVaultTimeout)
+	defer cancel()
+	_ = s.store.Follow(ctx, sess.Key, sess.Token, func(stored sessionstore.Session) (time.Time, []string) {
+		if !due(stored.ServicesSyncedAt) {
+			// A command that ran with this one has checked.
+			return time.Time{}, nil
+		}
+		at := time.Now()
+		return at, giveGained(ctx, client, stored)
+	})
+}
+
+// giveGained gives sess the services of its vault it has not seen, and
+// returns the ones it has seen now: nil when the vault could not be read.
+// A service the server refuses is one a session cannot have, and counts as
+// seen. One whose add got no answer does not: the next check tries again.
+// The adds go out together, followVaultAdds at a time, so one the server
+// is slow to answer does not use up the time of the others.
+func giveGained(ctx context.Context, client *api.Client, sess sessionstore.Session) []string {
+	vault, err := client.Services(ctx, sess.VaultID)
+	if err != nil {
+		return nil
+	}
+	seen := sess.SeenServices
+	if len(seen) == 0 {
+		has, err := client.Session(ctx, sess.SessionID)
+		if err != nil {
+			return nil
+		}
+		seen = seenAtStart(has, vault)
+	}
+	known := make([]bool, len(vault))
+	var adds sync.WaitGroup
+	free := make(chan struct{}, followVaultAdds)
+	for i, sv := range vault {
+		if known[i] = slices.Contains(seen, sv.ID); known[i] {
+			continue
+		}
+		adds.Go(func() {
+			free <- struct{}{}
+			defer func() { <-free }()
+			known[i] = answered(client.AddSessionService(ctx, sess.SessionID, sv.ID))
+		})
+	}
+	adds.Wait()
+	now := make([]string, 0, len(vault))
+	for i, sv := range vault {
+		if known[i] {
+			now = append(now, sv.ID)
+		}
+	}
+	return now
+}
+
+// seenAtStart is what a session with nothing remembered has seen of its
+// vault: the services it holds, and the ones that are older than it. It
+// was started with all its vault had, so an older one it lacks was taken
+// out of it. A session started by an older onecli is read this way, and
+// one whose start listed no services.
+func seenAtStart(sess api.AgentSession, vault []api.Service) []string {
+	seen := mapRows(sess.Services, func(sv api.SessionService) string { return sv.ID })
+	started, err := time.Parse(time.RFC3339, sess.CreatedAt)
+	if err != nil {
+		return seen
+	}
+	for _, sv := range vault {
+		if made, err := time.Parse(time.RFC3339, sv.CreatedAt); err == nil && !made.After(started) {
+			seen = append(seen, sv.ID)
+		}
+	}
+	return seen
+}
+
+// answered reports whether the server answered a call for good: it did
+// what was asked, or refused it. No answer, a 429 and a 5xx are not that.
+func answered(err error) bool {
+	e, ok := errors.AsType[*api.APIError](err)
+	return err == nil || (ok && e.StatusCode < http.StatusInternalServerError && e.StatusCode != http.StatusTooManyRequests)
+}
+
+// followStoredVaults is followVault, now, for every session the commands
+// of this sign-in share. It starts none.
+func (f *Factory) followStoredVaults(ctx context.Context) {
+	key, err := f.starterKey()
+	if err != nil {
+		return
+	}
+	dir, err := config.CredentialsDir()
+	if err != nil {
+		return
+	}
+	store := sessionstore.NewStore(dir)
+	apiHost, tokenID := f.APIHost(), sessionstore.TokenID(key)
+	for _, sess := range store.All() {
+		if sess.TokenID == tokenID && sameAPI(sess.API, apiHost) {
+			(&sessionSource{f: f, key: key, api: sess.API, store: store}).followVault(ctx, sess, true)
+		}
+	}
 }
 
 // issueNameTaken is the detail of the 409 a server from before session
@@ -706,8 +853,10 @@ func endsItself(ctx context.Context, apiHost, token string) bool {
 
 // openSession resolves the vault the person means and returns its session
 // source with a current session: from the cache when one is fresh (no
-// network call), else extended or started. It says on stderr which vault is used.
-func (f *Factory) openSession(ctx context.Context, vaultFlag string) (*sessionSource, sessionstore.Session, error) {
+// network call), else extended or started. It says on stderr which vault
+// is used. The session then takes on what its vault gained (followVault):
+// at most every followVaultEvery, or now with followNow.
+func (f *Factory) openSession(ctx context.Context, vaultFlag string, followNow bool) (*sessionSource, sessionstore.Session, error) {
 	src, err := f.sessionSourceFor(ctx, vaultFlag)
 	if err != nil {
 		return nil, sessionstore.Session{}, err
@@ -717,6 +866,7 @@ func (f *Factory) openSession(ctx context.Context, vaultFlag string) (*sessionSo
 		return nil, sessionstore.Session{}, err
 	}
 	f.Printer().Stderr(usingVault(sess.VaultName, src.folder))
+	src.followVault(ctx, sess, followNow)
 	return src, sess, nil
 }
 

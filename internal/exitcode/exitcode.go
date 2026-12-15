@@ -25,6 +25,9 @@ const (
 	CodeNotFound      = "NOT_FOUND"
 	CodeConflict      = "CONFLICT"
 	CodeForbidden     = "FORBIDDEN"
+	// CodeClaimRequired marks a command that waits for a person to claim
+	// the account this machine signed up for.
+	CodeClaimRequired = "CLAIM_REQUIRED"
 	// CodeValidation marks input the CLI or the server refused (422).
 	CodeValidation = "VALIDATION_ERROR"
 	// CodeUsage marks a command line that does not parse: an unknown

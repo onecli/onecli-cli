@@ -115,6 +115,7 @@ For another service, ask whoever can manage your session to add it.`,
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, jcode, opencode, openclaw (unset: guessed)")
 	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "How long to wait for your person when asking them")
+	fl.Bool("no-open", false, "Open no browser. connect never opens one: it prints the link, so this changes nothing")
 	fl.BoolVar(&o.NoProfile, "no-profile", false, "Do not add the line that reads agent.env to your shell profile")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would be sent and written, without doing it")
 	cmd.MarkFlagsMutuallyExclusive("token", "from-env", "vault")
@@ -196,6 +197,11 @@ func (o *connectOptions) run(ctx context.Context) error {
 	// outright, and with none the refusal is the sign-in's own.
 	held := o.Token != "" || o.FromEnv
 	signIn := !held && (o.Vault != "" || f.hasSignIn())
+	if signIn {
+		if err := f.claimRequired("connect"); err != nil {
+			return err
+		}
+	}
 	if !signIn && (len(o.Services) > 0 || len(o.Sources) > 0 || o.Life.set()) {
 		if held {
 			return validationErr("--services, --sources, --for and --no-expiry do not go with a token you already hold: its session has them already")

@@ -89,7 +89,7 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault string) err
 	if len(rawURL) > 8192 {
 		return validationErr("invalid url: longer than 8192 characters")
 	}
-	a, err := f.sessionAccessFor(ctx, vault)
+	a, err := f.sessionAccessFor(ctx, vault, false)
 	if err != nil {
 		return err
 	}

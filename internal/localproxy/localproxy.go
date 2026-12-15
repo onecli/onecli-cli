@@ -98,11 +98,16 @@ type Server struct {
 	// Accepted, when set, hears that the gateway took u's credential: an
 	// answer came back that was not a 407.
 	Accepted func(u Upstream)
-	// Throttled, when set, hears that the gateway refuses every call from
-	// this address for a while (429 with its decision "throttled"), and
-	// for how long when it said: 0 when it did not. The answer still goes
-	// to the command as it came.
+	// Throttled, when set, hears that the gateway refused to open a tunnel
+	// because it blocks this address for a while (429 with its decision
+	// "throttled"), and for how long when it said: 0 when it did not. The
+	// answer still goes to the command as it came.
 	Throttled func(wait time.Duration)
+	// ClaimRequired, when set, hears that the gateway refused to open a
+	// tunnel because the session's account is not claimed yet (403 with
+	// its decision "claim_required"). The command sees only the status
+	// of a refused CONNECT, never the gateway's reason.
+	ClaimRequired func()
 	// Password, when set, must come with each request as the Basic
 	// Proxy-Authorization of Username. Empty: no password is asked.
 	Password string
@@ -198,9 +203,16 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		return
 	}
-	if s.Throttled != nil && statusOf(head) == http.StatusTooManyRequests {
-		if wait, ok := throttled(head); ok {
+	// Only a refused CONNECT is told about: the command sees just its
+	// status. A plain request's answer carries the gateway's own words to
+	// the command, and its 429 may be a rule's rate limit, which the
+	// gateway marks "throttled" as well.
+	if req.Method == http.MethodConnect {
+		switch decision, wait := decided(head); {
+		case s.Throttled != nil && decision == decisionThrottled && statusOf(head) == http.StatusTooManyRequests:
 			s.Throttled(wait)
+		case s.ClaimRequired != nil && decision == decisionClaimRequired:
+			s.ClaimRequired()
 		}
 	}
 	if s.Accepted != nil && statusOf(head) != http.StatusProxyAuthRequired {
@@ -327,20 +339,30 @@ func statusOf(head []byte) int {
 // decisionHeader is where the gateway names what it decided for a call.
 const decisionHeader = "X-Onecli-Decision"
 
-// throttled reports whether an answer head is the gateway's own block of
-// this address, and the wait its Retry-After gives. A 429 of a rule's
-// rate limit, or of the upstream, is not one.
-func throttled(head []byte) (time.Duration, bool) {
+// What the gateway names in decisionHeader when it answers a call itself.
+const (
+	// decisionThrottled: the gateway answers 429 itself. On a CONNECT that
+	// is its block of this address for a while. The upstream's own 429
+	// carries no decision.
+	decisionThrottled = "throttled"
+	// decisionClaimRequired: the session's account waits for a person to
+	// claim it, and the call would have gone out with no credential.
+	decisionClaimRequired = "claim_required"
+)
+
+// decided is what the gateway says it decided in an answer head, "" when
+// the answer is not its own, and the wait its Retry-After gives.
+func decided(head []byte) (string, time.Duration) {
 	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(head)))
 	if _, err := tp.ReadLine(); err != nil {
-		return 0, false
+		return "", 0
 	}
 	h, err := tp.ReadMIMEHeader()
-	if err != nil || h.Get(decisionHeader) != "throttled" {
-		return 0, false
+	if err != nil {
+		return "", 0
 	}
 	secs, _ := strconv.Atoi(h.Get("Retry-After"))
-	return time.Duration(max(secs, 0)) * time.Second, true
+	return h.Get(decisionHeader), time.Duration(max(secs, 0)) * time.Second
 }
 
 // authorized reports whether req carries the password, when one is set,

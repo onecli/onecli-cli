@@ -7,27 +7,32 @@ import (
 	"testing"
 )
 
-// The setup scripts take only an onecli that has the sessions command, and
-// they ask it with `onecli help sessions`. That must succeed here. It is
+// The setup scripts take only an onecli that has the commands they use, and
+// they ask it with `onecli help <command>`. That must succeed here for
+// sessions, and for the signup that start.sh asks of with --signup. It is
 // the form that fails on an onecli from before the command: `onecli
 // sessions --help` does not, because an onecli that does not know a command
 // prints its own help and succeeds.
 func TestTheSetupScriptsProbeIsACommandThisOnecliHas(t *testing.T) {
-	h := newHarness(t)
-	h.ok("help", "sessions")
-	if !strings.Contains(h.stdout.String(), "onecli sessions") {
-		t.Fatalf("help sessions printed:\n%s", h.stdout)
+	for _, command := range []string{"sessions", "signup"} {
+		h := newHarness(t)
+		h.ok("help", command)
+		if !strings.Contains(h.stdout.String(), "onecli "+command) {
+			t.Fatalf("help %s printed:\n%s", command, h.stdout)
+		}
 	}
-	for file, probe := range map[string]string{
-		"start.sh":  `"$_bin" help sessions`,
-		"start.ps1": `@('help', 'sessions')`,
+	for file, probes := range map[string][]string{
+		"start.sh":  {`"$1" help "$2"`, `has_command "$_bin" sessions`, `has_command "$_bin" signup`},
+		"start.ps1": {`@('help', 'sessions')`},
 	} {
 		text, err := os.ReadFile(filepath.Join("..", "..", "scripts", file))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(text), probe) {
-			t.Errorf("%s does not ask with %s", file, probe)
+		for _, probe := range probes {
+			if !strings.Contains(string(text), probe) {
+				t.Errorf("%s does not ask with %s", file, probe)
+			}
 		}
 		for _, old := range []string{`sessions --help >`, `@('sessions', '--help')`} {
 			if strings.Contains(string(text), old) {
