@@ -103,8 +103,8 @@ builds and signs a snapshot with a throwaway key on every PR.
   service's value is read from stdin or a hidden prompt only, never a flag
   or an argument; dry runs show `[hidden]` and do not read it. Two
   secrets are ever printed: a new agent session's token, once, from
-  `sessions create`, and a new auth key, once, from `identities create`
-  and `identities keys create`. A session token is taken
+  `sessions create`, and a new auth key, once, from `machines create`
+  and `machines keys create`. A session token is taken
   from stdin or `ONECLI_AGENT_TOKEN`, never an argument. An auth key is
   taken from stdin or `ONECLI_AUTH_KEY`, never an argument. Errors never
   repeat an argument that may be a secret (`shownWord`).
