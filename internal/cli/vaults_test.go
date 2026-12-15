@@ -23,14 +23,6 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 		{"sessions", "create", "--vault", "Team", "--services", "all"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
-		{"demo", "start"},
-		{"demo", "start", "--dry-run"},
-		{"demo", "status"},
-		{"demo", "open"},
-		{"demo", "open", "--dry-run"},
-		{"demo", "run", "--", "true"},
-		{"demo", "end"},
-		{"demo", "end", "--dry-run"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := ownerHarness(t)

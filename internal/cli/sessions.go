@@ -242,7 +242,15 @@ type createSessionOptions struct {
 }
 
 // startedSessionView shows the token once, with how to use it.
-var startedSessionView = output.Message(func(s startedSessionOut, st output.Style) string {
+var startedSessionView = output.Message(startedSessionText)
+
+// startedSessionText is the view's text. The token is in it once. The
+// lines to paste never hold it: each reads it from the terminal, so it
+// stays out of the shell's history and the process list. They name the
+// API unquoted, so they are given only for an address that is plain
+// enough for a shell (sessionenv.ValidAPIHost). Any other address is
+// said, never put in a line to run.
+func startedSessionText(s startedSessionOut, st output.Style) string {
 	var b strings.Builder
 	ends := "until someone ends it"
 	if s.ExpiresAt != nil {
@@ -254,22 +262,28 @@ var startedSessionView = output.Message(func(s startedSessionOut, st output.Styl
 		b.WriteString(line + "\n")
 	}
 	b.WriteString("\n")
-	b.WriteString("Its token:\n  " + st.Cyan(s.Token) + "\n")
-	b.WriteString("The API that issued it, the only one it is good at:\n  " + st.Cyan(output.Clean(s.API)) + "\n\n")
-	apiVar := sessionenv.APIHostVar + "=" + output.Clean(s.API)
-	b.WriteString("Where the agent runs, give it both, the token without typing it on a command line:\n")
-	b.WriteString("  " + st.Cyan(apiVar+" onecli connect --token -") + st.Dim("   (reads the token from standard input)") + "\n")
-	b.WriteString("  " + st.Cyan(apiVar+" "+sessionenv.TokenVar+"=<token>") + st.Dim("   (in a sandbox's environment, for an SDK or 'onecli connect --from-env')") + "\n")
-	b.WriteString("With no onecli there, set both in its environment, then run this there once:\n")
-	b.WriteString("  " + st.Cyan(sessionenv.SetupCommand) + "\n\n")
-	b.WriteString(st.Dim("The token is shown only now. Anyone who holds it can use the session's services until it ends.") + "\n")
+	api := output.Clean(s.API)
+	b.WriteString("Its token, shown only now:\n  " + st.Cyan(s.Token) + "\n\n")
+	if sessionenv.ValidAPIHost(api) {
+		apiVar := sessionenv.APIHostVar + "=" + api
+		b.WriteString("In a sandbox or a server with no onecli, run this there, then paste the token:\n")
+		b.WriteString("  " + st.Cyan("export "+apiVar+"; read -r "+sessionenv.TokenVar+" && export "+sessionenv.TokenVar) + "\n")
+		b.WriteString("Then run this there once:\n")
+		b.WriteString("  " + st.Cyan(sessionenv.SetupCommand) + "\n\n")
+		b.WriteString("Where onecli is installed, connect it instead:\n")
+		b.WriteString("  " + st.Cyan(apiVar+" onecli connect --token -") + st.Dim("   (reads the token from standard input)") + "\n\n")
+	} else {
+		b.WriteString("Where the agent runs, set " + sessionenv.TokenVar + " to it, and " +
+			sessionenv.APIHostVar + " to the API that issued it: " + quote(api) + "\n\n")
+	}
+	b.WriteString(st.Dim("Anyone who holds the token can use the session's services until it ends.") + "\n")
 	return b.String()
-})
+}
 
 func newSessionsCreateCmd(f *Factory) *cobra.Command {
 	o := &createSessionOptions{f: f}
 	cmd := &cobra.Command{
-		Use:   "create --vault <vault> --services <services>",
+		Use:   "create --services <services> [--vault <vault>]",
 		Short: "Start an agent session and print its token once",
 		Long: `Start an agent session for another place (a sandbox, a server, a
 teammate's agent) and print its token. The token is shown this once and
@@ -284,8 +298,14 @@ with 'onecli sessions services add'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
 Running the command twice starts two sessions.
+
+The vault is the one --vault names, else ONECLI_VAULT, else the nearest
+.onecli.json, else the default from 'onecli vaults use', else the only
+vault the sign-in reaches. With several and none named, a person at a
+terminal picks one. Anyone else gets them listed and nothing starts.
 ` + vaultArgHelp + "\n" + serviceArgHelp,
-		Example: `  onecli sessions create --vault Production --services all
+		Example: `  onecli sessions create --services all
+  onecli sessions create --vault Production --services all
   onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions create --vault Production --services github \
     --sources bitwarden
@@ -303,7 +323,7 @@ Running the command twice starts two sessions.
 		},
 	}
 	fl := cmd.Flags()
-	addVaultFlag(cmd, &o.Vault, "The `vault` the session is on")
+	fl.StringVar(&o.Vault, "vault", "", "The `vault` the session is on (id, name or slug)")
 	fl.StringSliceVar(&o.Services, "services", nil, "The `services` it can use, comma-separated, or the word all")
 	_ = cmd.MarkFlagRequired("services")
 	fl.StringSliceVar(&o.Sources, "sources", nil, sourcesFlagHelp)
@@ -334,10 +354,12 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	vaultID, err := resolveVaultID(ctx, client, o.Vault)
+	vault, folder, err := f.chooseVault(ctx, client, o.Vault)
 	if err != nil {
 		return err
 	}
+	f.Printer().Stderr(usingVault(vault.Name, folder))
+	vaultID := vault.ID
 	in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name, Kind: o.Kind, Provider: o.Provider}
 	if len(o.Services) != 1 || o.Services[0] != api.AllServices {
 		if in.Services, err = resolveServiceIDs(ctx, client, vaultID, o.Services); err != nil {

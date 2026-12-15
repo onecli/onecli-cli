@@ -7,6 +7,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -164,24 +165,46 @@ func TestSessionsCreatePrintsTheTokenOnce(t *testing.T) {
 			}
 		})
 	}
-	// A person reads the token once with the next steps: the CLI's connect,
-	// the variables, and the setup command for a place with no onecli.
+	// A person reads the token once, with lines to paste that never hold it:
+	// for a place with no onecli, one that reads it from the terminal into
+	// the environment and the setup command, or the CLI's connect.
 	t.Run("a person reads it once with what to do next", func(t *testing.T) {
 		h := ownerHarness(t).terminal()
 		h.ok("sessions", "create", "--vault", "Team", "--services", "all")
 		out := h.stdout.String()
 		for _, want := range []string{
-			"onecli connect --token -",
-			sessionenv.TokenVar + "=<token>",
-			"With no onecli there, set both in its environment, then run this there once:",
-			sessionenv.SetupCommand,
+			"Its token, shown only now:\n  " + sessionCanary + "\n",
+			"run this there, then paste the token:\n  export " + sessionenv.APIHostVar + "=" + h.api.srv.URL +
+				"; read -r " + sessionenv.TokenVar + " && export " + sessionenv.TokenVar + "\n" +
+				"Then run this there once:\n  " + sessionenv.SetupCommand + "\n",
+			"\n  " + sessionenv.APIHostVar + "=" + h.api.srv.URL + " onecli connect --token -",
+			"Anyone who holds the token can use the session's services until it ends.",
 		} {
 			if !strings.Contains(out, want) {
 				t.Fatalf("stdout lacks %q:\n%s", want, out)
 			}
 		}
-		if strings.Count(out, sessionCanary) != 1 {
+		// The token itself, and in no line to paste: a shell's history keeps
+		// what is pasted.
+		if strings.Count(out, sessionCanary) != 1 || strings.Contains(h.stderr.String(), sessionCanary) {
 			t.Fatalf("the token is not printed exactly once:\n%s", out)
+		}
+	})
+	// An API address a shell could read as code (here a command
+	// substitution) is said, never put in a line to paste and run.
+	t.Run("an API address too odd for a shell gets no line to paste", func(t *testing.T) {
+		out := startedSessionText(startedSessionOut{
+			sessionOut: sessionOut{ID: "ses_new", Name: "box", VaultID: "vlt_1"},
+			Token:      sessionCanary,
+			API:        "https://api.example.test/$(id)",
+		}, output.Style{})
+		if strings.Contains(out, "export ") || strings.Contains(out, "onecli connect") ||
+			strings.Contains(out, sessionenv.SetupCommand) {
+			t.Fatalf("a line to paste names an odd API:\n%s", out)
+		}
+		if !strings.Contains(out, `to the API that issued it: "https://api.example.test/$(id)"`) ||
+			strings.Count(out, sessionCanary) != 1 {
+			t.Fatalf("the token and the API are not said plainly:\n%s", out)
 		}
 	})
 	t.Run("only the token, for a script", func(t *testing.T) {
@@ -201,7 +224,6 @@ func TestSessionsCreateRefusals(t *testing.T) {
 		exit int
 	}{
 		{"no services", []string{"--vault", "Team"}, exitcode.CodeUsage, exitcode.Error},
-		{"no vault", []string{"--services", "all"}, exitcode.CodeUsage, exitcode.Error},
 		{"empty services", []string{"--vault", "Team", "--services", ""}, exitcode.CodeValidation, exitcode.Error},
 		{"a service the vault lacks", []string{"--vault", "Team", "--services", "gmail"}, exitcode.CodeNotFound, exitcode.NotFound},
 		{"a word two services share", []string{"--vault", "Production", "--services", "gmail"}, exitcode.CodeConflict, exitcode.Conflict},
@@ -442,5 +464,86 @@ func TestSessionsListByIdentity(t *testing.T) {
 	e := h.fails(exitcode.CodeValidation, exitcode.Error, "sessions", "list", "--identity", "not an id")
 	if !strings.Contains(e.Error, "--identity") {
 		t.Fatalf("error = %q", e.Error)
+	}
+}
+
+// With no --vault, sessions create takes the vault the way run, exec and
+// connect do: named nearest first, else the only one the key reaches.
+// It says which on stderr, and stdout stays one JSON value.
+func TestSessionsCreatePicksTheVault(t *testing.T) {
+	cases := []struct {
+		name string
+		// key and authKey are the sign-in. vaults are the ones it reaches,
+		// env what ONECLI_VAULT names, project what .onecli.json does and
+		// saved what 'onecli vaults use' saved.
+		key, authKey        string
+		vaults              []api.Vault
+		env, project, saved string
+		want, line          string
+	}{
+		{name: "the only vault", key: testKey, vaults: sessionVaults[:1], want: "vlt_1", line: "Using vault Team\n"},
+		{name: "a machine's auth key", authKey: testAuthKey, vaults: sessionVaults[:1], want: "vlt_1", line: "Using vault Team\n"},
+		{name: "the vault ONECLI_VAULT names", key: testKey, vaults: sessionVaults, env: "production", want: "vlt_2", line: "Using vault Production\n"},
+		{name: "the vault .onecli.json names", key: testKey, vaults: sessionVaults, project: "Production", want: "vlt_2", line: "Using vault Production, named by .onecli.json in "},
+		{name: "the saved default", key: testKey, vaults: sessionVaults, saved: "Production", want: "vlt_2", line: "Using vault Production\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := sessionHarness(t, tc.vaults)
+			t.Setenv(vaultEnvVar, tc.env)
+			if tc.saved != "" {
+				h.ok("vaults", "use", tc.saved)
+				h.stdout.Reset()
+				h.stderr.Reset()
+			}
+			h.key, h.authKey = tc.key, tc.authKey
+			if tc.project != "" {
+				writeFile(t, projectFileName, `{"vault": "`+tc.project+`"}`)
+			}
+			h.ok("sessions", "create", "--services", "all")
+			if res := h.object(); res["vault_id"] != tc.want || res["token"] != testRunToken {
+				t.Fatalf("result = %v", res)
+			}
+			if !strings.Contains(h.stderr.String(), tc.line) || strings.Contains(h.stdout.String(), "Using vault") {
+				t.Fatalf("stdout = %q, stderr = %q", h.stdout, h.stderr)
+			}
+			if s.count() != 1 || s.starters[0] != tc.key+tc.authKey || s.started[0]["vaultId"] != tc.want {
+				t.Fatalf("%d sessions started, by %q: %v", s.count(), s.starters, s.started)
+			}
+		})
+	}
+}
+
+// Several vaults and none named: nobody at a terminal gets them listed
+// and nothing starts, not even a dry run's plan.
+func TestSessionsCreateWithSeveralVaultsAndNobodyToPick(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		h, s := sessionHarness(t, sessionVaults)
+		args := []string{"sessions", "create", "--services", "all"}
+		if dry {
+			args = append(args, "--dry-run")
+		}
+		e := h.fails(exitcode.CodeConflict, exitcode.Conflict, args...)
+		if !strings.Contains(e.Error, "Team (vlt_1)") || !strings.Contains(e.Error, "Production (vlt_2)") ||
+			!strings.Contains(e.Action, "--vault <vault>") {
+			t.Fatalf("error %q, action %q", e.Error, e.Action)
+		}
+		if n := len(h.api.writes()); n != 0 || s.count() != 0 {
+			t.Fatalf("%d writes, %d sessions started", n, s.count())
+		}
+	}
+}
+
+// A person at a terminal picks one of several vaults.
+func TestSessionsCreateLetsAPersonPickTheVault(t *testing.T) {
+	h, s := sessionHarness(t, sessionVaults)
+	h.terminal()
+	h.in = "2\n"
+	h.ok("sessions", "create", "--services", "all")
+	if !strings.Contains(h.stderr.String(), "Pick one for this run") || !strings.Contains(h.stderr.String(), "Using vault Production") {
+		t.Fatalf("stderr = %q", h.stderr)
+	}
+	if s.count() != 1 || s.started[0]["vaultId"] != "vlt_2" {
+		t.Fatalf("started = %v", s.started)
 	}
 }

@@ -27,7 +27,6 @@ Manage OneCLI (a person, signed in with onecli login):
   machines    Manage the machines that start agent sessions on a vault
   devices     List, rename and sign out your devices
   keys        See and revoke your API keys
-  demo        Try OneCLI in a free hosted demo sandbox (preview)
 
 Other commands:
   config      Read and change settings

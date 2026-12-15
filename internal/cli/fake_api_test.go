@@ -100,10 +100,6 @@ var (
 		Organizations: []api.MeOrganization{{ID: "org_1", Name: "Acme", Slug: "acme", Role: "owner"}},
 		ActiveOrgID:   new("org_1"),
 	}
-	fixDemo = api.DemoSandbox{ID: "dsb_1", State: "connected", SessionID: "ses_9", SessionName: "demo-sandbox", VaultID: "vlt_1",
-		Provider: "boat", CreatedAt: "2026-12-01T10:00:00Z", EndsAt: "2026-12-02T10:00:00Z"}
-	fixDemoDesktop = api.DemoSandboxDesktop{URL: "https://box-1-desktop.on.boat.dev/stream.html?hostId=1#token=DESKTOPTOKEN",
-		ExpiresAt: "2026-12-01T10:10:00Z"}
 	fixGateway = api.Gateway{Address: "gw.example.com:10255", Scheme: "http"}
 )
 
@@ -645,17 +641,6 @@ func (f *fakeAPI) serveOwner() {
 		notFound(w)
 	})
 	handle("DELETE /v2/keys/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-
-	// The person's demo sandbox is running; a command answers what it ran.
-	handle("POST /v2/demo-sandbox", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, fixDemo) })
-	handle("GET /v2/demo-sandbox", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, fixDemo) })
-	handle("DELETE /v2/demo-sandbox", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
-	handle("POST /v2/demo-sandbox/desktop", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, fixDemoDesktop)
-	})
-	handle("POST /v2/demo-sandbox/exec", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, api.DemoSandboxExec{Stdout: "ran: " + body(r)["command"].(string) + "\n"})
-	})
 
 	f.mu.Lock()
 	defer f.mu.Unlock()

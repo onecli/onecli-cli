@@ -188,7 +188,7 @@ type APIError struct {
 	// Code is the /v2 error code (forbidden, key_permission, ...), "" for
 	// another shape.
 	Code string
-	// Issues are the /v2 details' issues (demo_sandbox_limit, ...), which
+	// Issues are the /v2 details' issues (identity_paused, ...), which
 	// say why when one code has several reasons.
 	Issues []string
 	// RetryAfter is the Retry-After header in seconds, 0 when absent.
