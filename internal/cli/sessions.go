@@ -269,7 +269,7 @@ var startedSessionView = output.Message(func(s startedSessionOut, st output.Styl
 func newSessionsCreateCmd(f *Factory) *cobra.Command {
 	o := &createSessionOptions{f: f}
 	cmd := &cobra.Command{
-		Use:   "create --vault <vault> --services <services>",
+		Use:   "create --services <services> [--vault <vault>]",
 		Short: "Start an agent session and print its token once",
 		Long: `Start an agent session for another place (a sandbox, a server, a
 teammate's agent) and print its token. The token is shown this once and
@@ -284,8 +284,14 @@ with 'onecli sessions services add'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
 Running the command twice starts two sessions.
+
+The vault is the one --vault names, else ONECLI_VAULT, else the nearest
+.onecli.json, else the default from 'onecli vaults use', else the only
+vault the sign-in reaches. With several and none named, a person at a
+terminal picks one. Anyone else gets them listed and nothing starts.
 ` + vaultArgHelp + "\n" + serviceArgHelp,
-		Example: `  onecli sessions create --vault Production --services all
+		Example: `  onecli sessions create --services all
+  onecli sessions create --vault Production --services all
   onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions create --vault Production --services github \
     --sources bitwarden
@@ -303,7 +309,7 @@ Running the command twice starts two sessions.
 		},
 	}
 	fl := cmd.Flags()
-	addVaultFlag(cmd, &o.Vault, "The `vault` the session is on")
+	fl.StringVar(&o.Vault, "vault", "", "The `vault` the session is on (id, name or slug)")
 	fl.StringSliceVar(&o.Services, "services", nil, "The `services` it can use, comma-separated, or the word all")
 	_ = cmd.MarkFlagRequired("services")
 	fl.StringSliceVar(&o.Sources, "sources", nil, sourcesFlagHelp)
@@ -334,10 +340,12 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 	if err != nil {
 		return err
 	}
-	vaultID, err := resolveVaultID(ctx, client, o.Vault)
+	vault, folder, err := f.chooseVault(ctx, client, o.Vault)
 	if err != nil {
 		return err
 	}
+	f.Printer().Stderr(usingVault(vault.Name, folder))
+	vaultID := vault.ID
 	in := api.NewSession{VaultID: vaultID, Services: api.AllServices, Name: o.Name, Kind: o.Kind, Provider: o.Provider}
 	if len(o.Services) != 1 || o.Services[0] != api.AllServices {
 		if in.Services, err = resolveServiceIDs(ctx, client, vaultID, o.Services); err != nil {
