@@ -383,7 +383,8 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 // none, or this machine's earlier sign-up, which is over. The vault saved
 // as its default goes in that step too, and the sessions its commands
 // shared go after it. A sign-in another command stored since is not
-// replaced: the sign-up fails, and the caller deletes its account.
+// replaced: the sign-up fails, and the caller deletes its account. So it
+// does when the files cannot be written, and then none of them stays.
 func (o *signupOptions) store(ctx context.Context, store *auth.Store, host string, got api.CreatedSignup) (*signupHere, error) {
 	f := o.f
 	tokenID := sessionstore.TokenID(got.DeviceKey)
@@ -411,8 +412,6 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 			action: "see how this machine is signed in now: 'onecli whoami'"}
 	}
 	if err != nil {
-		// Half a sign-in must not stay. The failure told is the one above.
-		_, _ = store.Remove(in)
 		return nil, &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
 			action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli signup' again"}

@@ -176,6 +176,37 @@ func TestStoreSignupRemovesWhatItReplacesInTheSameStep(t *testing.T) {
 	}
 }
 
+// A sign-up that cannot be stored whole leaves nothing stored: its account
+// is not kept, so a key left without its device or its record would read
+// as a sign-in that works nowhere. The write that fails is the device
+// after the key, or the record after both.
+func TestStoreSignupLeavesNothingWhenAWriteFails(t *testing.T) {
+	stopped := errors.New("the disk is full")
+	for _, failing := range []string{deviceFile, signupFile} {
+		s := NewStore(t.TempDir())
+		signUp(t, s)
+		write := s.writeFile
+		s.writeFile = func(dir, name string, data []byte) error {
+			if name == failing {
+				return stopped
+			}
+			return write(dir, name, data)
+		}
+		next := SignIn{DeviceKey: "oc_device_def_two", DeviceID: "dev_2"}
+		if err := s.StoreSignup(testSignedUp, next, testSignup().API, Signup{TokenID: "def"}, func() {
+			t.Errorf("%s: the step for a stored sign-up ran", failing)
+		}); !errors.Is(err, stopped) {
+			t.Fatalf("%s: StoreSignup = %v, want the write's error", failing, err)
+		}
+		if got := files(t, s.dir); len(got) != 0 {
+			t.Fatalf("%s: files left: %q", failing, got)
+		}
+		if _, _, err := s.Read(); !errors.Is(err, ErrNotSignedIn) {
+			t.Fatalf("%s: Read = %v, want no sign-in", failing, err)
+		}
+	}
+}
+
 // A claim moves the key to another device: the id changes, the key does
 // not, and another key stored meanwhile is left alone. With no sign-in
 // stored there is nothing to move.

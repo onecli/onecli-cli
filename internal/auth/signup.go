@@ -77,6 +77,10 @@ var ErrSignInChanged = errors.New("the stored sign-in changed")
 // replaced runs once both are written, in the same step: it removes what
 // was saved for the sign-in before, and must not remove what a command
 // saves for a sign-in stored after this one. It does file work only.
+//
+// When a write fails nothing stays stored, the sign-in before neither:
+// what was written goes in the same step. The caller does not keep the
+// account, and a key left here would read as a sign-in that works nowhere.
 func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup, replaced func()) error {
 	release, err := s.lock()
 	if err != nil {
@@ -90,11 +94,11 @@ func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup, replaced
 	case now != was:
 		return ErrSignInChanged
 	}
-	if err := s.save(in, apiHost); err != nil {
-		return err
+	if err = s.save(in, apiHost); err == nil {
+		err = s.writeSignup(rec)
 	}
-	if err := s.writeSignup(rec); err != nil {
-		return err
+	if err != nil {
+		return errors.Join(err, s.remove(append(signInFiles, apiHostFile)...))
 	}
 	replaced()
 	return nil
