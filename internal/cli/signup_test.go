@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1123,6 +1124,44 @@ func TestAServiceTakenOutOfTheSharedSessionStaysOut(t *testing.T) {
 				t.Fatalf("a service taken out of the session came back: %v", added())
 			}
 		})
+	}
+}
+
+// The check that follows a vault is given a few seconds in all, so a slow
+// server does not hold a ready command. A service whose add got no answer
+// in that time is given at the next check.
+func TestFollowingAVaultNeverHoldsACommandForLong(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	h.ok("exec", "--", "true")
+	s.mu.Lock()
+	s.vaultServices = []api.Service{{ID: "svc_gh", VaultID: "vlt_p", Name: "GitHub"}}
+	s.mu.Unlock()
+	real := followVaultTimeout
+	followVaultTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { followVaultTimeout = real })
+	const slow = 3 * time.Second
+	var puts atomic.Int32
+	h.api.on("PUT /v2/agent-sessions/ses_u2/services/svc_gh", func(w http.ResponseWriter, r *http.Request) {
+		if puts.Add(1) == 1 {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(slow):
+			}
+		}
+		w.WriteHeader(204)
+	})
+
+	start := time.Now()
+	h.ok("status")
+	if took := time.Since(start); took >= slow {
+		t.Fatalf("status waited %s for a slow server", took)
+	}
+	h.ok("status")
+	h.ok("status")
+	if got := puts.Load(); got != 2 {
+		t.Fatalf("the service was asked for %d times, want 2: once with no answer, once given", got)
 	}
 }
 

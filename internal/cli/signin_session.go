@@ -66,6 +66,11 @@ const (
 	followVaultEvery = 20 * time.Second
 )
 
+// followVaultTimeout bounds one such check, with every call it makes: it
+// runs before a command that is ready, and must not hold it up for long.
+// Tests shorten it.
+var followVaultTimeout = 5 * time.Second
+
 // addSessionVaultFlag adds the optional --vault of an agent command.
 func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
 	cmd.Flags().StringVar(vault, "vault", "", "Use this `vault` with your sign-in, not the session connected here (id, name or slug)")
@@ -518,7 +523,8 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 // every followVaultEvery, unless always is set. Nothing here fails the
 // command, and a check that failed counts as one: the next is due after
 // followVaultEvery like any other, so a server that refuses the reads is
-// not asked by every command.
+// not asked by every command. The whole check ends after
+// followVaultTimeout, done or not.
 //
 // Gained is not the same as lacking: a service a person took out of the
 // session is in the vault and not in the session too, and must stay out.
@@ -529,6 +535,8 @@ func (s *sessionSource) followVault(ctx context.Context, sess sessionstore.Sessi
 		return
 	}
 	client := api.New(s.api, s.key)
+	ctx, cancel := context.WithTimeout(ctx, followVaultTimeout)
+	defer cancel()
 	_ = s.store.Synced(sess.Key, sess.Token, time.Now(), giveGained(ctx, client, sess))
 }
 
