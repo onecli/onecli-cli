@@ -380,10 +380,10 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 // store checks what the server handed over and stores it: the device key
 // and its device as a sign-in stores them, with the sign-up's record, in
 // one step. The sign-in this run read at its start is replaced: it is
-// none, or this machine's earlier sign-up, which is over. The sessions
-// its commands shared go with it, and so does the vault saved as its
-// default. A sign-in another command stored since is not replaced: the
-// sign-up fails, and the caller deletes its account.
+// none, or this machine's earlier sign-up, which is over. The vault saved
+// as its default goes in that step too, and the sessions its commands
+// shared go after it. A sign-in another command stored since is not
+// replaced: the sign-up fails, and the caller deletes its account.
 func (o *signupOptions) store(ctx context.Context, store *auth.Store, host string, got api.CreatedSignup) (*signupHere, error) {
 	f := o.f
 	tokenID := sessionstore.TokenID(got.DeviceKey)
@@ -399,7 +399,12 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	in := auth.SignIn{DeviceKey: got.DeviceKey, DeviceID: got.Device.ID}
 	rec := auth.Signup{API: host, TokenID: tokenID, ClaimURL: got.ClaimURL, Code: got.Code, ExpiresAt: ends, VaultID: got.VaultID}
 	was := f.storedSignIn()
-	err := store.StoreSignup(was.in, in, host, rec)
+	// The vault an earlier sign-in saved as the default is none of this
+	// account's. It has one vault, which a command finds by itself. The
+	// default is removed in the step that stores the sign-in: later, it
+	// could be one a command saved for a sign-in stored after this one.
+	var vaultErr error
+	err := store.StoreSignup(was.in, in, host, rec, func() { vaultErr = config.UnsetConfigValue("vault") })
 	if errors.Is(err, auth.ErrSignInChanged) {
 		return nil, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict, cause: err,
 			msg:    "another sign-in was stored on this machine while this sign-up ran, so the new account was not kept",
@@ -412,14 +417,12 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
 			action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli signup' again"}
 	}
+	if vaultErr != nil {
+		f.Printer().Warn("the vault saved for an earlier sign-in could not be removed (" + vaultErr.Error() +
+			"). Remove it yourself: onecli vaults use --unset")
+	}
 	if !was.in.Empty() {
 		f.endStoredSessions(ctx, sessionEnders(was.in, was.host))
-	}
-	// The vault an earlier sign-in saved as the default is none of this
-	// account's. It has one vault, which a command finds by itself.
-	if err := config.UnsetConfigValue("vault"); err != nil {
-		f.Printer().Warn("the vault saved for an earlier sign-in could not be removed (" + err.Error() +
-			"). Remove it yourself: onecli vaults use --unset")
 	}
 	return &signupHere{f: f, store: store, key: got.DeviceKey, rec: rec}, nil
 }

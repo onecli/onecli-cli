@@ -732,6 +732,25 @@ func TestSignupRemovesTheVaultAnEarlierSignInSaved(t *testing.T) {
 	}
 }
 
+// The saved vault goes in the step that stores the sign-up, before the
+// sessions of the account before are ended. One a command saves while
+// those are ended is not this sign-up's to remove.
+func TestSignupKeepsAVaultSavedAfterItWasStored(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	const end = "DELETE /v2/agent-sessions/ses_u1"
+	h.api.on(end, func(w http.ResponseWriter, _ *http.Request) {
+		if err := config.SetConfigValue("vault", "Staging"); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(204)
+	})
+	signUp(t, h, s, "--new")
+	if got := config.DefaultVault(); len(h.api.callsTo(end)) != 1 || got != "Staging" {
+		t.Fatalf("the old account's session was ended %d times, and the vault saved meanwhile is %q", len(h.api.callsTo(end)), got)
+	}
+}
+
 // wait returns on each change since the agent was last told: the link
 // opened, the claim, a service connected. With none in time it prints
 // the same state and still succeeds.

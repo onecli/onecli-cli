@@ -73,7 +73,11 @@ var ErrSignInChanged = errors.New("the stored sign-in changed")
 // the record of another sign-up. When what is stored is no longer was,
 // nothing is written and the error is ErrSignInChanged: that sign-in is
 // live, and is not this caller's to replace.
-func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup) error {
+//
+// replaced runs once both are written, in the same step: it removes what
+// was saved for the sign-in before, and must not remove what a command
+// saves for a sign-in stored after this one. It does file work only.
+func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup, replaced func()) error {
 	release, err := s.lock()
 	if err != nil {
 		return err
@@ -89,7 +93,11 @@ func (s *Store) StoreSignup(was, in SignIn, apiHost string, rec Signup) error {
 	if err := s.save(in, apiHost); err != nil {
 		return err
 	}
-	return s.writeSignup(rec)
+	if err := s.writeSignup(rec); err != nil {
+		return err
+	}
+	replaced()
+	return nil
 }
 
 // UpdateSignup changes the stored record of the sign-up whose key has the

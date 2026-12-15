@@ -27,7 +27,7 @@ func signUp(t *testing.T, s *Store) {
 	if err != nil && !errors.Is(err, ErrNotSignedIn) {
 		t.Fatal(err)
 	}
-	if err := s.StoreSignup(was, testSignedUp, testSignup().API, testSignup()); err != nil {
+	if err := s.StoreSignup(was, testSignedUp, testSignup().API, testSignup(), func() {}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -114,7 +114,7 @@ func TestStoreSignupNeverPairsAKeyWithAnotherRecord(t *testing.T) {
 			rec := testSignup()
 			rec.TokenID = fmt.Sprintf("id%d", i)
 			in := SignIn{DeviceKey: "oc_device_" + rec.TokenID + "_one", DeviceID: "dev_1"}
-			errs[i] = NewStore(s.dir).StoreSignup(SignIn{}, in, rec.API, rec)
+			errs[i] = NewStore(s.dir).StoreSignup(SignIn{}, in, rec.API, rec, func() {})
 		})
 	}
 	wg.Wait()
@@ -137,12 +137,42 @@ func TestStoreSignupNeverPairsAKeyWithAnotherRecord(t *testing.T) {
 	if _, _, err := s.Replace(later, "https://two.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.StoreSignup(in, testSignedUp, testSignup().API, testSignup()); !errors.Is(err, ErrSignInChanged) {
-		t.Fatalf("a sign-up over a sign-in stored since: %v", err)
+	ran := false
+	if err := s.StoreSignup(in, testSignedUp, testSignup().API, testSignup(), func() { ran = true }); !errors.Is(err, ErrSignInChanged) || ran {
+		t.Fatalf("a sign-up over a sign-in stored since: %v, and what it replaces was removed: %t", err, ran)
 	}
 	now, host, err := s.Read()
 	if _, ok := s.ReadSignup(); ok || err != nil || now != later || host != "https://two.example.com" {
 		t.Fatalf("stored %v at %q with a record %t, %v", now, host, ok, err)
+	}
+}
+
+// What a sign-up removes of the sign-in before goes in the step that
+// stores it: the sign-up is stored by then, and no other command can
+// store a sign-in until it is done.
+func TestStoreSignupRemovesWhatItReplacesInTheSameStep(t *testing.T) {
+	s := NewStore(t.TempDir())
+	var otherErr error
+	other := make(chan struct{})
+	err := s.StoreSignup(SignIn{}, testSignedUp, testSignup().API, testSignup(), func() {
+		if in, _, err := s.read(); err != nil || in != testSignedUp {
+			t.Errorf("stored %v when the step ran, %v", in, err)
+		}
+		go func() {
+			defer close(other)
+			_, _, otherErr = NewStore(s.dir).Replace(SignIn{APIKey: "oc_key_x_two"}, "https://two.example.com")
+		}()
+		select {
+		case <-other:
+			t.Error("another sign-in was stored while the step ran")
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if <-other; otherErr != nil {
+		t.Fatal(otherErr)
 	}
 }
 
