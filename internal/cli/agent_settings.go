@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 // readSettings reads a JSON settings file, or an empty one when missing.
@@ -44,7 +46,12 @@ func writeSettings(path string, settings map[string]any) error {
 }
 
 // setSettingsEnv puts pairs into the "env" object of a settings file,
-// keeping every other key.
+// keeping every other key. Then git gets the rewrites of GitHub's SSH
+// addresses after any git settings the object already passes, as agent.env
+// adds them (sessionenv.GitConfigPairs): Claude Code started without
+// agent.env, such as from an editor, still sends SSH remotes through the
+// gateway. The object's values are fixed, so they take the place of git
+// settings a shell passes the same way.
 func setSettingsEnv(path string, pairs [][2]string) error {
 	settings, err := readSettings(path)
 	if err != nil {
@@ -57,13 +64,17 @@ func setSettingsEnv(path string, pairs [][2]string) error {
 	for _, kv := range pairs {
 		env[kv[0]] = kv[1]
 	}
+	for _, kv := range sessionenv.GitConfigPairs(settingValue(env)) {
+		env[kv[0]] = kv[1]
+	}
 	settings["env"] = env
 	return writeSettings(path, settings)
 }
 
 // unsetSettingsEnv removes from the "env" object each key that still holds
-// the value connect wrote. A value someone changed since is left. Reports
-// whether the file changed.
+// the value connect wrote, and the git rewrites while they are as connect
+// left them (sessionenv.GitConfigUndo). A value someone changed since is
+// left. Reports whether the file changed.
 func unsetSettingsEnv(path string, pairs [][2]string) (bool, error) {
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -80,6 +91,17 @@ func unsetSettingsEnv(path string, pairs [][2]string) (bool, error) {
 			changed = true
 		}
 	}
+	if remove, count, ok := sessionenv.GitConfigUndo(settingValue(env)); ok {
+		for _, key := range remove {
+			delete(env, key)
+		}
+		if count == "" {
+			delete(env, "GIT_CONFIG_COUNT")
+		} else {
+			env["GIT_CONFIG_COUNT"] = count
+		}
+		changed = true
+	}
 	if !changed {
 		return false, nil
 	}
@@ -87,6 +109,15 @@ func unsetSettingsEnv(path string, pairs [][2]string) (bool, error) {
 		delete(settings, "env")
 	}
 	return true, writeSettings(path, settings)
+}
+
+// settingValue reads a settings "env" object as getenv reads an
+// environment: a value that is not a string is taken as unset.
+func settingValue(env map[string]any) func(string) string {
+	return func(key string) string {
+		v, _ := env[key].(string)
+		return v
+	}
 }
 
 // claudeSettingsPath is the settings file connect writes, only when

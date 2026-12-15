@@ -2,6 +2,7 @@ package sessionenv
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -641,6 +642,62 @@ func TestGitConfigPairs(t *testing.T) {
 		got := GitConfigPairs(func(key string) string { return tc.env[key] })
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s: GitConfigPairs = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// GitConfigUndo takes back exactly what GitConfigPairs added, and nothing
+// when the rewrites are not as it left them.
+func TestGitConfigUndo(t *testing.T) {
+	with := func(env map[string]string) map[string]string {
+		out := maps.Clone(env)
+		if out == nil {
+			out = map[string]string{}
+		}
+		for _, kv := range GitConfigPairs(func(key string) string { return env[key] }) {
+			out[kv[0]] = kv[1]
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name   string
+		before map[string]string
+		count  string
+	}{
+		{"none before", nil, ""},
+		{"one of its own before", map[string]string{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "/work"}, "1"},
+	} {
+		env := with(tc.before)
+		remove, count, ok := GitConfigUndo(func(key string) string { return env[key] })
+		if !ok || count != tc.count {
+			t.Fatalf("%s: GitConfigUndo = %v %q %v", tc.name, remove, count, ok)
+		}
+		for _, key := range remove {
+			delete(env, key)
+		}
+		delete(env, "GIT_CONFIG_COUNT")
+		if count != "" {
+			env["GIT_CONFIG_COUNT"] = count
+		}
+		if !maps.Equal(env, tc.before) {
+			t.Errorf("%s: undone = %v, want %v", tc.name, env, tc.before)
+		}
+	}
+
+	changed := func(key, value string) map[string]string {
+		env := with(nil)
+		env[key] = value
+		return env
+	}
+	for name, env := range map[string]map[string]string{
+		"not there":             {},
+		"a setting after them":  changed("GIT_CONFIG_COUNT", "5"),
+		"a rewrite changed":     changed("GIT_CONFIG_VALUE_2", "git@example.com:"),
+		"a start not written":   changed(GitConfigAtVar, "00"),
+		"a start with no count": changed("GIT_CONFIG_COUNT", ""),
+	} {
+		if remove, count, ok := GitConfigUndo(func(key string) string { return env[key] }); ok {
+			t.Errorf("%s: GitConfigUndo = %v %q, want nothing", name, remove, count)
 		}
 	}
 }

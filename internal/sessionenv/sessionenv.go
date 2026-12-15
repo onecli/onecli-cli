@@ -296,6 +296,34 @@ func GitConfigPairs(getenv func(string) string) [][2]string {
 	return append(out, [2]string{"GIT_CONFIG_COUNT", strconv.Itoa(at + len(GitRewrites))})
 }
 
+// GitConfigUndo takes GitRewrites back out of settings that GitConfigPairs
+// added them to, whose values getenv reads: the names to remove, and the
+// GIT_CONFIG_COUNT to put back ("" removes it too, when there were no
+// settings before the rewrites). ok is false when the rewrites are not as
+// GitConfigPairs left them, such as when a setting was added after them.
+// Then nothing should change, so no other setting is lost.
+func GitConfigUndo(getenv func(string) string) (remove []string, count string, ok bool) {
+	at := getenv(GitConfigAtVar)
+	added := GitConfigPairs(func(key string) string {
+		if key == "GIT_CONFIG_COUNT" {
+			return at
+		}
+		return ""
+	})
+	for _, kv := range added {
+		if getenv(kv[0]) != kv[1] {
+			return nil, "", false
+		}
+		if kv[0] != "GIT_CONFIG_COUNT" {
+			remove = append(remove, kv[0])
+		}
+	}
+	if at != "0" {
+		count = at
+	}
+	return remove, count, true
+}
+
 // gitConfigText is the end of agent.env: GitConfigPairs as a shell works
 // them out when it reads the file, word for word as the connect script
 // writes it.

@@ -302,6 +302,13 @@ placeholder, since gh refuses to run without one: the gateway replaces it
 with the session's credential. It replaces any `GH_TOKEN` of your shell, so
 a real token never reaches the agent.
 
+`connect` writes the same into Claude Code's `~/.claude/settings.json`, so
+Claude Code started from an editor, without agent.env, has them too. The
+rewrites go after any git settings that file's `env` already passes. Its
+values are fixed, so they take the place of git settings a shell passes
+the same way: put such a setting in that `env`, or in a git config file.
+`disconnect` takes the rewrites out and puts the file's own count back.
+
 ## Output
 
 At a terminal, answers are tables and short messages, with colour
