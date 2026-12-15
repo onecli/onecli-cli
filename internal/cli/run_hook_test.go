@@ -198,6 +198,16 @@ func TestTheHookScriptSpeaksOnlyUnderTheGateway(t *testing.T) {
 func TestRunInstallsTheHookOnlyForAnAgentThatTakesOne(t *testing.T) {
 	home, dir := sessionHome(t)
 	writeEnvFile(t, dir)
+	// A run looks its command up before anything else, so the two agents
+	// are here as programs that do nothing: the test must not pass only on
+	// a computer that has them installed.
+	bin := t.TempDir()
+	for _, name := range []string{"claude", "codex"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	h := newHarness(t)
 	h.reading("# OneCLI for agents\n", nil)
 
