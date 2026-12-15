@@ -88,13 +88,17 @@ on, so your next 'onecli exec' uses it.`,
 // waitForChange asks how the sign-up stands every waitEvery until
 // something changed since the agent was last told, nothing can change
 // any more, or timeout passed. A server that does not answer, or asks
-// for a pause, is asked again. Once the account is claimed, the sessions
-// this machine's commands share take on what their vaults gained.
+// for a pause, is asked again: its pause is cut to the time left. Once
+// the account is claimed, the sessions this machine's commands share
+// take on what their vaults gained.
 func (h *signupHere) waitForChange(ctx context.Context, timeout time.Duration) (*signupLook, error) {
-	// Time waited is counted from the sleeps, so a test's sleep ends too.
+	// Time waited is the pauses and the time each answer took. The pauses
+	// are counted, not measured, so a test's sleep ends too.
 	var waited time.Duration
 	for {
+		asked := time.Now()
 		look, err := h.look(ctx)
+		waited += time.Since(asked)
 		answered, _ := errors.AsType[*api.APIError](err)
 		switch {
 		case ctx.Err() != nil:
@@ -116,7 +120,26 @@ func (h *signupHere) waitForChange(ctx context.Context, timeout time.Duration) (
 		if answered != nil {
 			pause = max(pause, time.Duration(answered.RetryAfter)*time.Second)
 		}
-		h.f.Sleep(pause)
+		pause = min(pause, timeout-waited)
+		if err := h.f.sleep(ctx, pause); err != nil {
+			return nil, err
+		}
 		waited += pause
+	}
+}
+
+// sleep waits d as f.Sleep does, and ends at once with the context's
+// error when ctx ends first: an interrupt is not kept waiting.
+func (f *Factory) sleep(ctx context.Context, d time.Duration) error {
+	done := make(chan struct{})
+	go func() {
+		f.Sleep(d)
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

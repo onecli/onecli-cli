@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -747,9 +748,11 @@ func TestWaitReturnsOnEachChange(t *testing.T) {
 		t.Fatalf("answer %s after %v", h.stdout, h.slept)
 	}
 
-	// Nothing new in time: the state, no change, exit 0.
+	// Nothing new in time: the state, no change, exit 0. The last pause
+	// is what is left of the 12 seconds.
 	h.ok("wait", "--timeout", "12s")
-	if changes() != `[]` || !slices.Equal(h.slept, []time.Duration{waitEvery, waitEvery, waitEvery}) || h.object()["status"] != "claimed" {
+	if changes() != `[]` || len(h.slept) != 3 || !slices.Equal(h.slept[:2], []time.Duration{waitEvery, waitEvery}) ||
+		h.slept[2] > 2*time.Second || h.object()["status"] != "claimed" {
 		t.Fatalf("answer %s after %v", h.stdout, h.slept)
 	}
 
@@ -791,6 +794,72 @@ func TestWaitTellsOpenedInTheLastDay(t *testing.T) {
 	s.change(opened)
 	if got := changes(); got != `["opened","ends_soon"]` {
 		t.Fatalf("opened as the last day began: %s", got)
+	}
+}
+
+// --timeout is the longest wait takes: a pause the server asks for is cut
+// to the time left, the time an answer takes counts, and the wait ends
+// when the run is interrupted.
+func TestWaitEndsAtItsTimeout(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	slept := func() (total time.Duration) {
+		for _, d := range h.slept {
+			total += d
+		}
+		return total
+	}
+
+	// A server that asks for five minutes.
+	var asked atomic.Int32
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1) == 1 {
+			w.Header().Set("Retry-After", "300")
+			writeV2Error(w, 429, "rate_limited", "Too many requests.")
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, s.account)
+	})
+	h.ok("wait", "--timeout", "10s")
+	if got := slept(); got > 10*time.Second || h.object()["status"] != "unclaimed" {
+		t.Fatalf("wait --timeout 10s slept %v: %s", h.slept, h.stdout)
+	}
+
+	// A server that takes its time: what is left to sleep is less.
+	const answer, timeout = 200 * time.Millisecond, 300 * time.Millisecond
+	h.slept = nil
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(answer)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, s.account)
+	})
+	h.ok("wait", "--timeout", timeout.String())
+	if got := slept(); got > timeout-answer {
+		t.Fatalf("wait slept %v after an answer that took %s of its %s", h.slept, answer, timeout)
+	}
+
+	// An interrupt ends the pause it is in.
+	ctx, cancel := context.WithCancel(t.Context())
+	f, pausing, never := h.factory(), make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(never) })
+	f.Sleep = func(time.Duration) {
+		close(pausing)
+		<-never
+	}
+	done := make(chan int)
+	go func() { done <- Run(ctx, f, []string{"wait"}) }()
+	<-pausing
+	cancel()
+	select {
+	case code := <-done:
+		if code != exitcode.Interrupted {
+			t.Fatalf("exit %d, want %d", code, exitcode.Interrupted)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait went on pausing after the interrupt")
 	}
 }
 
