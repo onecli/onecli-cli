@@ -187,11 +187,16 @@ func hasSessionToken() bool {
 
 // childEnv is the environment of a command run with gateway access, shared
 // by run and exec. caPath "" means no certificate is set. withPG also points
-// Postgres clients at the certificate, as agent.env does.
+// Postgres clients at the certificate, as agent.env does. git and gh get
+// what agent.env gives them (sessionenv.GitPairs), each set once and over
+// any value of the shell, so a real GH_TOKEN never reaches the command.
 func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
 	env := f.withoutKeys(buildChildEnv(os.Environ(), cfg.Env, caPath))
 	if caPath != "" && withPG {
 		env = append(stripKey(env, "PGSSLROOTCERT"), "PGSSLROOTCERT="+caPath)
+	}
+	for _, kv := range sessionenv.GitPairs {
+		env = append(stripKey(env, kv[0]), kv[0]+"="+kv[1])
 	}
 	return suppressUndiciProxyWarning(env)
 }

@@ -291,12 +291,13 @@ session does not have.
 
 ## git and gh
 
-agent.env and `onecli run` set what git and gh need to work through the
+agent.env, `onecli run` and `onecli exec` set what git and gh need to work through the
 gateway. An agent holds no SSH key and SSH never reaches the gateway, so
 `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` (git 2.31
 or later) rewrite GitHub and Gist SSH remotes to https. `GH_TOKEN` is a
 placeholder, since gh refuses to run without one: the gateway replaces it
-with the session's credential. `onecli run` keeps a `GH_TOKEN` already set.
+with the session's credential. It replaces any `GH_TOKEN` of your shell, so a
+real token never reaches the agent.
 
 ## Output
 

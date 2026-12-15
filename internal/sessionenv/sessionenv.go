@@ -249,15 +249,15 @@ func (s Settings) PairsAs(user string) [][2]string {
 		[2]string{"AWS_CA_BUNDLE", s.BundleFile},
 		[2]string{"DENO_CERT", s.BundleFile},
 	)
-	out = append(out, GitConfigPairs...)
-	return append(out, [2]string{GHTokenVar, GHTokenPlaceholder})
+	return append(out, GitPairs...)
 }
 
-// GitConfigPairs rewrite GitHub SSH remotes to https, in order. SSH never
-// reaches the gateway and an agent holds no SSH key. git 2.31 and later
-// read GIT_CONFIG_COUNT, GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n. The same
-// list as the connect script and the SDKs' environment write.
-var GitConfigPairs = [][2]string{
+// GitPairs are what git and gh need to work through the gateway, in order.
+// SSH never reaches the gateway and an agent holds no SSH key, so the
+// GIT_CONFIG_* pairs (git 2.31 and later) rewrite GitHub SSH remotes to
+// https. gh refuses to run without a token, so GH_TOKEN is a placeholder.
+// The same list as the connect script and the SDKs' environment write.
+var GitPairs = [][2]string{
 	{"GIT_CONFIG_COUNT", "4"},
 	{"GIT_CONFIG_KEY_0", "url.https://github.com/.insteadOf"},
 	{"GIT_CONFIG_VALUE_0", "git@github.com:"},
@@ -267,6 +267,7 @@ var GitConfigPairs = [][2]string{
 	{"GIT_CONFIG_VALUE_2", "git@gist.github.com:"},
 	{"GIT_CONFIG_KEY_3", "url.https://gist.github.com/.insteadOf"},
 	{"GIT_CONFIG_VALUE_3", "ssh://git@gist.github.com/"},
+	{GHTokenVar, GHTokenPlaceholder},
 }
 
 // GHTokenVar is the variable gh reads its token from.
@@ -275,7 +276,8 @@ const GHTokenVar = "GH_TOKEN"
 // GHTokenPlaceholder satisfies gh, which refuses to run without a token.
 // It is never a real credential: the gateway replaces it with the
 // session's own on every call, and it names itself if it ever surfaces in
-// an upstream 401.
+// an upstream 401. It always replaces a GH_TOKEN of the person's shell: a
+// real token never reaches the agent.
 const GHTokenPlaceholder = "onecli-gateway-placeholder"
 
 // ProxyPairs are the proxy variables, in both casings, for proxy and the
