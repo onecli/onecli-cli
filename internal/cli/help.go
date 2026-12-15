@@ -191,7 +191,8 @@ create' and 'onecli machines keys create').
        session is paused (SESSION_PAUSED)
   3    not found (NOT_FOUND)
   4    conflict (CONFLICT)
-  5    forbidden (FORBIDDEN)
+  5    forbidden (FORBIDDEN), or the account waits for its claim
+       (CLAIM_REQUIRED)
   130  interrupted with Ctrl+C (INTERRUPTED)
 
 'onecli exec' and 'onecli run' end with the exit code of the command
@@ -199,7 +200,8 @@ they ran.
 
 Error codes, the "code" of a JSON error:
 
-  AUTH_REQUIRED           sign in ('onecli login') or connect ('onecli connect')
+  AUTH_REQUIRED           sign in ('onecli login', or 'onecli signup' with no
+                          person here) or connect ('onecli connect')
                           a key that no longer works: sign in again, or put
                           a new one in the variable that held it
   SESSION_PAUSED          the agent session is paused, not over: tell your
@@ -208,6 +210,9 @@ Error codes, the "code" of a JSON error:
                           or none this key reaches
   CONFLICT                it exists already, or the name is taken, or it
                           changed while the command ran: run it again
+  CLAIM_REQUIRED          'connect' and 'run' wait for your person to claim
+                          the account 'onecli signup' made: use 'onecli
+                          exec', and give them the link 'onecli status' shows
   FORBIDDEN               the key cannot do this. A machine's auth key, and a
                           device key from 'onecli login --use-only', only
                           start agent sessions: managing needs 'onecli

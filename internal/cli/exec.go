@@ -285,7 +285,7 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 			"env_set": envNames(forwarderRunConfig(sessionstore.Session{}, "", false), !o.NoCA),
 		}))
 	}
-	src, sess, err := f.openSession(ctx, o.Vault)
+	src, sess, err := f.openSession(ctx, o.Vault, false)
 	if err != nil {
 		return err
 	}
@@ -300,9 +300,10 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
 	src.warn = f.Streams.Err
+	notices := &gatewayNotices{w: f.Streams.Err}
 	go func() {
 		_ = (&localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted, Password: password,
-			Throttled: (&gatewayNotices{w: f.Streams.Err}).Throttled}).Serve(ln)
+			Throttled: notices.Throttled, ClaimRequired: notices.ClaimRequired}).Serve(ln)
 	}()
 
 	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)

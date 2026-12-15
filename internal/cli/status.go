@@ -18,6 +18,9 @@ type statusResult struct {
 	ExpiresAt *string `json:"expires_at"`
 	Gateway   string  `json:"gateway"`
 	Token     string  `json:"token_source"`
+	// Signup is the account this machine signed up for, with the claim
+	// link for its person while it is unclaimed.
+	Signup *signupOut `json:"signup,omitempty"`
 }
 
 var statusView = output.Detail(
@@ -30,6 +33,12 @@ var statusView = output.Detail(
 	output.Column{Title: "Token", Key: "token_source"},
 )
 
+// heldStatusView is how status reads with a session token held here.
+var heldStatusView = statusView.Footer(func(v any, st output.Style) string {
+	r, _ := v.(statusResult)
+	return r.Signup.text(st)
+})
+
 // sessionStatusView is how status reads with a sign-in.
 var sessionStatusView = statusView.Footer(func(v any, st output.Style) string {
 	r, _ := v.(statusResult)
@@ -40,7 +49,7 @@ var sessionStatusView = statusView.Footer(func(v any, st output.Style) string {
 			until = t.Local().Format("15:04 on Jan 2")
 		}
 	}
-	return st.Dim("This is your sign-in, using vault "+quote(output.Clean(r.VaultName))+" until "+until+".") + "\n"
+	return st.Dim("This is your sign-in, using vault "+quote(output.Clean(r.VaultName))+" until "+until+".") + "\n" + r.Signup.text(st)
 })
 
 // signInTokenSource is status's token_source with a sign-in.
@@ -56,7 +65,11 @@ ends. It reads the token from ONECLI_AGENT_TOKEN, else agent.env.
 
 Signed in with 'onecli login' and no session token here (or with
 --vault or ONECLI_VAULT), it shows the session your sign-in uses
-and until when.`,
+and until when.
+
+After 'onecli signup' it also shows how the account stands: unclaimed
+with the claim link and the code for your person, or claimed, by whom,
+and each service you asked for as connected or waiting.`,
 		Example: `  onecli status
   onecli status --vault Production
   onecli status --fields vault_id`,
@@ -70,7 +83,11 @@ and until when.`,
 }
 
 func runStatus(ctx context.Context, f *Factory, vault string) error {
-	a, err := f.sessionAccessFor(ctx, vault)
+	signup, err := f.signupInFull(ctx)
+	if err != nil {
+		return err
+	}
+	a, err := f.sessionAccessFor(ctx, vault, true)
 	if err != nil {
 		return err
 	}
@@ -78,7 +95,7 @@ func runStatus(ctx context.Context, f *Factory, vault string) error {
 	if err != nil {
 		return sessionFail(err)
 	}
-	view, src := statusView, string(a.source)
+	view, src := heldStatusView, string(a.source)
 	if a.session != nil {
 		expires := a.session.ExpiresAt.UTC().Format(time.RFC3339)
 		self.ExpiresAt, view, src = &expires, sessionStatusView, signInTokenSource
@@ -92,5 +109,6 @@ func runStatus(ctx context.Context, f *Factory, vault string) error {
 		ExpiresAt: self.ExpiresAt,
 		Gateway:   self.Gateway.Scheme + "://" + self.Gateway.Address,
 		Token:     src,
+		Signup:    signup,
 	}, view)
 }

@@ -1,0 +1,1078 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+)
+
+const (
+	// signupKeyCanary is the device key the first sign-up of a test is
+	// handed, and signupKeyNext the second's: canaries, to assert a key
+	// is stored and sent, and shown nowhere.
+	signupKeyCanary = "oc_device_signupone_CANARY321"
+	signupKeyNext   = "oc_device_signuptwo_CANARY654"
+	// testClaimURL is the claim link of every sign-up the fake makes.
+	testClaimURL = "https://app.example.com/claim#oc_claim_LINK123"
+	testCode     = "KTRM-DQWX"
+)
+
+// fakeSignups is the sign-up side of the fake API: the account of the one
+// machine under test, the vault its key reaches and the agent sessions it
+// starts.
+type fakeSignups struct {
+	mu sync.Mutex
+	// account is the sign-up as the server has it, nil when the server
+	// knows nothing of the key: it answers 401.
+	account *api.Signup
+	// key is the device key the live account was handed.
+	key string
+	// made counts the sign-ups made, and started the sessions started.
+	made, started int
+	// vaultServices are the services of the key's vault, sessionServices
+	// the ones its session lists, and added the ids a command gave it.
+	vaultServices   []api.Service
+	sessionServices []api.SessionService
+	added           []string
+	// rateLimited makes a sign-up answer 429.
+	rateLimited bool
+	// onRead, when set, runs before each read of the sign-up, with the
+	// number of the read (from 1).
+	onRead func(n int)
+	reads  int
+}
+
+// change changes the account under the lock.
+func (s *fakeSignups) change(fn func(a *api.Signup)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn(s.account)
+}
+
+// claim makes the account a person's: another organization, another
+// vault, another device, the same key.
+func (s *fakeSignups) claim() {
+	s.change(claimed)
+}
+
+func claimed(a *api.Signup) {
+	a.Status, a.ExpiresAt, a.Email = api.SignupClaimed, nil, nil
+	a.ClaimedAt, a.ClaimedBy, a.Manages = new("2026-12-16T09:00:00Z"), new("a***@example.com"), true
+	a.OrganizationID, a.VaultID, a.Device = "org_p", "vlt_p", api.SignupDevice{ID: "dev_p", Name: "agent-box"}
+}
+
+// end deletes the account as the server does at its end.
+func (s *fakeSignups) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.account = nil
+}
+
+// signupHarness is a machine with no sign-in, against an API that takes
+// agent sign-ups, a gateway that adds the Test key (it answers 200 to a
+// call that carries a session's token) and a Test key host that answers
+// 401 to a call made directly.
+func signupHarness(t *testing.T) (*harness, *fakeSignups) {
+	t.Helper()
+	sessionHome(t)
+	t.Chdir(t.TempDir())
+	h := newHarness(t)
+	s := &fakeSignups{}
+
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }))
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != localproxy.BasicAuth(gatewayUser, testRunToken) {
+			w.WriteHeader(407)
+		}
+	}))
+	t.Cleanup(direct.Close)
+	t.Cleanup(gateway.Close)
+	real := proofURL
+	proofURL = direct.URL + "/bearer"
+	t.Cleanup(func() { proofURL = real })
+
+	h.api.on("GET /v1/instance", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"capabilities": map[string]any{"agentSignUps": true, "somethingNewer": true}})
+	})
+	h.api.on("POST /v2/signups", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Services []string `json:"services"`
+			Email    string   `json:"email"`
+			Name     string   `json:"name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.rateLimited {
+			w.Header().Set("Retry-After", "300")
+			writeV2Error(w, 429, "rate_limited", "Too many sign-ups came from this address.")
+			return
+		}
+		s.made++
+		s.key = signupKeyCanary
+		if s.made > 1 {
+			s.key = signupKeyNext
+		}
+		s.account = &api.Signup{ID: fmt.Sprintf("sgn_%d", s.made), Status: api.SignupUnclaimed,
+			ExpiresAt:      new(time.Now().Add(7 * 24 * time.Hour).UTC().Format(time.RFC3339)),
+			OrganizationID: "org_u", VaultID: "vlt_u", Device: api.SignupDevice{ID: "dev_u", Name: b.Name}}
+		got := api.CreatedSignup{DeviceKey: s.key, ClaimURL: testClaimURL, Code: testCode}
+		got.UnknownServices, got.Mail = s.ask(b.Services, b.Email)
+		got.Signup = *s.account
+		// A field this CLI does not know is ignored.
+		data, _ := json.Marshal(got)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(201)
+		_, _ = w.Write([]byte(`{"claimToken":"oc_claim_NEWER",` + string(data[1:])))
+	})
+
+	mux := http.NewServeMux()
+	// handle serves a route to the key of the live account only.
+	handle := func(pattern string, fn http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			known := s.account != nil && r.Header.Get("Authorization") == "Bearer "+s.key
+			s.mu.Unlock()
+			if !known {
+				writeV2Error(w, 401, "unauthenticated", "Invalid API key or token.")
+				return
+			}
+			fn(w, r)
+		})
+	}
+	handle("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
+		s.mu.Lock()
+		s.reads++
+		n, onRead := s.reads, s.onRead
+		s.mu.Unlock()
+		if onRead != nil {
+			onRead(n)
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, s.account)
+	})
+	handle("PATCH /v2/signups/me", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Services []string `json:"services"`
+			Email    string   `json:"email"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.account.Status == api.SignupClaimed {
+			writeV2Error(w, 409, "conflict", "This sign-up was claimed.")
+			return
+		}
+		got := api.ChangedSignup{}
+		got.UnknownServices, got.Mail = s.ask(b.Services, b.Email)
+		got.Signup = *s.account
+		writeJSON(w, 200, got)
+	})
+	handle("DELETE /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
+		s.end()
+		w.WriteHeader(204)
+	})
+	vault := func() api.Vault {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return api.Vault{ID: s.account.VaultID, Name: "Vault " + s.account.VaultID}
+	}
+	handle("GET /v2/vaults", func(w http.ResponseWriter, _ *http.Request) { page(w, []api.Vault{vault()}) })
+	handle("GET /v2/vaults/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if v := vault(); v.ID == r.PathValue("id") {
+			writeJSON(w, 200, v)
+			return
+		}
+		notFound(w)
+	})
+	handle("GET /v2/vaults/{id}/services", func(w http.ResponseWriter, _ *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		page(w, s.vaultServices)
+	})
+	handle("POST /v2/agent-sessions", func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		s.mu.Lock()
+		s.started++
+		n := s.started
+		s.mu.Unlock()
+		writeJSON(w, 201, map[string]any{
+			"id": fmt.Sprintf("ses_u%d", n), "name": b["name"], "vaultId": b["vaultId"], "status": "live", "token": testRunToken,
+			"expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			"gateway":   map[string]any{"address": gateway.Listener.Addr().String(), "scheme": "http"},
+		})
+	})
+	handle("GET /v2/agent-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, api.AgentSession{ID: r.PathValue("id"), Status: "live", Services: s.sessionServices})
+	})
+	handle("PUT /v2/agent-sessions/{id}/services/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.added = append(s.added, r.PathValue("sid"))
+		w.WriteHeader(204)
+	})
+	handle("GET /v2/identity", func(w http.ResponseWriter, _ *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		writeJSON(w, 200, api.Self{Identity: api.SelfIdentity{ID: s.account.Device.ID, Kind: api.SelfKindDevice, Name: s.account.Device.Name},
+			Organization: fixOrganization, Key: api.SelfKey{ID: "k_1", Name: "onecli signup", ExpiresAt: "2027-03-01T08:00:00Z"}})
+	})
+	// The key only uses: it may not read a person.
+	handle("GET /v2/me", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 403, wireKeyPermission, "This key cannot do this.")
+	})
+	h.api.setOwner(mux)
+	return h, s
+}
+
+// ask records what a sign-up asks for, as the server does: a name with a
+// dot is a host, "githb" is not in the catalogue, and an address gets a
+// mail. Called with s.mu held.
+func (s *fakeSignups) ask(services []string, email string) (unknown []api.UnknownService, mail string) {
+	unknown = []api.UnknownService{}
+	if services != nil {
+		s.account.Services = nil
+	}
+	for _, name := range services {
+		if name == "githb" {
+			unknown = append(unknown, api.UnknownService{Name: name, Closest: []string{"github"}})
+			continue
+		}
+		kind := "app"
+		if strings.Contains(name, ".") {
+			kind = "host"
+		}
+		s.account.Services = append(s.account.Services, api.SignupService{Name: name, Kind: kind, State: "asked"})
+	}
+	if email == "" {
+		return unknown, "none"
+	}
+	s.account.Email = new("a***@example.com")
+	return unknown, "sent"
+}
+
+// signUp runs `onecli signup` with args on a machine with no sign-in, and
+// makes the next runs hold the key it stored, as a real run reads it.
+func signUp(t *testing.T, h *harness, s *fakeSignups, args ...string) {
+	t.Helper()
+	h.ok(append([]string{"signup"}, args...)...)
+	h.mustNotContain(signupKeyCanary, signupKeyNext)
+	s.mu.Lock()
+	h.deviceKey = s.key
+	s.mu.Unlock()
+}
+
+// signupStore is the credentials folder of the test's home.
+func signupStore(t *testing.T) *auth.Store {
+	t.Helper()
+	store, err := auth.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// record is the stored record of the test's sign-up.
+func record(t *testing.T) auth.Signup {
+	t.Helper()
+	rec, ok := signupStore(t).ReadSignup()
+	if !ok {
+		t.Fatal("no sign-up record is stored")
+	}
+	return rec
+}
+
+// changeRecord changes the stored record, as time passing would.
+func changeRecord(t *testing.T, fn func(*auth.Signup)) {
+	t.Helper()
+	if err := signupStore(t).UpdateSignup(record(t).TokenID, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// signupOf is the "signup" object of a status or whoami answer.
+func signupOf(t *testing.T, h *harness) map[string]any {
+	t.Helper()
+	got, ok := h.object()["signup"].(map[string]any)
+	if !ok {
+		t.Fatalf("the answer has no signup: %s", h.stdout)
+	}
+	return got
+}
+
+// A fresh sign-up: one call with no key, the key stored as a sign-in
+// stores it, the record beside it, the proof run with real calls, and
+// every field of the answer. The key is in none of it.
+func TestSignupMakesAnUnclaimedAccountAndProvesIt(t *testing.T) {
+	h, s := signupHarness(t)
+	t.Setenv("CLAUDECODE", "1")
+	signUp(t, h, s, "--services", "github,api.stripe.com,githb", "--email", "ada@example.com", "--name", "agent-box")
+	t.Logf("signup prints: %s", h.stdout)
+
+	posts := h.api.callsTo("POST /v2/signups")
+	if len(posts) != 1 || posts[0].Auth != "" || posts[0].Idempotency != "" {
+		t.Fatalf("sign-up calls: %+v", posts)
+	}
+	want := map[string]any{"name": "agent-box", "kind": "claude", "email": "ada@example.com",
+		"services": []any{"github", "api.stripe.com", "githb"}}
+	if got, _ := json.Marshal(posts[0].Body); string(got) != string(mustJSON(t, want)) {
+		t.Fatalf("sign-up body %s", got)
+	}
+	// The instance was asked before anything was made.
+	calls := h.api.allCalls()
+	if calls[0].Method+" "+calls[0].Path != "GET /v1/instance" {
+		t.Fatalf("first call: %+v", calls[0])
+	}
+
+	got := h.object()
+	ends := *s.account.ExpiresAt
+	day, _ := time.Parse(time.RFC3339, ends)
+	message := "I set up OneCLI so I can use github and api.stripe.com for you without holding your keys. " +
+		"Open this link to approve me and connect them. It takes about a minute and works until " + day.Local().Format("2 Jan") + ":\n" +
+		testClaimURL + "\nThe page should show the code " + testCode + "."
+	for key, want := range map[string]any{
+		"status": "unclaimed", "claim_url": testClaimURL, "code": testCode, "expires_at": ends, "mail": "sent",
+		"message_for_person": message,
+	} {
+		if got[key] != want {
+			t.Errorf("%s = %q, want %q", key, got[key], want)
+		}
+	}
+	for key, want := range map[string]string{
+		"proof":    `{"direct":401,"through_onecli":200}`,
+		"services": `{"asked":["github","api.stripe.com"],"unknown":[{"closest":["github"],"name":"githb"}]}`,
+		"next":     `["onecli wait","onecli status"]`,
+	} {
+		if data, _ := json.Marshal(got[key]); string(data) != want {
+			t.Errorf("%s = %s, want %s", key, data, want)
+		}
+	}
+	limits, _ := got["limits"].(map[string]any)
+	if hosts, _ := json.Marshal(limits["hosts"]); string(hosts) != `["httpbin.org"]` || !strings.Contains(fmt.Sprint(limits["note"]), "claim_required") {
+		t.Errorf("limits = %v", limits)
+	}
+
+	// Stored as a sign-in stores them, with the record, for its owner alone.
+	in, host, err := signupStore(t).Read()
+	if err != nil || in != (auth.SignIn{DeviceKey: signupKeyCanary, DeviceID: "dev_u"}) || host != h.api.srv.URL {
+		t.Fatalf("stored sign-in %v at %q, %v", in, host, err)
+	}
+	rec := record(t)
+	if rec.ClaimURL != testClaimURL || rec.Code != testCode || rec.TokenID != "signupone" || rec.VaultID != "vlt_u" || rec.Said != "unclaimed" {
+		t.Fatalf("record %#v with link %q", rec, rec.ClaimURL)
+	}
+	dir, _ := config.CredentialsDir()
+	for _, name := range []string{"device-key", "signup.json"} {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+			t.Fatalf("%s: %v, %v", name, info, err)
+		}
+		if data, _ := os.ReadFile(filepath.Join(dir, name)); name == "signup.json" && strings.Contains(string(data), signupKeyCanary) {
+			t.Fatal("the record holds the key")
+		}
+	}
+	// The reminder is on stderr, in full, and names no link.
+	if !strings.Contains(h.stderr.String(), "waits for your person to claim it") || strings.Contains(h.stderr.String(), "oc_claim_") {
+		t.Fatalf("stderr: %s", h.stderr)
+	}
+	// The proof's session is the one the next command uses.
+	before := s.started
+	h.ok("exec", "--", "true")
+	if s.started != before || before != 1 {
+		t.Fatalf("sessions started: %d, then %d", before, s.started)
+	}
+}
+
+// At a terminal the same answer reads as text, with the message ready to
+// send, and still no key.
+func TestSignupAtATerminal(t *testing.T) {
+	h, s := signupHarness(t)
+	h.terminal()
+	signUp(t, h, s, "--services", "github")
+	for _, want := range []string{"waits for your person to claim it", testClaimURL, testCode,
+		"answered 401 directly and 200 through OneCLI", "Send your person this:", "Next: onecli wait, onecli status"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("the text lacks %q:\n%s", want, h.stdout)
+		}
+	}
+}
+
+// --no-proof makes no call but the sign-up's own, and starts no session.
+func TestSignupNoProof(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	if got := h.object(); got["proof"] != nil || got["status"] != "unclaimed" {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	if s.started != 0 || len(h.api.allCalls()) != 2 {
+		t.Fatalf("calls: %+v", h.api.allCalls())
+	}
+	if msg, _ := h.object()["message_for_person"].(string); !strings.HasPrefix(msg, "I set up OneCLI so I can use your apps and keys for you without holding them. Open this link to approve me. ") {
+		t.Fatalf("message %q", msg)
+	}
+}
+
+// A proof that cannot run is a warning: the account is made and shown.
+func TestSignupWhoseProofFailsStillAnswers(t *testing.T) {
+	h, s := signupHarness(t)
+	h.api.on("GET /v1/gateway/ca", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
+	signUp(t, h, s)
+	if got := h.object(); got["proof"] != nil || got["claim_url"] != testClaimURL {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	if !strings.Contains(h.stderr.String(), "the proof did not run") {
+		t.Fatalf("stderr: %s", h.stderr)
+	}
+}
+
+// Run again, it shows the account and changes nothing.
+func TestSignupAgainShowsTheAccount(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--services", "github")
+	writes := len(h.api.writes())
+	signUp(t, h, s)
+	if s.made != 1 || len(h.api.writes()) != writes {
+		t.Fatalf("a second run changed something: %+v", h.api.writes()[writes:])
+	}
+	got := h.object()
+	if got["claim_url"] != testClaimURL || got["status"] != "unclaimed" || got["proof"] != nil {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	if asked, _ := json.Marshal(got["services"]); string(asked) != `{"asked":["github"],"unknown":[]}` {
+		t.Fatalf("services %s", asked)
+	}
+	// What is set when the account is made cannot change later.
+	h.fails(exitcode.CodeValidation, exitcode.Error, "signup", "--use-only")
+	h.ok("signup", "--dry-run")
+	if len(h.api.writes()) != writes {
+		t.Fatal("a refused run or a dry run changed something")
+	}
+}
+
+// --services and --email change what the unclaimed account asks for.
+func TestSignupChangesWhatItAsksFor(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--services", "github")
+	h.ok("signup", "--services", "linear,githb", "--dry-run")
+	if len(h.api.callsTo("PATCH /v2/signups/me")) != 0 {
+		t.Fatal("a dry run changed the account")
+	}
+	signUp(t, h, s, "--services", "linear,githb", "--email", "ada@example.com")
+	patches := h.api.callsTo("PATCH /v2/signups/me")
+	if len(patches) != 1 || patches[0].Auth != "Bearer "+signupKeyCanary ||
+		patches[0].Raw != `{"services":["linear","githb"],"email":"ada@example.com"}` {
+		t.Fatalf("changes: %+v", patches)
+	}
+	got := h.object()
+	if asked, _ := json.Marshal(got["services"]); string(asked) != `{"asked":["linear"],"unknown":[{"closest":["github"],"name":"githb"}]}` || got["mail"] != "sent" {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	if s.made != 1 {
+		t.Fatal("a change made another account")
+	}
+}
+
+// --new deletes the unclaimed account with its key, signs up again and
+// stores the new key. The sessions of the old one are forgotten.
+func TestSignupNewStartsOver(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	h.ok("signup", "--new", "--dry-run")
+	if s.made != 1 || len(h.api.callsTo("DELETE /v2/signups/me")) != 0 {
+		t.Fatal("a dry run deleted the account")
+	}
+	signUp(t, h, s, "--new", "--services", "github")
+	deletes := h.api.callsTo("DELETE /v2/signups/me")
+	if s.made != 2 || len(deletes) != 1 || deletes[0].Auth != "Bearer "+signupKeyCanary {
+		t.Fatalf("made %d, deletes %+v", s.made, deletes)
+	}
+	in, _, err := signupStore(t).Read()
+	if err != nil || in.DeviceKey != signupKeyNext || record(t).TokenID != "signuptwo" {
+		t.Fatalf("stored %v, %v", in, err)
+	}
+	dir, _ := config.CredentialsDir()
+	for _, sess := range sessionstore.NewStore(dir).All() {
+		if sess.TokenID == "signupone" {
+			t.Fatalf("a session of the deleted account is kept: %v", sess)
+		}
+	}
+}
+
+// On a machine that is signed in another way it says so and makes
+// nothing: with a key of the run, and with a stored sign-in for any API.
+func TestSignupOnASignedInMachineMakesNothing(t *testing.T) {
+	for name, signIn := range map[string]func(t *testing.T, h *harness){
+		"an API key":   func(_ *testing.T, h *harness) { h.key = testKey },
+		"a device key": func(_ *testing.T, h *harness) { h.deviceKey = testDeviceKey },
+		"an auth key":  func(_ *testing.T, h *harness) { h.authKey = testAuthKey },
+		"a stored key for another API": func(t *testing.T, _ *harness) {
+			if _, _, err := signupStore(t).Replace(auth.SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}, "https://onecli.example.com"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, s := signupHarness(t)
+			signIn(t, h)
+			h.ok("signup", "--services", "github")
+			if got := h.object(); got["status"] != "signed_in" || !strings.Contains(fmt.Sprint(got["message"]), "Nothing was made") {
+				t.Fatalf("answer %s", h.stdout)
+			}
+			if s.made != 0 || len(h.api.allCalls()) != 0 {
+				t.Fatalf("calls: %+v", h.api.allCalls())
+			}
+			h.mustNotContain(testKey, testDeviceKey, testAuthKey)
+		})
+	}
+}
+
+// A OneCLI that takes no agent sign-ups is said in plain words, with the
+// other way in: an older server, one with it switched off, and one whose
+// route answers 404.
+func TestSignupWhereNoneAreTaken(t *testing.T) {
+	for name, set := range map[string]func(h *harness){
+		"an older server": func(h *harness) {
+			h.api.on("GET /v1/instance", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, 200, map[string]any{"origins": map[string]any{"external": "https://app.example.com"}})
+			})
+		},
+		"switched off": func(h *harness) {
+			h.api.on("GET /v1/instance", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, 200, map[string]any{"capabilities": map[string]any{"agentSignUps": false}})
+			})
+		},
+		"no instance route": func(h *harness) {
+			h.api.on("GET /v1/instance", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
+		},
+		"the route answers 404": func(h *harness) {
+			h.api.on("POST /v2/signups", func(w http.ResponseWriter, _ *http.Request) {
+				writeV2Error(w, 404, "not_found", "This OneCLI takes no agent sign-ups. Sign in with a person: onecli login.")
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, s := signupHarness(t)
+			set(h)
+			e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "signup")
+			if !strings.Contains(e.Error, "takes no agent sign-ups") || !strings.Contains(e.Action, "onecli login") {
+				t.Fatalf("error %+v", e)
+			}
+			if _, _, err := signupStore(t).Read(); s.made != 0 || err == nil {
+				t.Fatalf("made %d, stored: %v", s.made, err)
+			}
+		})
+	}
+}
+
+// Too many sign-ups from one address: the wait the server named, the
+// other way in, and no second try.
+func TestSignupRateLimited(t *testing.T) {
+	h, s := signupHarness(t)
+	s.rateLimited = true
+	e := h.fails(exitcode.CodeRateLimited, exitcode.Error, "signup")
+	if e.Error != "Too many sign-ups came from this address." ||
+		!strings.HasPrefix(e.Action, "wait 5 minutes (300 seconds), then run 'onecli signup' again") || !strings.Contains(e.Action, "onecli login") {
+		t.Fatalf("error %+v", e)
+	}
+	if n := len(h.api.callsTo("POST /v2/signups")); n != 1 {
+		t.Fatalf("%d sign-up calls", n)
+	}
+}
+
+// Input the server would refuse is never sent.
+func TestSignupChecksItsInput(t *testing.T) {
+	for _, args := range [][]string{
+		{"--email", "ada"},
+		{"--services", strings.Repeat("a,", 21)},
+		{"--services", strings.Repeat("a", 254)},
+		{"--name", strings.Repeat("n", 65)},
+		{"--services", ""},
+	} {
+		h, _ := signupHarness(t)
+		h.fails(exitcode.CodeValidation, exitcode.Error, append([]string{"signup"}, args...)...)
+		if len(h.api.allCalls()) != 0 {
+			t.Fatalf("%v made a call", args[0])
+		}
+	}
+	h, s := signupHarness(t)
+	h.ok("signup", "--dry-run", "--services", "github")
+	if s.made != 0 {
+		t.Fatal("a dry run signed up")
+	}
+	payload, _ := json.Marshal(h.object()["payload"].(map[string]any)["request"])
+	host, _ := os.Hostname()
+	if want := string(mustJSON(t, map[string]any{"method": "POST", "path": "/v2/signups", "body": map[string]any{"name": host, "services": []string{"github"}}})); string(payload) != want {
+		t.Fatalf("dry run %s, want %s", payload, want)
+	}
+}
+
+// An answer that is not a sign-up safe to store is refused, nothing is
+// stored, and the account it made is deleted with the key it gave.
+func TestSignupRefusesAnAnswerItCannotStore(t *testing.T) {
+	h, s := signupHarness(t)
+	h.api.on("POST /v2/signups", func(w http.ResponseWriter, _ *http.Request) {
+		s.mu.Lock()
+		s.account, s.key = &api.Signup{ID: "sgn_1", Status: api.SignupUnclaimed}, signupKeyCanary
+		s.mu.Unlock()
+		writeJSON(w, 201, map[string]any{"deviceKey": signupKeyCanary, "claimUrl": "javascript:alert(1)", "code": testCode})
+	})
+	if code := h.run("signup"); code != exitcode.Error {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	h.mustNotContain(signupKeyCanary)
+	if _, _, err := signupStore(t).Read(); err == nil || len(h.api.callsTo("DELETE /v2/signups/me")) != 1 {
+		t.Fatalf("stored: %v, deletes: %d", err, len(h.api.callsTo("DELETE /v2/signups/me")))
+	}
+}
+
+// wait returns on each change since the agent was last told: the link
+// opened, the claim, a service connected. With none in time it prints
+// the same state and still succeeds.
+func TestWaitReturnsOnEachChange(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--services", "github,linear", "--no-proof")
+	changes := func() string {
+		data, _ := json.Marshal(h.object()["changes"])
+		return string(data)
+	}
+
+	// Opened before wait started: news at once.
+	s.change(func(a *api.Signup) { a.OpenedAt = new("2026-12-16T08:00:00Z") })
+	h.ok("wait")
+	if changes() != `["opened"]` || h.object()["status"] != "opened" || len(h.slept) != 0 {
+		t.Fatalf("answer %s after %v", h.stdout, h.slept)
+	}
+	if !strings.Contains(h.stderr.String(), "opened the claim link") {
+		t.Fatalf("stderr: %s", h.stderr)
+	}
+	// The claim link is for status and signup only.
+	h.mustNotContain(testClaimURL, "oc_claim_", testCode, signupKeyCanary)
+
+	// Claimed while it waits: asked every five seconds, then told.
+	s.reads, s.onRead = 0, func(n int) {
+		if n == 3 {
+			s.claim()
+		}
+	}
+	h.ok("wait")
+	t.Logf("wait prints: %s", h.stdout)
+	if changes() != `["claimed"]` || !slices.Equal(h.slept, []time.Duration{waitEvery, waitEvery}) {
+		t.Fatalf("answer %s after %v", h.stdout, h.slept)
+	}
+	if got := h.object(); got["claimed_by"] != "a***@example.com" || got["manages"] != true || got["vault_id"] != "vlt_p" {
+		t.Fatalf("answer %s", h.stdout)
+	}
+
+	// A service connected.
+	s.onRead, h.slept = nil, nil
+	s.change(func(a *api.Signup) { a.Services[0].State = api.SignupServiceConnected })
+	h.ok("wait")
+	if changes() != `["connected:github"]` || len(h.slept) != 0 {
+		t.Fatalf("answer %s after %v", h.stdout, h.slept)
+	}
+
+	// Nothing new in time: the state, no change, exit 0.
+	h.ok("wait", "--timeout", "12s")
+	if changes() != `[]` || !slices.Equal(h.slept, []time.Duration{waitEvery, waitEvery, waitEvery}) || h.object()["status"] != "claimed" {
+		t.Fatalf("answer %s after %v", h.stdout, h.slept)
+	}
+
+	// Everything asked for is connected: nothing is left to wait for.
+	h.slept = nil
+	s.change(func(a *api.Signup) { a.Services[1].State = api.SignupServiceConnected })
+	h.ok("wait")
+	h.ok("wait")
+	if changes() != `[]` || len(h.slept) != 0 {
+		t.Fatalf("answer %s after %v", h.stdout, h.slept)
+	}
+}
+
+func TestWaitRefusals(t *testing.T) {
+	h, _ := signupHarness(t)
+	e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "wait")
+	if !strings.Contains(e.Action, "onecli signup") {
+		t.Fatalf("action %q", e.Action)
+	}
+	h.fails(exitcode.CodeValidation, exitcode.Error, "wait", "--timeout", "0s")
+}
+
+// signup --wait hands the message over on stderr, waits for the first
+// change and prints one answer.
+func TestSignupWait(t *testing.T) {
+	h, s := signupHarness(t)
+	s.onRead = func(n int) {
+		if n == 2 {
+			s.change(func(a *api.Signup) { a.OpenedAt = new("2026-12-16T08:00:00Z") })
+		}
+	}
+	signUp(t, h, s, "--wait", "--no-proof")
+	if got := h.object(); got["status"] != "opened" || got["claim_url"] != testClaimURL {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	if !slices.Equal(h.slept, []time.Duration{waitEvery}) || !strings.Contains(h.stderr.String(), "The page should show the code "+testCode) {
+		t.Fatalf("slept %v, stderr: %s", h.slept, h.stderr)
+	}
+}
+
+// status and whoami show the sign-up in each state, and carry it in
+// their JSON. Only status shows the claim link.
+func TestStatusAndWhoamiShowTheSignup(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--services", "github,linear")
+
+	h.ok("status")
+	t.Logf("status prints: %s", h.stdout)
+	got := signupOf(t, h)
+	if got["status"] != "unclaimed" || got["claim_url"] != testClaimURL || got["code"] != testCode || got["ends_soon"] != false ||
+		got["vault_id"] != "vlt_u" || !strings.Contains(fmt.Sprint(got["reminder"]), "waits for your person") {
+		t.Fatalf("status %s", h.stdout)
+	}
+	if h.object()["token_source"] != signInTokenSource || !strings.Contains(h.stderr.String(), "waits for your person to claim it") {
+		t.Fatalf("status %s, stderr %s", h.stdout, h.stderr)
+	}
+	h.ok("whoami")
+	if got := signupOf(t, h); got["status"] != "unclaimed" || got["claim_url"] != nil {
+		t.Fatalf("whoami %s", h.stdout)
+	}
+	h.mustNotContain(testClaimURL, "oc_claim_", testCode, signupKeyCanary)
+	if !strings.Contains(h.stderr.String(), "waits for your person to claim it") {
+		t.Fatalf("whoami stderr: %s", h.stderr)
+	}
+
+	// Opened, and a day left.
+	s.change(func(a *api.Signup) { a.OpenedAt = new("2026-12-16T08:00:00Z") })
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(2 * time.Hour) })
+	h.ok("status")
+	if got := signupOf(t, h); got["status"] != "opened" || got["ends_soon"] != true ||
+		!strings.Contains(h.stderr.String(), "opened the claim link") || !strings.Contains(h.stderr.String(), "ends in less than a day") {
+		t.Fatalf("status %s, stderr %s", h.stdout, h.stderr)
+	}
+
+	// A state of a newer server is shown as it is.
+	s.change(func(a *api.Signup) { a.Status = "on_hold" })
+	h.ok("whoami")
+	if got := signupOf(t, h); got["status"] != "on_hold" || !strings.Contains(h.stderr.String(), "this OneCLI account is on_hold") {
+		t.Fatalf("whoami %s, stderr %s", h.stdout, h.stderr)
+	}
+
+	// Claimed, with one of the two services connected.
+	s.change(func(a *api.Signup) {
+		claimed(a)
+		a.Services[0].State = api.SignupServiceConnected
+	})
+	h.ok("status")
+	got = signupOf(t, h)
+	services, _ := json.Marshal(got["services"])
+	if got["status"] != "claimed" || got["claimed_by"] != "a***@example.com" || got["manages"] != true || got["vault_id"] != "vlt_p" ||
+		got["claim_url"] != nil || got["expires_at"] != nil || got["reminder"] != nil ||
+		string(services) != `[{"kind":"app","name":"github","state":"connected"},{"kind":"app","name":"linear","state":"asked"}]` {
+		t.Fatalf("status %s", h.stdout)
+	}
+	h.terminal()
+	h.ok("status")
+	for _, want := range []string{"claimed by a***@example.com", "manages and starts agent sessions", "github: connected", "linear: waiting for your person"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("the text lacks %q:\n%s", want, h.stdout)
+		}
+	}
+	h.mustNotContain(signupKeyCanary)
+}
+
+// Past its end with a key the server no longer knows, the account ended:
+// the CLI says so from its own record, with the way to start again.
+func TestAnAccountNobodyClaimedIsSaidToHaveEnded(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	s.end()
+	// Before its end a dead key is only a dead key.
+	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "whoami")
+	if strings.Contains(e.Error, "ended") {
+		t.Fatalf("error %+v", e)
+	}
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(-time.Minute) })
+	for _, command := range []string{"status", "whoami"} {
+		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, command)
+		if !strings.Contains(e.Error, "nobody claimed this OneCLI account") || !strings.Contains(e.Action, "onecli signup") {
+			t.Fatalf("%s: %+v", command, e)
+		}
+	}
+	if !strings.Contains(h.stderr.String(), "so it ended. Run 'onecli signup' to start again") {
+		t.Fatalf("stderr: %s", h.stderr)
+	}
+	// And signup starts again, over the dead sign-in.
+	signUp(t, h, s, "--no-proof")
+	if in, _, _ := signupStore(t).Read(); s.made != 2 || in.DeviceKey != signupKeyNext {
+		t.Fatalf("made %d, stored %v", s.made, in)
+	}
+}
+
+// The command that finds the account claimed takes over what the claim
+// changed: the device, the vault, and the session of the vault that is
+// gone. It says so once.
+func TestTheClaimIsLearnedOnce(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	dir, _ := config.CredentialsDir()
+	sessions := sessionstore.NewStore(dir)
+	implicit := func() (sessionstore.Session, bool) {
+		return sessions.VaultOf(h.api.srv.URL, "signupone", sessionstore.Implicit)
+	}
+	if sess, ok := implicit(); !ok || sess.VaultID != "vlt_u" {
+		t.Fatalf("no shared session on the unclaimed vault: %v", sess)
+	}
+
+	s.claim()
+	h.ok("exec", "--", "true")
+	if n := strings.Count(h.stderr.String(), "a***@example.com claimed this OneCLI account. This machine now manages it and starts agent sessions, on vault vlt_p"); n != 1 {
+		t.Fatalf("the claim was said %d times: %s", n, h.stderr)
+	}
+	if in, _, err := signupStore(t).Read(); err != nil || in.DeviceID != "dev_p" || in.DeviceKey != signupKeyCanary {
+		t.Fatalf("stored %v, %v", in, err)
+	}
+	if config.DefaultVault() != "vlt_p" {
+		t.Fatalf("default vault %q", config.DefaultVault())
+	}
+	if _, ok := implicit(); ok {
+		t.Fatal("the unclaimed vault is still remembered as the vault to use")
+	}
+	all := sessions.All()
+	if len(all) != 1 || all[0].VaultID != "vlt_p" || s.started != 2 {
+		t.Fatalf("sessions %v, started %d", all, s.started)
+	}
+	if rec := record(t); !rec.Claimed || rec.VaultID != "vlt_p" || rec.Said != "claimed" {
+		t.Fatalf("record %#v", rec)
+	}
+
+	// Told once: the next commands say nothing and ask nothing.
+	reads := len(h.api.callsTo("GET /v2/signups/me"))
+	h.ok("exec", "--", "true")
+	if strings.Contains(h.stderr.String(), "claimed") || len(h.api.callsTo("GET /v2/signups/me")) != reads {
+		t.Fatalf("stderr: %s", h.stderr)
+	}
+	h.ok("status")
+	if strings.Contains(h.stderr.String(), "claimed this OneCLI account") {
+		t.Fatalf("status said the claim again: %s", h.stderr)
+	}
+
+	// Once the server keeps only the device, the record goes.
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
+	h.ok("whoami")
+	if _, ok := signupStore(t).ReadSignup(); ok || h.object()["signup"] != nil {
+		t.Fatalf("the record is kept: %s", h.stdout)
+	}
+}
+
+// Before the claim connect and run are refused, with the command that
+// works, and start nothing. A token handed over is not the sign-up's.
+func TestConnectAndRunWaitForTheClaim(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	for _, args := range [][]string{{"connect"}, {"connect", "--dry-run"}, {"run", "--", "true"}, {"run", "--dry-run", "--", "true"}} {
+		e := h.fails(exitcode.CodeClaimRequired, exitcode.Forbidden, args...)
+		if !strings.Contains(e.Action, "onecli exec -- <command>") || !strings.Contains(e.Action, "onecli status") {
+			t.Fatalf("%v: %+v", args, e)
+		}
+	}
+	if s.started != 0 || len(h.execed) != 0 {
+		t.Fatalf("started %d sessions, ran %v", s.started, h.execed)
+	}
+	h.in = testToken + "\n"
+	h.ok("connect", "--token", "-", "--dry-run")
+
+	s.claim()
+	h.ok("connect", "--dry-run")
+	h.ok("run", "--dry-run", "--", "true")
+}
+
+// connect takes --no-open as login does.
+func TestConnectTakesNoOpen(t *testing.T) {
+	h := ownerHarness(t)
+	h.ok("connect", "--no-open", "--vault", "Team", "--dry-run")
+}
+
+// The reminder on a command that is not about the sign-up: said when the
+// state changed, then at most every half hour, on stderr, with no link.
+func TestTheReminderIsSaidEveryHalfHourAndOnEachChange(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	const line = "onecli: this OneCLI account waits for your person to claim it."
+	run := func() string {
+		t.Helper()
+		h.ok("exec", "--", "true")
+		if strings.Contains(h.stdout.String(), "onecli:") || strings.Contains(h.stderr.String(), "oc_claim_") {
+			t.Fatalf("stdout %q, stderr %q", h.stdout, h.stderr)
+		}
+		h.mustNotContain(signupKeyCanary, testCode)
+		return h.stderr.String()
+	}
+	// Told a moment ago by signup: nothing.
+	if got := run(); strings.Contains(got, "onecli:") {
+		t.Fatalf("said again at once: %s", got)
+	}
+	changeRecord(t, func(r *auth.Signup) { r.SaidAt = time.Now().Add(-29 * time.Minute) })
+	if got := run(); strings.Contains(got, "onecli:") {
+		t.Fatalf("said again after 29 minutes: %s", got)
+	}
+	changeRecord(t, func(r *auth.Signup) { r.SaidAt = time.Now().Add(-31 * time.Minute) })
+	if got := run(); strings.Count(got, line) != 1 || !strings.Contains(got, "'onecli status' shows the claim link") {
+		t.Fatalf("not said once after 31 minutes: %s", got)
+	}
+	if got := run(); strings.Contains(got, "onecli:") {
+		t.Fatalf("said twice: %s", got)
+	}
+	// A change is said at once, and once.
+	s.change(func(a *api.Signup) { a.OpenedAt = new("2026-12-16T08:00:00Z") })
+	if got := run(); strings.Count(got, "your person opened the claim link") != 1 {
+		t.Fatalf("the change was not said: %s", got)
+	}
+	if got := run(); strings.Contains(got, "onecli:") {
+		t.Fatalf("the change was said twice: %s", got)
+	}
+	// A server that does not answer fails no command.
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
+	run()
+	// Commands that never call OneCLI ask nothing.
+	reads := len(h.api.callsTo("GET /v2/signups/me"))
+	h.ok("version")
+	h.ok("config", "get", "api-host")
+	if len(h.api.callsTo("GET /v2/signups/me")) != reads {
+		t.Fatal("a command that calls nothing asked about the sign-up")
+	}
+}
+
+// agedSession makes the shared session look checked d ago.
+func agedSession(t *testing.T, d time.Duration) {
+	t.Helper()
+	dir, _ := config.CredentialsDir()
+	store := sessionstore.NewStore(dir)
+	for _, sess := range store.All() {
+		if err := store.Synced(sess.Key, sess.Token, time.Now().Add(-d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The session a sign-in's commands share takes on the services its vault
+// gained: checked at most every 20 seconds, and always by status,
+// services and wait.
+func TestTheSharedSessionFollowsItsVault(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	h.ok("exec", "--", "true")
+	s.mu.Lock()
+	s.vaultServices = []api.Service{{ID: "svc_test", VaultID: "vlt_p", Name: "Test key"}, {ID: "svc_gh", VaultID: "vlt_p", Name: "GitHub"}}
+	s.sessionServices = []api.SessionService{{ID: "svc_test", Name: "Test key"}}
+	s.mu.Unlock()
+	const read = "GET /v2/vaults/vlt_p/services"
+	added := func() []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return slices.Clone(s.added)
+	}
+
+	// Started a moment ago: it has what the vault had.
+	h.ok("exec", "--", "true")
+	agedSession(t, 19*time.Second)
+	h.ok("exec", "--", "true")
+	h.ok("check", "GET", "https://api.github.com/user")
+	if len(h.api.callsTo(read)) != 0 || len(added()) != 0 {
+		t.Fatalf("checked within 20 seconds: %v", added())
+	}
+	// After 20 seconds the next command gives it the service it lacks.
+	agedSession(t, 21*time.Second)
+	h.ok("exec", "--", "true")
+	puts := h.api.callsTo("PUT /v2/agent-sessions/ses_u2/services/svc_gh")
+	if len(h.api.callsTo(read)) != 1 || !slices.Equal(added(), []string{"svc_gh"}) || len(puts) != 1 || puts[0].Auth != "Bearer "+signupKeyCanary {
+		t.Fatalf("reads %d, added %v", len(h.api.callsTo(read)), added())
+	}
+	h.ok("exec", "--", "true")
+	if len(h.api.callsTo(read)) != 1 {
+		t.Fatal("checked again within 20 seconds")
+	}
+	// status, services and wait always check.
+	s.mu.Lock()
+	s.sessionServices = append(s.sessionServices, api.SessionService{ID: "svc_gh", Name: "GitHub"})
+	s.mu.Unlock()
+	for n, command := range []string{"status", "services", "wait"} {
+		h.ok(command)
+		if got := len(h.api.callsTo(read)); got != n+2 {
+			t.Fatalf("%s: %d reads, want %d", command, got, n+2)
+		}
+	}
+	if !slices.Equal(added(), []string{"svc_gh"}) {
+		t.Fatalf("a service the session has was added again: %v", added())
+	}
+}
+
+// A session handed over as a token is never changed, and neither is one
+// started for chosen services.
+func TestOnlyASharedSessionFollowsItsVault(t *testing.T) {
+	h := ownerHarness(t)
+	t.Setenv("ONECLI_AGENT_TOKEN", testToken)
+	h.ok("status")
+	h.ok("services")
+	for _, c := range h.api.allCalls() {
+		if c.Method == http.MethodPut || strings.HasPrefix(c.Path, "/v2/vaults/") {
+			t.Fatalf("a held session was checked against a vault: %s %s", c.Method, c.Path)
+		}
+	}
+	t.Setenv("ONECLI_AGENT_TOKEN", "")
+	src, err := h.factory().newSessionSource(testKey, "vlt_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.services = []string{"svc_1"}
+	src.followVault(t.Context(), sessionstore.Session{SessionID: "ses_4", VaultID: "vlt_1"}, true)
+	src.services, src.store = nil, nil
+	src.followVault(t.Context(), sessionstore.Session{SessionID: "ses_4", VaultID: "vlt_1"}, true)
+	for _, c := range h.api.allCalls() {
+		if c.Method == http.MethodPut || strings.HasPrefix(c.Path, "/v2/vaults/") {
+			t.Fatalf("a session for chosen services, or a run's own, was checked: %s %s", c.Method, c.Path)
+		}
+	}
+}
+
+// With no account the error names both ways in, and a sign-in nobody
+// answers ends by naming the one that needs no person.
+func TestTheWaysInNameEachOther(t *testing.T) {
+	h, _ := signupHarness(t)
+	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "vaults", "list")
+	if !strings.Contains(e.Action, "'onecli login' when your person is here") || !strings.Contains(e.Action, "'onecli signup' when they are not") {
+		t.Fatalf("action %q", e.Action)
+	}
+	e = h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "services")
+	if !strings.Contains(e.Action, "onecli login") || !strings.Contains(e.Action, "onecli signup") {
+		t.Fatalf("action %q", e.Action)
+	}
+	h.api.on("POST /v1/auth/cli/session", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(cliSession)) })
+	for _, status := range []string{"pending", "expired"} {
+		h.api.on("GET /v1/auth/cli/poll", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, map[string]any{"status": status})
+		})
+		e = h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "login", "--no-open", "--timeout", "4s")
+		if !strings.Contains(e.Action, "onecli signup") || !strings.Contains(e.Action, "onecli login") {
+			t.Fatalf("%s: action %q", status, e.Action)
+		}
+	}
+}
