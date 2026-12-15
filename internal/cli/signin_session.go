@@ -58,11 +58,11 @@ const (
 	// keepAliveEvery is how often a run's forwarder looks at its session's
 	// end, to move it forward before it runs low.
 	keepAliveEvery = time.Minute
-	// followVaultEvery is how often, at most, a command checks that the
-	// shared session has every service of its vault. A check on every
-	// command would put two calls in front of each 'onecli exec'. With
-	// this, a service a person connects works within seconds, and
-	// commands run back to back stay as fast as they were.
+	// followVaultEvery is how often, at most, a command checks what the
+	// vault of the shared session gained. A check on every command would
+	// put a call in front of each 'onecli exec'. With this, a service a
+	// person connects works within seconds, and commands run back to back
+	// stay as fast as they were.
 	followVaultEvery = 20 * time.Second
 )
 
@@ -501,6 +501,7 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 		SessionID: got.ID, VaultID: s.vaultID, VaultName: s.vaultName, Token: got.Token,
 		ExpiresAt: expires, Gateway: sessionstore.Gateway(got.Gateway), CAPEM: string(pem),
 		ServicesSyncedAt: time.Now(),
+		SeenServices:     mapRows(got.Services, func(sv api.SessionService) string { return sv.ID }),
 	}
 	if err := sess.Check(); err != nil {
 		return sessionstore.Session{}, err
@@ -518,26 +519,69 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 // command, and a check that failed counts as one: the next is due after
 // followVaultEvery like any other, so a server that refuses the reads is
 // not asked by every command.
+//
+// Gained is not the same as lacking: a service a person took out of the
+// session is in the vault and not in the session too, and must stay out.
+// So the stored session remembers the vault's services it was checked
+// against (SeenServices), and only one that is not among them is given.
 func (s *sessionSource) followVault(ctx context.Context, sess sessionstore.Session, always bool) {
 	if s.store == nil || s.services != nil || (!always && time.Since(sess.ServicesSyncedAt) < followVaultEvery) {
 		return
 	}
 	client := api.New(s.api, s.key)
-	var has api.AgentSession
-	var hasErr error
-	var wg sync.WaitGroup
-	wg.Go(func() { has, hasErr = client.Session(ctx, sess.SessionID) })
+	_ = s.store.Synced(sess.Key, sess.Token, time.Now(), giveGained(ctx, client, sess))
+}
+
+// giveGained gives sess the services of its vault it has not seen, and
+// returns the ones it has seen now: nil when the vault could not be read.
+// A service the server refuses is one a session cannot have, and counts as
+// seen. One whose add got no answer does not: the next check tries again.
+func giveGained(ctx context.Context, client *api.Client, sess sessionstore.Session) []string {
 	vault, err := client.Services(ctx, sess.VaultID)
-	wg.Wait()
-	if err == nil && hasErr == nil {
-		for _, sv := range vault {
-			if !slices.ContainsFunc(has.Services, func(o api.SessionService) bool { return o.ID == sv.ID }) {
-				// One the server refuses is one a session cannot have.
-				_ = client.AddSessionService(ctx, sess.SessionID, sv.ID)
-			}
+	if err != nil {
+		return nil
+	}
+	seen := sess.SeenServices
+	if len(seen) == 0 {
+		has, err := client.Session(ctx, sess.SessionID)
+		if err != nil {
+			return nil
+		}
+		seen = seenAtStart(has, vault)
+	}
+	now := make([]string, 0, len(vault))
+	for _, sv := range vault {
+		if slices.Contains(seen, sv.ID) || answered(client.AddSessionService(ctx, sess.SessionID, sv.ID)) {
+			now = append(now, sv.ID)
 		}
 	}
-	_ = s.store.Synced(sess.Key, sess.Token, time.Now())
+	return now
+}
+
+// seenAtStart is what a session with nothing remembered has seen of its
+// vault: the services it holds, and the ones that are older than it. It
+// was started with all its vault had, so an older one it lacks was taken
+// out of it. A session started by an older onecli is read this way, and
+// one whose start listed no services.
+func seenAtStart(sess api.AgentSession, vault []api.Service) []string {
+	seen := mapRows(sess.Services, func(sv api.SessionService) string { return sv.ID })
+	started, err := time.Parse(time.RFC3339, sess.CreatedAt)
+	if err != nil {
+		return seen
+	}
+	for _, sv := range vault {
+		if made, err := time.Parse(time.RFC3339, sv.CreatedAt); err == nil && !made.After(started) {
+			seen = append(seen, sv.ID)
+		}
+	}
+	return seen
+}
+
+// answered reports whether the server answered a call for good: it did
+// what was asked, or refused it. No answer, a 429 and a 5xx are not that.
+func answered(err error) bool {
+	e, ok := errors.AsType[*api.APIError](err)
+	return err == nil || (ok && e.StatusCode < http.StatusInternalServerError && e.StatusCode != http.StatusTooManyRequests)
 }
 
 // followStoredVaults is followVault, now, for every session the commands

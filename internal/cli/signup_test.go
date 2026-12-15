@@ -47,9 +47,11 @@ type fakeSignups struct {
 	made, started int
 	// vaultServices are the services of the key's vault, sessionServices
 	// the ones its session lists, and added the ids a command gave it.
-	vaultServices   []api.Service
-	sessionServices []api.SessionService
-	added           []string
+	// sessionCreatedAt is when the session says it started.
+	vaultServices    []api.Service
+	sessionServices  []api.SessionService
+	sessionCreatedAt string
+	added            []string
 	// rateLimited makes a sign-up answer 429.
 	rateLimited bool
 	// onRead, when set, runs before each read of the sign-up, with the
@@ -212,10 +214,11 @@ func signupHarness(t *testing.T) (*harness, *fakeSignups) {
 		_ = json.NewDecoder(r.Body).Decode(&b)
 		s.mu.Lock()
 		s.started++
-		n := s.started
+		n, services := s.started, s.sessionServices
 		s.mu.Unlock()
 		writeJSON(w, 201, map[string]any{
 			"id": fmt.Sprintf("ses_u%d", n), "name": b["name"], "vaultId": b["vaultId"], "status": "live", "token": testRunToken,
+			"services":  services,
 			"expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 			"gateway":   map[string]any{"address": gateway.Listener.Addr().String(), "scheme": "http"},
 		})
@@ -223,7 +226,7 @@ func signupHarness(t *testing.T) (*harness, *fakeSignups) {
 	handle("GET /v2/agent-sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		writeJSON(w, 200, api.AgentSession{ID: r.PathValue("id"), Status: "live", Services: s.sessionServices})
+		writeJSON(w, 200, api.AgentSession{ID: r.PathValue("id"), Status: "live", Services: s.sessionServices, CreatedAt: s.sessionCreatedAt})
 	})
 	handle("PUT /v2/agent-sessions/{id}/services/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -1008,7 +1011,7 @@ func agedSession(t *testing.T, d time.Duration) {
 	dir, _ := config.CredentialsDir()
 	store := sessionstore.NewStore(dir)
 	for _, sess := range store.All() {
-		if err := store.Synced(sess.Key, sess.Token, time.Now().Add(-d)); err != nil {
+		if err := store.Synced(sess.Key, sess.Token, time.Now().Add(-d), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1064,6 +1067,62 @@ func TestTheSharedSessionFollowsItsVault(t *testing.T) {
 	}
 	if !slices.Equal(added(), []string{"svc_gh"}) {
 		t.Fatalf("a service the session has was added again: %v", added())
+	}
+}
+
+// A service a person took out of the shared session stays out: the
+// session gains only what its vault gained. That holds when the start
+// listed the session's services, and when it listed none, which is also
+// how a session stored by an older onecli reads: the first check then
+// tells a service the vault had at the start from one connected since.
+func TestAServiceTakenOutOfTheSharedSessionStaysOut(t *testing.T) {
+	const before, started, after = "2026-12-16T09:00:00Z", "2026-12-16T10:00:00Z", "2026-12-16T11:00:00Z"
+	test := api.Service{ID: "svc_test", VaultID: "vlt_p", Name: "Test key", CreatedAt: before}
+	github := api.Service{ID: "svc_gh", VaultID: "vlt_p", Name: "GitHub", CreatedAt: before}
+	linear := api.Service{ID: "svc_lin", VaultID: "vlt_p", Name: "Linear", CreatedAt: after}
+	holds := func(services ...api.Service) []api.SessionService {
+		return mapRows(services, func(sv api.Service) api.SessionService { return api.SessionService{ID: sv.ID, Name: sv.Name} })
+	}
+	for _, tc := range []struct {
+		name string
+		// listed says the start's answer lists the session's services.
+		listed bool
+	}{
+		{name: "the start lists the session's services", listed: true},
+		{name: "the start lists none, as for a session an older onecli stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := signupHarness(t)
+			signUp(t, h, s)
+			s.claim()
+			set := func(vault []api.Service, session []api.SessionService) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				s.vaultServices, s.sessionServices, s.sessionCreatedAt = vault, session, started
+			}
+			added := func() []string {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return slices.Clone(s.added)
+			}
+			if tc.listed {
+				set([]api.Service{test, github}, holds(test, github))
+			}
+			h.ok("exec", "--", "true")
+
+			// A person takes GitHub out of the session, and connects Linear.
+			set([]api.Service{test, github, linear}, holds(test))
+			h.ok("status")
+			if !slices.Equal(added(), []string{"svc_lin"}) {
+				t.Fatalf("the session was given %v, want only the service its vault gained", added())
+			}
+			// Then they take Linear out too: it stays out, like GitHub.
+			h.ok("status")
+			h.ok("services")
+			if !slices.Equal(added(), []string{"svc_lin"}) {
+				t.Fatalf("a service taken out of the session came back: %v", added())
+			}
+		})
 	}
 }
 

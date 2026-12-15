@@ -74,10 +74,15 @@ type Session struct {
 	Gateway   Gateway   `json:"gateway"`
 	// CAPEM is the gateway's certificate, fetched once when started.
 	CAPEM string `json:"caPem"`
-	// ServicesSyncedAt is when the session was last given every service
-	// of its vault: when it started, or when a command last checked what
-	// the vault gained since.
+	// ServicesSyncedAt is when the session was last given what its vault
+	// gained: when it started, or when a command last checked.
 	ServicesSyncedAt time.Time `json:"servicesSyncedAt,omitzero"`
+	// SeenServices are the ids of the vault's services the session was
+	// already checked against. Only a service that is not among them is
+	// new to the session: one a person took out of it is, and stays out.
+	// Empty until the first check when the start listed no services, and
+	// for a session an older onecli stored.
+	SeenServices []string `json:"seenServices,omitempty"`
 }
 
 // String hides the token from %v and %s.
@@ -228,14 +233,19 @@ func (s *Store) Forget(k Key) error {
 }
 
 // Synced records that k's stored session with token was checked against
-// the services of its vault at the time at.
-func (s *Store) Synced(k Key, token string, at time.Time) error {
+// the services of its vault at the time at, and seen as the services it
+// has now been checked against. A nil seen is a check that learned
+// nothing: what was seen before is kept.
+func (s *Store) Synced(k Key, token string, at time.Time, seen []string) error {
 	return s.change(func(f *file) bool {
 		i := slices.IndexFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
 		if i < 0 {
 			return false
 		}
 		f.Sessions[i].ServicesSyncedAt = at
+		if seen != nil {
+			f.Sessions[i].SeenServices = seen
+		}
 		return true
 	})
 }

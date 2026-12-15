@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -398,9 +399,10 @@ func TestForgetRemovesTheSessionAndItsAliases(t *testing.T) {
 	}
 }
 
-// Synced records when a session was checked against its vault, for the
-// session that holds the token only.
-func TestSyncedRecordsTheTimeOfTheSessionWithTheToken(t *testing.T) {
+// Synced records when a session was checked against its vault and which
+// services it has seen, for the session that holds the token only. A
+// check that learned nothing keeps what was seen before.
+func TestSyncedRecordsTheCheckOfTheSessionWithTheToken(t *testing.T) {
 	st := NewStore(t.TempDir())
 	var n atomic.Int32
 	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
@@ -409,16 +411,24 @@ func TestSyncedRecordsTheTimeOfTheSessionWithTheToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
-	if err := st.Synced(k, "oc_agent_another", at); err != nil {
+	seen := []string{"svc_1", "svc_2"}
+	if err := st.Synced(k, "oc_agent_another", at, seen); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.IsZero() {
-		t.Fatalf("another token's check was recorded: %v", got.ServicesSyncedAt)
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.IsZero() || got.SeenServices != nil {
+		t.Fatalf("another token's check was recorded: %v, %v", got.ServicesSyncedAt, got.SeenServices)
 	}
-	if err := st.Synced(k, sess.Token, at); err != nil {
+	if err := st.Synced(k, sess.Token, at, seen); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(at) {
-		t.Fatalf("recorded %v, want %v", got.ServicesSyncedAt, at)
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(at) || !slices.Equal(got.SeenServices, seen) {
+		t.Fatalf("recorded %v and %v, want %v and %v", got.ServicesSyncedAt, got.SeenServices, at, seen)
+	}
+	later := at.Add(time.Second)
+	if err := st.Synced(k, sess.Token, later, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(later) || !slices.Equal(got.SeenServices, seen) {
+		t.Fatalf("a check that learned nothing recorded %v and %v", got.ServicesSyncedAt, got.SeenServices)
 	}
 }
