@@ -68,8 +68,9 @@ Signed in with 'onecli login' and no session token here (or with
 and until when.
 
 After 'onecli signup' it also shows how the account stands: unclaimed
-with the claim link and the code for your person, or claimed, by whom,
-and each service you asked for as connected or waiting.`,
+with the claim link and the code for your person, opened once they
+opened the link, or claimed, by whom, and each service you asked for as
+connected or waiting.`,
 		Example: `  onecli status
   onecli status --vault Production
   onecli status --fields vault_id`,

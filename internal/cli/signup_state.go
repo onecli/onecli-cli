@@ -50,6 +50,7 @@ const (
 // ClaimURL and Code are for the agent's person: only `status` carries
 // them. ClaimedBy and Email are masked addresses.
 type signupOut struct {
+	// Status is unclaimed, opened, claimed or expired.
 	Status   string `json:"status"`
 	ClaimURL string `json:"claim_url,omitempty"`
 	Code     string `json:"code,omitempty"`
@@ -223,11 +224,22 @@ type signupLook struct {
 // key the server no longer knows, the account ended: the record says so.
 // A nil look with no error means there is no sign-up to show any more.
 func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
-	s, err := api.New(h.rec.API, h.key).Signup(ctx)
-	unknown := api.IsStatus(err, http.StatusUnauthorized) || api.IsStatus(err, http.StatusNotFound)
+	client := api.New(h.rec.API, h.key)
+	s, err := client.Signup(ctx)
+	pastEnd := !h.rec.Claimed && !time.Now().Before(h.rec.ExpiresAt)
+	if pastEnd && api.IsStatus(err, http.StatusNotFound) {
+		// The server has no sign-up for this key: it kept a claimed one
+		// for a while and then only the device, or it takes no sign-ups
+		// any more, and says so to every key. An unclaimed account's key
+		// ends with it, so whether the key still works says which.
+		var self api.Self
+		if self, err = client.Self(ctx); err == nil {
+			return nil, h.learnOldClaim(self.Identity.ID)
+		}
+	}
 	var out signupOut
 	switch {
-	case unknown && !h.rec.Claimed && !time.Now().Before(h.rec.ExpiresAt):
+	case pastEnd && api.IsStatus(err, http.StatusUnauthorized):
 		out = signupOut{Status: signupExpired, ExpiresAt: new(h.rec.ExpiresAt.UTC().Format(time.RFC3339)),
 			VaultID: h.rec.VaultID, Services: []signupServiceOut{}}
 	case h.rec.Claimed && api.IsStatus(err, http.StatusNotFound):
@@ -290,20 +302,35 @@ func (h *signupHere) read(s api.Signup) signupOut {
 // The record is marked last: a step that failed is done again by the
 // next command, and each step can be done twice.
 func (h *signupHere) learnClaim(s api.Signup) error {
+	if err := errors.Join(h.leaveUnclaimedVault(s.Device.ID), config.SetConfigValue("vault", s.VaultID)); err != nil {
+		return err
+	}
+	h.rec.Claimed, h.rec.VaultID = true, s.VaultID
+	return h.store.UpdateSignup(h.rec.TokenID, func(r *auth.Signup) { r.Claimed, r.VaultID = true, s.VaultID })
+}
+
+// leaveUnclaimedVault stores that this machine's key belongs to the
+// device deviceID now, and forgets the shared session of the unclaimed
+// account's vault.
+func (h *signupHere) leaveUnclaimedVault(deviceID string) error {
 	dir, err := config.CredentialsDir()
 	if err != nil {
 		return err
 	}
 	old := sessionstore.Key{API: h.rec.API, TokenID: h.rec.TokenID, Vault: h.rec.VaultID}
-	if err := errors.Join(
-		h.store.MoveDevice(h.key, s.Device.ID),
-		config.SetConfigValue("vault", s.VaultID),
-		sessionstore.NewStore(dir).Forget(old),
-	); err != nil {
+	return errors.Join(h.store.MoveDevice(h.key, deviceID), sessionstore.NewStore(dir).Forget(old))
+}
+
+// learnOldClaim is learnClaim for a claim the server has no sign-up of
+// any more: the key still works after the account's end, as the device
+// deviceID. The server no longer says which vault was claimed, so the
+// sign-in's commands pick one as any sign-in does, and the record goes:
+// this is a sign-in like any other now.
+func (h *signupHere) learnOldClaim(deviceID string) error {
+	if err := h.leaveUnclaimedVault(deviceID); err != nil {
 		return err
 	}
-	h.rec.Claimed, h.rec.VaultID = true, s.VaultID
-	return h.store.UpdateSignup(h.rec.TokenID, func(r *auth.Signup) { r.Claimed, r.VaultID = true, s.VaultID })
+	return h.store.ForgetSignup()
 }
 
 // tell says the reminder line on stderr and records what the agent was

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,9 +96,16 @@ func TestSignupRecordGoesWithItsSignIn(t *testing.T) {
 }
 
 // A claim moves the key to another device: the id changes, the key does
-// not, and another key stored meanwhile is left alone.
+// not, and another key stored meanwhile is left alone. With no sign-in
+// stored there is nothing to move.
 func TestMoveDevice(t *testing.T) {
 	s := NewStore(t.TempDir())
+	if err := s.MoveDevice("oc_device_abc_one", "dev_p"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Read(); !errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("a device was stored with no sign-in: %v", err)
+	}
 	in := SignIn{DeviceKey: "oc_device_abc_one", DeviceID: "dev_u"}
 	if _, _, err := s.Replace(in, "https://api.example.com"); err != nil {
 		t.Fatal(err)

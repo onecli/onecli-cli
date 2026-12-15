@@ -51,7 +51,8 @@ func newWaitCmd(f *Factory) *cobra.Command {
 stands. It returns on each change: your person opened the claim link,
 claimed the account, or connected a service you asked for. Run it again
 for the next one. A change that happened before it started is news too,
-and it returns at once.
+and it returns at once. An account nobody claimed in its 7 days reads
+expired: 'onecli signup' starts again.
 
 When time runs out it prints the same state with no change, and still
 succeeds. Nothing needs it: you may end your turn and look again later

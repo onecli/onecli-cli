@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -112,8 +113,8 @@ func (s *Store) writeSignup(rec Signup) error {
 }
 
 // MoveDevice records that the device key key now belongs to the device
-// id: a claim moved it to a device of the person who claimed. With
-// another key stored meanwhile, nothing is written.
+// id: a claim moved it to a device of the person who claimed. With no
+// sign-in stored, or another key stored meanwhile, nothing is written.
 func (s *Store) MoveDevice(key, id string) error {
 	release, err := s.lock()
 	if err != nil {
@@ -121,7 +122,12 @@ func (s *Store) MoveDevice(key, id string) error {
 	}
 	defer release()
 	in, _, err := s.read()
-	if err != nil || in.DeviceKey != key || in.DeviceID == id {
+	switch {
+	case errors.Is(err, ErrNotSignedIn):
+		return nil
+	case err != nil:
+		return err
+	case in.DeviceKey != key || in.DeviceID == id:
 		return nil
 	}
 	if err := s.writeFile(s.dir, deviceFile, []byte(id)); err != nil {

@@ -824,6 +824,48 @@ func TestAnAccountNobodyClaimedIsSaidToHaveEnded(t *testing.T) {
 	if in, _, _ := signupStore(t).Read(); s.made != 2 || in.DeviceKey != signupKeyNext {
 		t.Fatalf("made %d, stored %v", s.made, in)
 	}
+
+	// A server that takes no sign-ups any more says so to every key. The
+	// key is dead all the same, so the account is still said to have ended.
+	s.end()
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(-time.Minute) })
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
+	if e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "status"); !strings.Contains(e.Error, "nobody claimed this OneCLI account") {
+		t.Fatalf("status: %+v", e)
+	}
+}
+
+// A machine that ran nothing for so long that the server kept only the
+// device of its claim still holds a key that works. It is not told the
+// account ended: it takes over the device, drops the vault that is gone,
+// and is signed in like any other.
+func TestAClaimTheServerForgotIsStillLearned(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) { notFound(w) })
+	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(-30 * 24 * time.Hour) })
+
+	h.ok("exec", "--", "true")
+	if strings.Contains(h.stderr.String(), "ended") {
+		t.Fatalf("a key that works was said to have ended: %s", h.stderr)
+	}
+	if _, ok := signupStore(t).ReadSignup(); ok {
+		t.Fatal("the record is kept")
+	}
+	if in, _, err := signupStore(t).Read(); err != nil || in.DeviceID != "dev_p" || in.DeviceKey != signupKeyCanary {
+		t.Fatalf("stored %v, %v", in, err)
+	}
+	dir, _ := config.CredentialsDir()
+	if all := sessionstore.NewStore(dir).All(); len(all) != 1 || all[0].VaultID != "vlt_p" {
+		t.Fatalf("sessions %v", all)
+	}
+
+	// The key works, so signup makes nothing over it.
+	h.ok("signup")
+	if got := h.object(); got["status"] != "signed_in" || s.made != 1 {
+		t.Fatalf("made %d, answer %s", s.made, h.stdout)
+	}
 }
 
 // The command that finds the account claimed takes over what the claim
