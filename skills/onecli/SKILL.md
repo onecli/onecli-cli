@@ -62,6 +62,9 @@ onecli status                            # the account, the link and the code, a
 - After the claim nothing has to be run again. The same sign-in works in
   your person's account, and the session your commands share takes on
   each service they connect.
+- Write no vault id into a script or a file before the claim. The claim
+  moves this machine to a vault of your person's organization, and onecli
+  follows it by itself.
 - `onecli signup` again shows the account and changes nothing. With
   `--services` or `--email` it changes what you asked for. With your
   person here, `onecli login` signs in at once instead.
