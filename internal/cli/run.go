@@ -316,6 +316,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		env = f.childEnv(cfg, caPath, true)
 	}
 	env = append(env, "ONECLI_GATEWAY=true")
+	env = withGitOverGateway(env)
 
 	// The skill is the server's page for this agent, else the copy built
 	// in. A known agent gets it in its own skills folder, and a hook where
@@ -778,6 +779,16 @@ func ensureEnv(env []string, key, value string) []string {
 		}
 	}
 	return append(env, prefix+value)
+}
+
+// withGitOverGateway gives git and gh what agent.env gives them: the
+// GitHub SSH to https rewrite, set as given, and a GH_TOKEN placeholder.
+// A GH_TOKEN already here wins, as with ensureEnv's other callers.
+func withGitOverGateway(env []string) []string {
+	for _, kv := range sessionenv.GitConfigPairs {
+		env = append(stripKey(env, kv[0]), kv[0]+"="+kv[1])
+	}
+	return ensureEnv(env, sessionenv.GHTokenVar, sessionenv.GHTokenPlaceholder)
 }
 
 // agentSkillDir returns the integration spec for a known agent command, or

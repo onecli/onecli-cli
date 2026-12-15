@@ -160,6 +160,34 @@ func TestEnsureEnv(t *testing.T) {
 	})
 }
 
+func TestWithGitOverGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"no token: the placeholder", "", sessionenv.GHTokenPlaceholder},
+		{"an existing token wins", "ghp_mine", "ghp_mine"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := []string{"HOME=/h", "GIT_CONFIG_COUNT=9"}
+			if tc.in != "" {
+				env = append(env, "GH_TOKEN="+tc.in)
+			}
+			env = withGitOverGateway(env)
+			if v, _ := envValue(env, "GH_TOKEN"); v != tc.want {
+				t.Errorf("GH_TOKEN = %q, want %q", v, tc.want)
+			}
+			for _, kv := range sessionenv.GitConfigPairs {
+				if n := len(env) - len(stripKey(env, kv[0])); n != 1 {
+					t.Fatalf("%s appears %d times", kv[0], n)
+				}
+				if v, _ := envValue(env, kv[0]); v != kv[1] {
+					t.Errorf("%s = %q, want %q", kv[0], v, kv[1])
+				}
+			}
+		})
+	}
+}
+
 func TestCodexSkipsGatewayHook(t *testing.T) {
 	// Codex renders injected hook context visibly in its transcript
 	// (Claude injects it silently), so `onecli run` must NOT register the

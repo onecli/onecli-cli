@@ -552,3 +552,37 @@ func TestNoProxyAddsOnlyAPrivateAPIHost(t *testing.T) {
 		}
 	}
 }
+
+// The same names, values and order as the connect script writes, right
+// after DENO_CERT.
+func TestPairsEndWithGitAndGH(t *testing.T) {
+	want := [][2]string{
+		{"DENO_CERT", good().BundleFile},
+		{"GIT_CONFIG_COUNT", "4"},
+		{"GIT_CONFIG_KEY_0", "url.https://github.com/.insteadOf"},
+		{"GIT_CONFIG_VALUE_0", "git@github.com:"},
+		{"GIT_CONFIG_KEY_1", "url.https://github.com/.insteadOf"},
+		{"GIT_CONFIG_VALUE_1", "ssh://git@github.com/"},
+		{"GIT_CONFIG_KEY_2", "url.https://gist.github.com/.insteadOf"},
+		{"GIT_CONFIG_VALUE_2", "git@gist.github.com:"},
+		{"GIT_CONFIG_KEY_3", "url.https://gist.github.com/.insteadOf"},
+		{"GIT_CONFIG_VALUE_3", "ssh://git@gist.github.com/"},
+		{"GH_TOKEN", "onecli-gateway-placeholder"},
+	}
+	pairs := good().Pairs()
+	if len(pairs) < len(want) {
+		t.Fatalf("pairs = %v", pairs)
+	}
+	got := pairs[len(pairs)-len(want):]
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("pair %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+	text := good().Render()
+	for _, kv := range want[1:] {
+		if line := "export " + kv[0] + "='" + kv[1] + "'\n"; !strings.Contains(text, line) {
+			t.Errorf("agent.env lacks %q", line)
+		}
+	}
+}
