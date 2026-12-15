@@ -335,42 +335,6 @@ or a service, ending an agent session and revoking an API key ask first;
 where no one can answer (a script, CI, an agent, `--json`) they need
 `--yes`.
 
-## Demo sandbox (preview)
-
-`onecli demo` is a free hosted demo sandbox, where the OneCLI offers one: a
-box that already holds an agent session on a vault of yours, to try OneCLI
-in. Each person gets one, once. It is a preview: it may change or be
-removed. It uses the API key `onecli login` saved.
-
-```bash
-onecli demo start
-onecli demo status
-onecli demo open
-onecli demo run -- curl -s https://httpbin.org/bearer
-onecli demo run -- 'echo one && echo two'
-onecli demo end
-```
-
-`start` answers once the sandbox is connected, and shows the running one
-when you have one already. `status`, `open`, `run` and `end` answer
-`NO_DEMO_SANDBOX` when you have none. `open` opens the sandbox's desktop in
-your browser, signed in already. Each run makes a fresh link that works for
-10 minutes; it is printed only with `--no-open`, or where no browser opens,
-since it signs its holder in. `run` runs one shell command: the words after
-`--` joined with spaces, or one quoted string, at most 4,000 characters. A
-command still running after 45 seconds is stopped and exits 124. At a
-terminal `run` prints the command's output; otherwise it prints
-`exit_code`, `stdout`, `stderr` and `truncated`. Either way it **exits with
-the command's own exit code** when the call itself worked. A refused call
-prints nothing on stdout, and on stderr an error whose code says why:
-`DEMO_SANDBOX_LIMIT` (each person gets one demo sandbox),
-`DEMO_SANDBOX_STARTING` (one is being made: run `start` again shortly),
-`DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
-`DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
-sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
-minutes, 10 `open` links and 30 `run` calls a minute). `demo end` ends the
-sandbox at once; `start`, `open` and `end` take `--dry-run`.
-
 ## Configuration
 
 | Setting | Variable | `onecli config` key |

@@ -49,7 +49,6 @@ internal/cli/        # the command tree, one file per command family
                      #   naming a vault, choosing one, asking first, the JSON a command prints
   signin_session.go  #   the agent session a sign-in's commands share
   run_session.go     #   the session `run` uses: the one held here, or its own
-  demo.go            #   preview: the person's free hosted demo sandbox (/v2/demo-sandbox)
   update.go          #   onecli update, the background check it starts, and the notice after a command
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key), one file per resource
@@ -102,11 +101,10 @@ builds and signs a snapshot with a throwaway key on every PR.
 
 - **No secret value is ever printed, logged or put in an error.** A
   service's value is read from stdin or a hidden prompt only, never a flag
-  or an argument; dry runs show `[hidden]` and do not read it. Three
+  or an argument; dry runs show `[hidden]` and do not read it. Two
   secrets are ever printed: a new agent session's token, once, from
-  `sessions create`; a new auth key, once, from `identities create` and
-  `identities keys create`; and a demo sandbox's desktop link from
-  `demo open`, only when no browser opened it. A session token is taken
+  `sessions create`, and a new auth key, once, from `machines create`
+  and `machines keys create`. A session token is taken
   from stdin or `ONECLI_AGENT_TOKEN`, never an argument. An auth key is
   taken from stdin or `ONECLI_AUTH_KEY`, never an argument. Errors never
   repeat an argument that may be a secret (`shownWord`).
