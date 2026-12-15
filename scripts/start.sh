@@ -12,6 +12,11 @@ set -e
 # agent it finds here with the setup prompt already in it. With no agent it
 # knows, it copies the prompt for you to paste. No key is typed or copied.
 #
+# An agent with no person at hand runs it too. With no terminal attached, or
+# with --signup, it signs this machine up by itself (onecli signup): an
+# account a person claims later with a link. It asks nothing and never
+# waits for anyone. With ONECLI_AGENT_TOKEN set, it connects with that token.
+#
 # It installs no server. To run your own OneCLI in Docker, see
 # https://onecli.sh/install.
 #
@@ -22,6 +27,11 @@ set -e
 #       Print the sign-in link without opening a browser (a server over SSH).
 #   curl -fsSL https://onecli.sh/start | sh -s -- --no-agent
 #       Do not offer to start an agent: only print the prompt.
+#   curl -fsSL https://onecli.sh/start | sh -s -- --signup --services github,linear
+#       An agent alone: sign up with no person, and say what it needs. The
+#       answer of onecli signup is all of standard output, as JSON.
+#   curl -fsSL https://onecli.sh/start | sh -s -- --login
+#       Sign in through a browser, also with no terminal attached.
 
 HOSTED_API="https://api.onecli.sh"
 CLI_INSTALL_URL="https://onecli.sh/cli/install"
@@ -48,14 +58,24 @@ usage() {
   cat <<'EOF'
 Usage: curl -fsSL https://onecli.sh/start | sh [-s -- OPTIONS]
 
-  (no option)        Install onecli and sign in to OneCLI (onecli.sh)
+  (no option)        Install onecli and sign in to OneCLI (onecli.sh).
+                     With no terminal attached: sign up with no person
   --api-host URL     Sign in to a OneCLI server of your own
   --no-open          Print the sign-in link, do not open a browser
   --no-agent         Do not offer to start an agent, only print the prompt
+  --login            Sign in through a browser, whoever runs this
+  --signup           Sign up with no person (an agent alone). Prints the
+                     answer of onecli signup as JSON, and nothing else,
+                     on standard output
+  --services A,B     With a sign-up: the apps or hosts the agent needs
+  --email ADDRESS    With a sign-up: only this address can claim
+  --use-only         With a sign-up: this machine never manages
+  --name NAME        With a sign-up: this machine's name on the claim page
 
 Examples:
   curl -fsSL https://onecli.sh/start | sh
   curl -fsSL https://onecli.sh/start | sh -s -- --no-open --no-agent
+  curl -fsSL https://onecli.sh/start | sh -s -- --signup --services github,linear
   curl -fsSL https://onecli.sh/start | sh -s -- --api-host https://onecli.example.com
 EOF
 }
@@ -176,20 +196,55 @@ banner() {
   fi
 }
 
+# option_value prints the value of an option given as two words, or fails.
+option_value() {
+  [ $# -ge 2 ] || fail "$1 needs a value"
+  printf '%s' "$2"
+}
+
 main() {
   API="$HOSTED_API"
+  API_GIVEN=""
   NO_OPEN=""
   NO_AGENT=""
+  # WAY is login or signup when an option forces one.
+  WAY=""
+  SERVICES=""
+  EMAIL=""
+  USE_ONLY=""
+  NAME=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --api-host)
         [ $# -ge 2 ] || fail "--api-host needs an address, like https://onecli.example.com"
         API="$2"
+        API_GIVEN=1
         shift
         ;;
-      --api-host=*) API="${1#--api-host=}" ;;
+      --api-host=*)
+        API="${1#--api-host=}"
+        API_GIVEN=1
+        ;;
       --no-open) NO_OPEN=1 ;;
       --no-agent) NO_AGENT=1 ;;
+      --login) WAY=login ;;
+      --signup) WAY=signup ;;
+      --services)
+        SERVICES=$(option_value "$@") || exit 1
+        shift
+        ;;
+      --services=*) SERVICES="${1#--services=}" ;;
+      --email)
+        EMAIL=$(option_value "$@") || exit 1
+        shift
+        ;;
+      --email=*) EMAIL="${1#--email=}" ;;
+      --use-only) USE_ONLY=1 ;;
+      --name)
+        NAME=$(option_value "$@") || exit 1
+        shift
+        ;;
+      --name=*) NAME="${1#--name=}" ;;
       -h | --help)
         usage
         exit 0
@@ -211,6 +266,23 @@ main() {
     *) fail "--api-host must start with http:// or https://" ;;
   esac
 
+  # With no option that forces a way: a token to connect with comes first,
+  # then a person at a terminal signs in, and anyone else signs up alone.
+  if [ -z "$WAY" ]; then
+    if [ -n "${ONECLI_AGENT_TOKEN:-}" ]; then
+      WAY=token
+    elif can_ask; then
+      WAY=login
+    else
+      WAY=unattended
+    fi
+  fi
+  # --signup is run by a program that reads the answer: standard output is
+  # kept for the JSON of onecli signup (3), and the rest goes to stderr.
+  exec 3>&1
+  if [ "$WAY" = signup ]; then
+    exec 1>&2
+  fi
   banner
   echo ""
   say "OneCLI: your agents use your apps and keys, and never see a secret."
@@ -241,12 +313,43 @@ main() {
     say "     $("$ONECLI" --version) installed to $ONECLI"
   fi
 
+  # What this prints names the command as a new shell finds it: by its
+  # full path when its folder is not on the PATH.
+  CMD=onecli
+  [ "$(command -v onecli)" = "$ONECLI" ] || CMD="$ONECLI"
+
+  # A token that was handed over: connect with it, at the API the
+  # environment names unless --api-host names another. Nothing else to do.
+  if [ "$WAY" = token ]; then
+    [ -z "$API_GIVEN" ] || export ONECLI_API_HOST="$API"
+    echo ""
+    say "2/3  Connecting with the agent session token in ONECLI_AGENT_TOKEN."
+    echo ""
+    "$ONECLI" connect --from-env >&3 || fail "could not connect with the token in ONECLI_AGENT_TOKEN."
+    echo ""
+    say "3/3  Connected. Run a command through OneCLI with:"
+    say "       $CMD exec -- <command>"
+    echo ""
+    return
+  fi
+
   # 2. You. The commands here use the chosen server, whatever the CLI was
   # pointed at before.
   export ONECLI_API_HOST="$API"
   echo ""
-  ME=$(signed_in_email)
-  if [ -n "$ME" ]; then
+  ME=""
+  [ "$WAY" = signup ] || ME=$(signed_in_email)
+  if [ -z "$ME" ] && [ "$WAY" != login ]; then
+    # Nobody is here to sign in. onecli signup asks nothing and waits for
+    # nobody. On a machine that signed up before it shows that account.
+    say "2/3  Signing this machine up. Nobody is asked: a person claims the"
+    say "     account later, with the link in the answer."
+    echo ""
+    "$ONECLI" signup ${SERVICES:+--services "$SERVICES"} ${EMAIL:+--email "$EMAIL"} \
+      ${USE_ONLY:+--use-only} ${NAME:+--name "$NAME"} >&3 ||
+      fail "the sign-up did not finish. With your person here, run: $CMD login"
+    WAY=signup
+  elif [ -n "$ME" ]; then
     say "2/3  You are signed in as $ME."
   else
     say "2/3  Signing you in. In your browser: sign in, or create your free"
@@ -264,6 +367,17 @@ main() {
   SAVED=$("$ONECLI" config get api-host --json=false 2>/dev/null) || SAVED=""
   if [ "${SAVED%/}" != "$API" ]; then
     "$ONECLI" config set api-host "$API" >/dev/null || fail "could not point onecli at $API"
+  fi
+
+  if [ "$WAY" = signup ]; then
+    echo ""
+    say "3/3  Your person does the rest. With a claim link in the answer, send"
+    say "     them its message_for_person: the link is for them. Until they"
+    say "     claim, run one command at a time:"
+    say "       $CMD exec -- <command>"
+    say "     For news: $CMD wait, or $CMD status."
+    echo ""
+    return
   fi
 
   # 3. Your agent, which runs this onecli: another one on the PATH, or none,
