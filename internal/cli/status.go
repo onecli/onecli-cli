@@ -84,12 +84,14 @@ connected or waiting.`,
 }
 
 func runStatus(ctx context.Context, f *Factory, vault string) error {
-	signup, err := f.signupInFull(ctx)
-	// An account that ended fails status when its key is the way to the
-	// session. A session held here comes first, as on any machine: it is
-	// shown, and the line on stderr says the account ended.
-	if way, _ := f.sessionWayFor(vault); err != nil && way == waySignIn {
-		return err
+	signup, ended := f.signupInFull(ctx)
+	if ended != nil {
+		// An account that ended fails status when its key is the way to
+		// the session. A session held here comes first, as on any machine:
+		// it is shown, and the line on stderr says the account ended.
+		if way, _ := f.sessionWayFor(vault); way == waySignIn {
+			return ended
+		}
 	}
 	a, err := f.sessionAccessFor(ctx, vault, true)
 	if err != nil {
