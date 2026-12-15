@@ -414,12 +414,20 @@ type RuleOf struct {
 // ErrUnknown is returned with a Check when the gateway could not decide (503).
 var ErrUnknown = errors.New("the gateway could not decide; never read this as allowed")
 
+// CheckRequest is the call a check asks about. ServiceID, when set, is the
+// service the call would name with its x-onecli-service-id header.
+type CheckRequest struct {
+	Method    string `json:"method"`
+	URL       string `json:"url"`
+	ServiceID string `json:"serviceId,omitempty"`
+}
+
 // CheckCall asks what would happen to one call:
 // POST /v2/agent-sessions/me/check.
-func (c *Client) CheckCall(ctx context.Context, token, method, rawURL string) (Check, error) {
+func (c *Client) CheckCall(ctx context.Context, token string, call CheckRequest) (Check, error) {
 	status, body, err := c.do(ctx, request{
 		method: http.MethodPost, path: "/v2/agent-sessions/me/check", bearer: token,
-		body: map[string]string{"method": method, "url": rawURL},
+		body: call,
 	})
 	if e, ok := errors.AsType[*Error](err); ok && e.StatusCode == http.StatusServiceUnavailable {
 		// The 503 answer is {decision:"unknown", reason}, not the error shape.

@@ -99,7 +99,11 @@ onecli disconnect                 # end the session when you are done
   service, and lists their ids. Send the `x-onecli-service-id` header with
   one of them, or, for a tool that cannot add a header, run it with
   `onecli exec --service-id <id> -- <command>`. `onecli services` shows
-  every id.
+  every id. `onecli check <method> <url> --service-id <id>` answers for
+  that one service.
+- git and gh work through the gateway as they are: GitHub SSH remotes are
+  rewritten to https, and `GH_TOKEN` is a placeholder the gateway
+  replaces. Do not add an SSH key or a token of your own.
 - `service_not_found` (404) means the `x-onecli-service-id` you sent
   names nothing your session can use on this host. The request was not
   sent. Pick an id from the body's `services` instead. Never guess one.

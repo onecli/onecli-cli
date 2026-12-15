@@ -280,11 +280,23 @@ for every call the command makes:
 ```bash
 onecli services                                # each service's id
 onecli exec --service-id <service> -- gh pr list
+onecli check GET https://api.github.com/user --service-id <service>
 ```
 
 The service counts only where it could serve the call: a call to another
 host is unchanged. An id this session cannot use fails with `NOT_FOUND`
-before the command runs.
+before the command runs. `onecli check --service-id` answers for that
+service, and blocked with the code `service_not_found` for an id the
+session does not have.
+
+## git and gh
+
+agent.env and `onecli run` set what git and gh need to work through the
+gateway. An agent holds no SSH key and SSH never reaches the gateway, so
+`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n` (git 2.31
+or later) rewrite GitHub and Gist SSH remotes to https. `GH_TOKEN` is a
+placeholder, since gh refuses to run without one: the gateway replaces it
+with the session's credential. `onecli run` keeps a `GH_TOKEN` already set.
 
 ## Output
 
