@@ -1236,7 +1236,8 @@ func agedSession(t *testing.T, d time.Duration) {
 	dir, _ := config.CredentialsDir()
 	store := sessionstore.NewStore(dir)
 	for _, sess := range store.All() {
-		if err := store.Synced(sess.Key, sess.Token, time.Now().Add(-d), nil); err != nil {
+		err := store.Follow(sess.Key, sess.Token, func(sessionstore.Session) (time.Time, []string) { return time.Now().Add(-d), nil })
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1386,6 +1387,77 @@ func TestFollowingAVaultNeverHoldsACommandForLong(t *testing.T) {
 	h.ok("status")
 	if got := puts.Load(); got != 2 {
 		t.Fatalf("the service was asked for %d times, want 2: once with no answer, once given", got)
+	}
+}
+
+// Commands that check at once take turns, each on what the one before
+// stored. One that read the vault before it gained a service records
+// nothing over the check that gave the session that service: when a
+// person takes it out afterwards, it stays out.
+func TestChecksAtOnceNeverGiveBackWhatWasTakenOut(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	test := api.Service{ID: "svc_test", VaultID: "vlt_p", Name: "Test key"}
+	github := api.Service{ID: "svc_gh", VaultID: "vlt_p", Name: "GitHub"}
+	s.mu.Lock()
+	s.vaultServices = []api.Service{test}
+	s.sessionServices = []api.SessionService{{ID: test.ID, Name: test.Name}}
+	s.mu.Unlock()
+	h.ok("exec", "--", "true")
+	dir, _ := config.CredentialsDir()
+	store := sessionstore.NewStore(dir)
+	stored := func() sessionstore.Session {
+		all := store.All()
+		i := slices.IndexFunc(all, func(e sessionstore.Session) bool { return e.VaultID == "vlt_p" })
+		if i < 0 {
+			t.Fatalf("no session of the claimed vault is stored: %v", all)
+		}
+		return all[i]
+	}
+	check := func(sess sessionstore.Session) {
+		(&sessionSource{f: h.factory(), key: h.deviceKey, api: sess.API, store: store}).followVault(t.Context(), sess, true)
+	}
+	added := func() []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return slices.Clone(s.added)
+	}
+
+	// The first check's read of the vault is answered late, with the vault
+	// as it was when it asked. The vault gains GitHub meanwhile.
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	h.api.on("GET /v2/vaults/vlt_p/services", func(w http.ResponseWriter, _ *http.Request) {
+		if reads.Add(1) > 1 {
+			page(w, []api.Service{test, github})
+			return
+		}
+		close(asked)
+		<-answer
+		page(w, []api.Service{test})
+	})
+	sess := stored()
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() { check(sess); close(first) }()
+	<-asked
+	go func() { check(sess); close(second) }()
+	// With nothing to make it wait its turn, the second check is done
+	// before the first one's read is answered.
+	select {
+	case <-second:
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(answer)
+	<-first
+	<-second
+	if !slices.Equal(added(), []string{"svc_gh"}) {
+		t.Fatalf("the session was given %v, want svc_gh once", added())
+	}
+	// A person takes GitHub out of the session. The next command checks.
+	check(stored())
+	if !slices.Equal(added(), []string{"svc_gh"}) {
+		t.Fatalf("a service taken out of the session came back: %v", added())
 	}
 }
 

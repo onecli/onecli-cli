@@ -530,14 +530,25 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 // session is in the vault and not in the session too, and must stay out.
 // So the stored session remembers the vault's services it was checked
 // against (SeenServices), and only one that is not among them is given.
+// Commands that check at once take turns, each on what the one before
+// stored: one that works from an older list would give the session a
+// service again that a person took out since.
 func (s *sessionSource) followVault(ctx context.Context, sess sessionstore.Session, always bool) {
-	if s.store == nil || s.services != nil || (!always && time.Since(sess.ServicesSyncedAt) < followVaultEvery) {
+	due := func(checked time.Time) bool { return always || time.Since(checked) >= followVaultEvery }
+	if s.store == nil || s.services != nil || !due(sess.ServicesSyncedAt) {
 		return
 	}
 	client := api.New(s.api, s.key)
 	ctx, cancel := context.WithTimeout(ctx, followVaultTimeout)
 	defer cancel()
-	_ = s.store.Synced(sess.Key, sess.Token, time.Now(), giveGained(ctx, client, sess))
+	_ = s.store.Follow(sess.Key, sess.Token, func(stored sessionstore.Session) (time.Time, []string) {
+		if !due(stored.ServicesSyncedAt) {
+			// A command that ran with this one has checked.
+			return time.Time{}, nil
+		}
+		at := time.Now()
+		return at, giveGained(ctx, client, stored)
+	})
 }
 
 // giveGained gives sess the services of its vault it has not seen, and

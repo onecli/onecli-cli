@@ -3,6 +3,7 @@ package sessionstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -399,10 +400,11 @@ func TestForgetRemovesTheSessionAndItsAliases(t *testing.T) {
 	}
 }
 
-// Synced records when a session was checked against its vault and which
+// Follow records when a session was checked against its vault and which
 // services it has seen, for the session that holds the token only. A
-// check that learned nothing keeps what was seen before.
-func TestSyncedRecordsTheCheckOfTheSessionWithTheToken(t *testing.T) {
+// check that learned nothing keeps what was seen before, and one that
+// was not made records nothing.
+func TestFollowRecordsTheCheckOfTheSessionWithTheToken(t *testing.T) {
 	st := NewStore(t.TempDir())
 	var n atomic.Int32
 	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
@@ -412,23 +414,57 @@ func TestSyncedRecordsTheCheckOfTheSessionWithTheToken(t *testing.T) {
 	}
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
 	seen := []string{"svc_1", "svc_2"}
-	if err := st.Synced(k, "oc_agent_another", at, seen); err != nil {
+	records := func(at time.Time, seen []string) func(Session) (time.Time, []string) {
+		return func(Session) (time.Time, []string) { return at, seen }
+	}
+	if err := st.Follow(k, "oc_agent_another", records(at, seen)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.IsZero() || got.SeenServices != nil {
 		t.Fatalf("another token's check was recorded: %v, %v", got.ServicesSyncedAt, got.SeenServices)
 	}
-	if err := st.Synced(k, sess.Token, at, seen); err != nil {
+	if err := st.Follow(k, sess.Token, records(at, seen)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(at) || !slices.Equal(got.SeenServices, seen) {
 		t.Fatalf("recorded %v and %v, want %v and %v", got.ServicesSyncedAt, got.SeenServices, at, seen)
 	}
 	later := at.Add(time.Second)
-	if err := st.Synced(k, sess.Token, later, nil); err != nil {
+	if err := st.Follow(k, sess.Token, records(later, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(later) || !slices.Equal(got.SeenServices, seen) {
 		t.Fatalf("a check that learned nothing recorded %v and %v", got.ServicesSyncedAt, got.SeenServices)
+	}
+	if err := st.Follow(k, sess.Token, records(time.Time{}, []string{"svc_9"})); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(later) || !slices.Equal(got.SeenServices, seen) {
+		t.Fatalf("no check recorded %v and %v", got.ServicesSyncedAt, got.SeenServices)
+	}
+}
+
+// Checks that race take turns: each is handed the session as the one
+// before left it, so none records over what another has seen.
+func TestFollowHandsEachCheckWhatTheOneBeforeStored(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	sess, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const checks = 20
+	var wg sync.WaitGroup
+	for i := range checks {
+		wg.Go(func() {
+			_ = NewStore(st.dir).Follow(k, sess.Token, func(stored Session) (time.Time, []string) {
+				return time.Now(), append(slices.Clone(stored.SeenServices), fmt.Sprintf("svc_%d", i))
+			})
+		})
+	}
+	wg.Wait()
+	if got, _ := st.Lookup(k); len(got.SeenServices) != checks {
+		t.Fatalf("%d checks left %d services seen: %v", checks, len(got.SeenServices), got.SeenServices)
 	}
 }

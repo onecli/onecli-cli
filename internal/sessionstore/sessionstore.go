@@ -5,7 +5,8 @@
 // The sessions live in one file in the credentials folder, mode 0600,
 // written whole under a temporary name and renamed. An exclusive lock on a
 // file beside it is held around read, check, start and write, so commands
-// started together share one session.
+// started together share one session. It is held around a check of a
+// session against its vault too, so those commands take turns at it.
 package sessionstore
 
 import (
@@ -27,7 +28,8 @@ import (
 const (
 	// FileName is the sessions file in the credentials folder.
 	FileName = "sessions.json"
-	// lockName is the file locked around a start.
+	// lockName is the file locked around a start, and around a check of a
+	// session against its vault.
 	lockName = "sessions.lock"
 	// MinRemaining is how long a session must still last to be reused.
 	MinRemaining = 5 * time.Minute
@@ -232,14 +234,25 @@ func (s *Store) Forget(k Key) error {
 	})
 }
 
-// Synced records that k's stored session with token was checked against
-// the services of its vault at the time at, and seen as the services it
-// has now been checked against. A nil seen is a check that learned
-// nothing: what was seen before is kept.
-func (s *Store) Synced(k Key, token string, at time.Time, seen []string) error {
+// Follow runs check on k's stored session with token, and records what it
+// returns: when the session was checked against the services of its
+// vault, and seen as the services it has now been checked against. A nil
+// seen is a check that learned nothing: what was seen before is kept. A
+// zero time is no check, and nothing is recorded.
+//
+// check runs under the exclusive lock, after the file is read once more,
+// as a start does in Get. Of callers that race, each is handed the
+// session as the one before left it, so none works from what was seen
+// before another's check, or records over it. check is not run when the
+// session is gone or holds another token.
+func (s *Store) Follow(k Key, token string, check func(Session) (at time.Time, seen []string)) error {
 	return s.change(func(f *file) bool {
 		i := slices.IndexFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
 		if i < 0 {
+			return false
+		}
+		at, seen := check(f.Sessions[i])
+		if at.IsZero() {
 			return false
 		}
 		f.Sessions[i].ServicesSyncedAt = at
