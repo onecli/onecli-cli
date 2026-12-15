@@ -206,9 +206,11 @@ banner() {
   fi
 }
 
-# option_value prints the value of an option given as two words, or fails.
+# option_value prints the value of an option, or fails when it has none.
+# An empty value is none: onecli signup refuses one, and dropping it here
+# would make an account the caller did not ask for.
 option_value() {
-  [ $# -ge 2 ] || fail "$1 needs a value"
+  [ -n "${2:-}" ] || fail "$1 needs a value"
   printf '%s' "$2"
 }
 
@@ -243,18 +245,18 @@ main() {
         SERVICES=$(option_value "$@") || exit 1
         shift
         ;;
-      --services=*) SERVICES="${1#--services=}" ;;
+      --services=*) SERVICES=$(option_value --services "${1#--services=}") || exit 1 ;;
       --email)
         EMAIL=$(option_value "$@") || exit 1
         shift
         ;;
-      --email=*) EMAIL="${1#--email=}" ;;
+      --email=*) EMAIL=$(option_value --email "${1#--email=}") || exit 1 ;;
       --use-only) USE_ONLY=1 ;;
       --name)
         NAME=$(option_value "$@") || exit 1
         shift
         ;;
-      --name=*) NAME="${1#--name=}" ;;
+      --name=*) NAME=$(option_value --name "${1#--name=}") || exit 1 ;;
       -h | --help)
         usage
         exit 0

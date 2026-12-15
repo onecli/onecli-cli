@@ -177,13 +177,17 @@ func TestStartSignupPrintsTheAnswerAndTheFullPath(t *testing.T) {
 	}
 }
 
-// An option that needs a value says so, and nothing is installed.
+// An option that needs a value says so, and nothing is installed. A value
+// that is empty is none: a shell variable that was never set makes no
+// sign-up without the address, the services or the name it was to carry.
 func TestStartRefusesAnOptionWithNoValue(t *testing.T) {
 	_, env := scriptHome(t, nil)
 	for _, option := range []string{"--services", "--email", "--name"} {
-		out, err := runScript(t, env, "start.sh", "--signup", option)
-		if err == nil || !strings.Contains(out, option+" needs a value") {
-			t.Fatalf("%s: %v\n%s", option, err, out)
+		for _, args := range [][]string{{option}, {option, ""}, {option + "="}} {
+			out, err := runScript(t, env, "start.sh", append([]string{"--signup"}, args...)...)
+			if err == nil || !strings.Contains(out, option+" needs a value") {
+				t.Fatalf("%q: %v\n%s", args, err, out)
+			}
 		}
 	}
 }
