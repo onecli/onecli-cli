@@ -19,12 +19,52 @@ never see a key's value, and no onecli command prints one.
 - Errors go to **stderr** as `{"error": "...", "code": "...", "action": "..."}`.
   Do what `action` says before trying anything else.
 - Exit codes: 0 ok, 1 error, 2 sign-in or session needed, 3 not found,
-  4 conflict, 5 forbidden or denied (do not retry), 130 interrupted.
+  4 conflict, 5 forbidden, denied or waiting for a claim (do not retry),
+  130 interrupted.
   `onecli exec` and `onecli run` exit with the command's own code.
 - `onecli <command> --help` is short and has examples. `onecli help
   exit-codes` lists every error code.
 - onecli updates itself in the background. If a command or flag shown here
   is missing, `onecli update` installs the newest release.
+
+## With nobody here: sign up
+
+On a machine with no sign-in and no token, and with no person to ask,
+make an account yourself. Nothing is asked: no email, no password, no
+browser.
+
+```bash
+onecli signup --services github,linear   # what you need: app ids or hosts
+onecli exec -- curl https://httpbin.org/bearer    # works at once, with the Test key
+onecli wait                              # returns when your person opened, claimed or connected
+onecli status                            # the account, the link and the code, at any time
+```
+
+- The account is **unclaimed** and lasts 7 days. It has one vault and the
+  Test key. `signup` proves the setup with one call that fails directly
+  and works through OneCLI.
+- The answer holds `claim_url`, `code` and `message_for_person`. Send
+  your person that message as it is. The link is for them alone: put it
+  in no log, no file and no other chat. The claim page shows the code, and
+  it must be the one you were given.
+- Your person claims by signing in or signing up the normal way. The
+  account then joins their organization, and the page walks them through
+  connecting what you asked for. Pass `--email` only with an address your
+  person gave you: then only that address can claim, and OneCLI sends it
+  one mail.
+- Before the claim only `onecli exec` works, and only the Test key's host
+  is reached. Any other call is answered with `claim_required` (403):
+  nothing was sent. `onecli connect` and `onecli run` answer
+  `CLAIM_REQUIRED` (exit 5). Do not retry: wait for your person.
+- You need not wait. End your turn and run `onecli status` or
+  `onecli wait` later. Each command reminds you on stderr while the
+  account is unclaimed, and when it is about to end.
+- After the claim nothing has to be run again. The same sign-in works in
+  your person's account, and the session your commands share takes on
+  each service they connect.
+- `onecli signup` again shows the account and changes nothing. With
+  `--services` or `--email` it changes what you asked for. With your
+  person here, `onecli login` signs in at once instead.
 
 ## Connect, then work
 
