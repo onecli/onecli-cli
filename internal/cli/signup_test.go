@@ -915,6 +915,27 @@ func TestWaitEndsAtItsTimeout(t *testing.T) {
 	}
 }
 
+// What the sessions take on at the end of a wait has the time that is
+// left, and no more.
+func TestWaitEndsAtItsTimeoutWhenAVaultIsSlow(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	h.ok("exec", "--", "true")
+	const hang = 5 * time.Second
+	h.api.on("GET /v2/vaults/vlt_p/services", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(hang):
+		}
+	})
+	start := time.Now()
+	h.ok("wait", "--timeout", "300ms")
+	if took := time.Since(start); took >= hang/2 || h.object()["status"] != "claimed" {
+		t.Fatalf("wait --timeout 300ms took %s: %s", took, h.stdout)
+	}
+}
+
 func TestWaitRefusals(t *testing.T) {
 	h, _ := signupHarness(t)
 	e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "wait")

@@ -89,8 +89,9 @@ on, so your next 'onecli exec' uses it.`,
 // something changed since the agent was last told, nothing can change
 // any more, or timeout passed. A server that does not answer, or asks
 // for a pause, is asked again while time is left. timeout is the longest
-// it takes: an answer is waited for only as long as time is left, and a
-// pause that would use up what is left is not started. It then returns
+// it takes: an answer is waited for only as long as time is left, a
+// pause that would use up what is left is not started, and what the
+// sessions take on at the end has what is left too. It then returns
 // the last answer it got, or with none the failure of the last ask.
 // Once the account is claimed, the sessions this machine's commands
 // share take on what their vaults gained.
@@ -127,7 +128,9 @@ func (h *signupHere) waitForChange(ctx context.Context, timeout time.Duration) (
 				return nil, err
 			}
 			if last.out.claimed() {
-				h.f.followStoredVaults(ctx)
+				inTime, cancel := context.WithTimeout(ctx, timeout-waited)
+				h.f.followStoredVaults(inTime)
+				cancel()
 			}
 			return last, nil
 		}
