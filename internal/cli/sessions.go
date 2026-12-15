@@ -244,10 +244,12 @@ type createSessionOptions struct {
 // startedSessionView shows the token once, with how to use it.
 var startedSessionView = output.Message(startedSessionText)
 
-// startedSessionText is the view's text. The lines to paste name the API
-// unquoted, so they are given only for an address that is plain enough
-// for a shell (sessionenv.ValidAPIHost). Any other address is said, never
-// put in a line to run.
+// startedSessionText is the view's text. The token is in it once. The
+// lines to paste never hold it: each reads it from the terminal, so it
+// stays out of the shell's history and the process list. They name the
+// API unquoted, so they are given only for an address that is plain
+// enough for a shell (sessionenv.ValidAPIHost). Any other address is
+// said, never put in a line to run.
 func startedSessionText(s startedSessionOut, st output.Style) string {
 	var b strings.Builder
 	ends := "until someone ends it"
@@ -264,8 +266,8 @@ func startedSessionText(s startedSessionOut, st output.Style) string {
 	b.WriteString("Its token, shown only now:\n  " + st.Cyan(s.Token) + "\n\n")
 	if sessionenv.ValidAPIHost(api) {
 		apiVar := sessionenv.APIHostVar + "=" + api
-		b.WriteString("In a sandbox or a server with no onecli, set both in its environment:\n")
-		b.WriteString("  " + st.Cyan("export "+apiVar+" "+sessionenv.TokenVar+"="+s.Token) + "\n")
+		b.WriteString("In a sandbox or a server with no onecli, run this there, then paste the token:\n")
+		b.WriteString("  " + st.Cyan("export "+apiVar+"; read -r "+sessionenv.TokenVar+" && export "+sessionenv.TokenVar) + "\n")
 		b.WriteString("Then run this there once:\n")
 		b.WriteString("  " + st.Cyan(sessionenv.SetupCommand) + "\n\n")
 		b.WriteString("Where onecli is installed, connect it instead:\n")
