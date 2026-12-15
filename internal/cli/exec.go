@@ -187,18 +187,30 @@ func hasSessionToken() bool {
 
 // childEnv is the environment of a command run with gateway access, shared
 // by run and exec. caPath "" means no certificate is set. withPG also points
-// Postgres clients at the certificate, as agent.env does. git and gh get
-// what agent.env gives them (sessionenv.GitPairs), each set once and over
-// any value of the shell, so a real GH_TOKEN never reaches the command.
+// Postgres clients at the certificate, as agent.env does. gh gets the
+// placeholder token over any of the shell, so a real GH_TOKEN never
+// reaches the command, and git gets the rewrites after any settings the
+// shell passes it, as agent.env adds them (sessionenv.GitConfigPairs).
 func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
 	env := f.withoutKeys(buildChildEnv(os.Environ(), cfg.Env, caPath))
 	if caPath != "" && withPG {
 		env = append(stripKey(env, "PGSSLROOTCERT"), "PGSSLROOTCERT="+caPath)
 	}
-	for _, kv := range sessionenv.GitPairs {
+	env = append(stripKey(env, sessionenv.GHTokenVar), sessionenv.GHTokenVar+"="+sessionenv.GHTokenPlaceholder)
+	for _, kv := range sessionenv.GitConfigPairs(func(key string) string { return envLookup(env, key) }) {
 		env = append(stripKey(env, kv[0]), kv[0]+"="+kv[1])
 	}
 	return suppressUndiciProxyWarning(env)
+}
+
+// envLookup is key's value in env, the first one as getenv reads it, or "".
+func envLookup(env []string, key string) string {
+	for _, kv := range env {
+		if value, ok := strings.CutPrefix(kv, key+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 // withoutKeys is env for a command onecli starts. No key ever reaches the

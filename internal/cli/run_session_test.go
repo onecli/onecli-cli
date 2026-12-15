@@ -319,10 +319,11 @@ func TestTheRunHelperTakesEveryKindOfKeyARunStartsWith(t *testing.T) {
 	}
 }
 
-// Every command onecli starts with gateway access gets what agent.env
-// gives git and gh, each once, and GH_TOKEN is always the placeholder: a
-// token of the shell never reaches it. run and exec build their child's
-// environment with the same two functions, one per kind of session.
+// Every command onecli starts with gateway access gets the git rewrites
+// after the settings the shell passes git, each once, and GH_TOKEN is
+// always the placeholder: a token of the shell never reaches it. run and
+// exec build their child's environment with the same two functions, one
+// per kind of session.
 func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -345,10 +346,24 @@ func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
 			_, dir := sessionHome(t)
 			writeEnvFile(t, dir)
 			t.Setenv("GH_TOKEN", "ghp_fromTheShell")
-			t.Setenv("GIT_CONFIG_COUNT", "9")
+			// One setting of the shell's own, which the rewrites go after.
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "safe.directory")
+			t.Setenv("GIT_CONFIG_VALUE_0", "/work")
 			h := newHarness(t)
 			env := tc.env(t, h.factory())
-			for _, kv := range sessionenv.GitPairs {
+			want := [][2]string{
+				{"GH_TOKEN", sessionenv.GHTokenPlaceholder},
+				{"GIT_CONFIG_KEY_0", "safe.directory"},
+				{"GIT_CONFIG_VALUE_0", "/work"},
+				{"ONECLI_GIT_CONFIG_AT", "1"},
+				{"GIT_CONFIG_KEY_1", "url.https://github.com/.insteadOf"},
+				{"GIT_CONFIG_VALUE_1", "git@github.com:"},
+				{"GIT_CONFIG_KEY_4", "url.https://gist.github.com/.insteadOf"},
+				{"GIT_CONFIG_VALUE_4", "ssh://git@gist.github.com/"},
+				{"GIT_CONFIG_COUNT", "5"},
+			}
+			for _, kv := range want {
 				var got []string
 				for _, e := range env {
 					if name, value, _ := strings.Cut(e, "="); name == kv[0] {

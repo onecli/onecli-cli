@@ -3,7 +3,11 @@ package sessionenv
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -553,36 +557,133 @@ func TestNoProxyAddsOnlyAPrivateAPIHost(t *testing.T) {
 	}
 }
 
-// The same names, values and order as the connect script writes, right
-// after DENO_CERT.
-func TestPairsEndWithGitAndGH(t *testing.T) {
+// agent.env ends as the connect script's does: the gh placeholder after
+// DENO_CERT, then the git rewrites, word for word.
+func TestAgentEnvEndsWithGHAndGit(t *testing.T) {
+	pairs := good().Pairs()
 	want := [][2]string{
 		{"DENO_CERT", good().BundleFile},
-		{"GIT_CONFIG_COUNT", "4"},
-		{"GIT_CONFIG_KEY_0", "url.https://github.com/.insteadOf"},
-		{"GIT_CONFIG_VALUE_0", "git@github.com:"},
-		{"GIT_CONFIG_KEY_1", "url.https://github.com/.insteadOf"},
-		{"GIT_CONFIG_VALUE_1", "ssh://git@github.com/"},
-		{"GIT_CONFIG_KEY_2", "url.https://gist.github.com/.insteadOf"},
-		{"GIT_CONFIG_VALUE_2", "git@gist.github.com:"},
-		{"GIT_CONFIG_KEY_3", "url.https://gist.github.com/.insteadOf"},
-		{"GIT_CONFIG_VALUE_3", "ssh://git@gist.github.com/"},
 		{"GH_TOKEN", "onecli-gateway-placeholder"},
 	}
-	pairs := good().Pairs()
-	if len(pairs) < len(want) {
-		t.Fatalf("pairs = %v", pairs)
+	if got := pairs[len(pairs)-len(want):]; !slices.Equal(got, want) {
+		t.Errorf("last pairs = %v, want %v", got, want)
 	}
-	got := pairs[len(pairs)-len(want):]
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("pair %d = %v, want %v", i, got[i], want[i])
+	wantText := `export GH_TOKEN='onecli-gateway-placeholder'
+# git: GitHub's SSH addresses become https (git 2.31 and later), after any
+# GIT_CONFIG_* settings this shell already has. Added once: a shell started
+# from this one already has them.
+if [ -z "${ONECLI_GIT_CONFIG_AT-}" ]; then
+  case ${GIT_CONFIG_COUNT-} in
+    [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) ONECLI_GIT_CONFIG_AT=$GIT_CONFIG_COUNT ;;
+    *) ONECLI_GIT_CONFIG_AT=0 ;;
+  esac
+  export ONECLI_GIT_CONFIG_AT
+  export "GIT_CONFIG_KEY_$((ONECLI_GIT_CONFIG_AT + 0))=url.https://github.com/.insteadOf"
+  export "GIT_CONFIG_VALUE_$((ONECLI_GIT_CONFIG_AT + 0))=git@github.com:"
+  export "GIT_CONFIG_KEY_$((ONECLI_GIT_CONFIG_AT + 1))=url.https://github.com/.insteadOf"
+  export "GIT_CONFIG_VALUE_$((ONECLI_GIT_CONFIG_AT + 1))=ssh://git@github.com/"
+  export "GIT_CONFIG_KEY_$((ONECLI_GIT_CONFIG_AT + 2))=url.https://gist.github.com/.insteadOf"
+  export "GIT_CONFIG_VALUE_$((ONECLI_GIT_CONFIG_AT + 2))=git@gist.github.com:"
+  export "GIT_CONFIG_KEY_$((ONECLI_GIT_CONFIG_AT + 3))=url.https://gist.github.com/.insteadOf"
+  export "GIT_CONFIG_VALUE_$((ONECLI_GIT_CONFIG_AT + 3))=ssh://git@gist.github.com/"
+  export GIT_CONFIG_COUNT=$((ONECLI_GIT_CONFIG_AT + 4))
+fi
+`
+	if text := good().Render(); !strings.HasSuffix(text, wantText) {
+		t.Errorf("agent.env ends\n%s\nwant\n%s", text[strings.LastIndex(text, "export DENO_CERT"):], wantText)
+	}
+	// Read keeps the plain lines only.
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte(good().Render()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vals, err := Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vals) != len(pairs) {
+		t.Errorf("Read gave %d values, want the %d plain lines", len(vals), len(pairs))
+	}
+}
+
+// The rewrites go after the settings an environment already passes git,
+// and an environment that has them gets none.
+func TestGitConfigPairs(t *testing.T) {
+	rewrites := func(at int) [][2]string {
+		n := func(i int) string { return strconv.Itoa(at + i) }
+		return [][2]string{
+			{"ONECLI_GIT_CONFIG_AT", strconv.Itoa(at)},
+			{"GIT_CONFIG_KEY_" + n(0), "url.https://github.com/.insteadOf"},
+			{"GIT_CONFIG_VALUE_" + n(0), "git@github.com:"},
+			{"GIT_CONFIG_KEY_" + n(1), "url.https://github.com/.insteadOf"},
+			{"GIT_CONFIG_VALUE_" + n(1), "ssh://git@github.com/"},
+			{"GIT_CONFIG_KEY_" + n(2), "url.https://gist.github.com/.insteadOf"},
+			{"GIT_CONFIG_VALUE_" + n(2), "git@gist.github.com:"},
+			{"GIT_CONFIG_KEY_" + n(3), "url.https://gist.github.com/.insteadOf"},
+			{"GIT_CONFIG_VALUE_" + n(3), "ssh://git@gist.github.com/"},
+			{"GIT_CONFIG_COUNT", strconv.Itoa(at + 4)},
 		}
 	}
-	text := good().Render()
-	for _, kv := range want[1:] {
-		if line := "export " + kv[0] + "='" + kv[1] + "'\n"; !strings.Contains(text, line) {
-			t.Errorf("agent.env lacks %q", line)
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want [][2]string
+	}{
+		{"none set", nil, rewrites(0)},
+		{"one of the shell's", map[string]string{"GIT_CONFIG_COUNT": "1"}, rewrites(1)},
+		{"the largest count", map[string]string{"GIT_CONFIG_COUNT": "999"}, rewrites(999)},
+		{"zero", map[string]string{"GIT_CONFIG_COUNT": "0"}, rewrites(0)},
+		{"a leading zero", map[string]string{"GIT_CONFIG_COUNT": "08"}, rewrites(0)},
+		{"too many", map[string]string{"GIT_CONFIG_COUNT": "1000"}, rewrites(0)},
+		{"not a number", map[string]string{"GIT_CONFIG_COUNT": "x"}, rewrites(0)},
+		{"there already", map[string]string{"ONECLI_GIT_CONFIG_AT": "0", "GIT_CONFIG_COUNT": "4"}, nil},
+	} {
+		got := GitConfigPairs(func(key string) string { return tc.env[key] })
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: GitConfigPairs = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A shell that reads agent.env ends up with GitConfigPairs, and keeps the
+// settings it passed git before. Reading the file again, as a shell started
+// from it does, changes nothing.
+func TestAgentEnvGitTextMatchesGitConfigPairs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("agent.env is for a POSIX shell")
+	}
+	path := filepath.Join(t.TempDir(), FileName)
+	if err := os.WriteFile(path, []byte(good().Render()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, base := range []map[string]string{
+		nil,
+		{"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "/work"},
+		{"GIT_CONFIG_COUNT": "08"},
+	} {
+		env := []string{"PATH=" + os.Getenv("PATH")}
+		for k, v := range base {
+			env = append(env, k+"="+v)
+		}
+		cmd := exec.Command("sh", "-c", `. "$1" && . "$1" && env`, "sh", path)
+		cmd.Env = env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%v: %v", base, err)
+		}
+		seen := map[string]string{}
+		for _, line := range strings.Split(string(out), "\n") {
+			if k, v, ok := strings.Cut(line, "="); ok {
+				seen[k] = v
+			}
+		}
+		for _, kv := range GitConfigPairs(func(key string) string { return base[key] }) {
+			if seen[kv[0]] != kv[1] {
+				t.Errorf("%v: the shell has %s=%q, want %q", base, kv[0], seen[kv[0]], kv[1])
+			}
+		}
+		if base["GIT_CONFIG_KEY_0"] != "" && seen["GIT_CONFIG_KEY_0"] != base["GIT_CONFIG_KEY_0"] {
+			t.Errorf("the shell's own setting is gone: %q", seen["GIT_CONFIG_KEY_0"])
 		}
 	}
 }
