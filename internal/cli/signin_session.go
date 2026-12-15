@@ -64,6 +64,9 @@ const (
 	// person connects works within seconds, and commands run back to back
 	// stay as fast as they were.
 	followVaultEvery = 20 * time.Second
+	// followVaultAdds is how many services one check gives a session at
+	// a time.
+	followVaultAdds = 8
 )
 
 // followVaultTimeout bounds one such check, with every call it makes: it
@@ -555,6 +558,8 @@ func (s *sessionSource) followVault(ctx context.Context, sess sessionstore.Sessi
 // returns the ones it has seen now: nil when the vault could not be read.
 // A service the server refuses is one a session cannot have, and counts as
 // seen. One whose add got no answer does not: the next check tries again.
+// The adds go out together, followVaultAdds at a time, so one the server
+// is slow to answer does not use up the time of the others.
 func giveGained(ctx context.Context, client *api.Client, sess sessionstore.Session) []string {
 	vault, err := client.Services(ctx, sess.VaultID)
 	if err != nil {
@@ -568,9 +573,23 @@ func giveGained(ctx context.Context, client *api.Client, sess sessionstore.Sessi
 		}
 		seen = seenAtStart(has, vault)
 	}
+	known := make([]bool, len(vault))
+	var adds sync.WaitGroup
+	free := make(chan struct{}, followVaultAdds)
+	for i, sv := range vault {
+		if known[i] = slices.Contains(seen, sv.ID); known[i] {
+			continue
+		}
+		adds.Go(func() {
+			free <- struct{}{}
+			defer func() { <-free }()
+			known[i] = answered(client.AddSessionService(ctx, sess.SessionID, sv.ID))
+		})
+	}
+	adds.Wait()
 	now := make([]string, 0, len(vault))
-	for _, sv := range vault {
-		if slices.Contains(seen, sv.ID) || answered(client.AddSessionService(ctx, sess.SessionID, sv.ID)) {
+	for i, sv := range vault {
+		if known[i] {
 			now = append(now, sv.ID)
 		}
 	}

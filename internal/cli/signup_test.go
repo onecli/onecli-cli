@@ -1390,6 +1390,43 @@ func TestFollowingAVaultNeverHoldsACommandForLong(t *testing.T) {
 	}
 }
 
+// A service the server is slow to add does not use up the time of the
+// others: the adds go out together, and each one answered is given. The
+// slow one is asked for again at the next check.
+func TestASlowAddHoldsNoOtherServiceBack(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s)
+	s.claim()
+	h.ok("exec", "--", "true")
+	s.mu.Lock()
+	s.vaultServices = []api.Service{{ID: "svc_slow", VaultID: "vlt_p", Name: "Slow"}, {ID: "svc_gh", VaultID: "vlt_p", Name: "GitHub"}}
+	s.mu.Unlock()
+	real := followVaultTimeout
+	followVaultTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { followVaultTimeout = real })
+	const slow = "PUT /v2/agent-sessions/ses_u2/services/svc_slow"
+	h.api.on(slow, func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(3 * time.Second):
+		}
+	})
+	added := func() []string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return slices.Clone(s.added)
+	}
+
+	h.ok("status")
+	if !slices.Equal(added(), []string{"svc_gh"}) {
+		t.Fatalf("the session was given %v while another add was slow, want svc_gh", added())
+	}
+	h.ok("status")
+	if got := len(h.api.callsTo(slow)); got != 2 || !slices.Equal(added(), []string{"svc_gh"}) {
+		t.Fatalf("the slow service was asked for %d times, want 2, and the session was given %v", got, added())
+	}
+}
+
 // Commands that check at once take turns, each on what the one before
 // stored. One that read the vault before it gained a service records
 // nothing over the check that gave the session that service: when a
