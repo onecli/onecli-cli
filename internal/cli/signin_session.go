@@ -358,11 +358,11 @@ func (s *sessionSource) Refused(u localproxy.Upstream) bool {
 	switch {
 	case err != nil:
 	case got.Status == "ended" && during:
-		s.drop(bad.Token)
+		s.drop(ctx, bad.Token)
 		s.stop("onecli: the agent session on vault " + output.Clean(s.label()) + " was ended: run the command again to start a new one")
 		return false
 	}
-	s.drop(bad.Token)
+	s.drop(ctx, bad.Token)
 	if _, err := s.renewLocked(ctx, bad.Token); err != nil {
 		if !s.fail(err) {
 			// Not the sign-in (the network, say): try again later.
@@ -382,9 +382,9 @@ func sessionRefused(err error) bool {
 
 // drop forgets a session's token in the cache commands share. Called with
 // s.mu held.
-func (s *sessionSource) drop(token string) {
+func (s *sessionSource) drop(ctx context.Context, token string) {
 	if s.store != nil {
-		_ = s.store.Drop(s.id(), token)
+		_ = s.store.Drop(ctx, s.id(), token)
 	}
 }
 
@@ -527,7 +527,8 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 // command, and a check that failed counts as one: the next is due after
 // followVaultEvery like any other, so a server that refuses the reads is
 // not asked by every command. The whole check ends after
-// followVaultTimeout, done or not.
+// followVaultTimeout, done or not, its wait for the stored sessions
+// included: another command holds them while it starts a session.
 //
 // Gained is not the same as lacking: a service a person took out of the
 // session is in the vault and not in the session too, and must stay out.
@@ -544,7 +545,7 @@ func (s *sessionSource) followVault(ctx context.Context, sess sessionstore.Sessi
 	client := api.New(s.api, s.key)
 	ctx, cancel := context.WithTimeout(ctx, followVaultTimeout)
 	defer cancel()
-	_ = s.store.Follow(sess.Key, sess.Token, func(stored sessionstore.Session) (time.Time, []string) {
+	_ = s.store.Follow(ctx, sess.Key, sess.Token, func(stored sessionstore.Session) (time.Time, []string) {
 		if !due(stored.ServicesSyncedAt) {
 			// A command that ran with this one has checked.
 			return time.Time{}, nil

@@ -1355,13 +1355,103 @@ func TestAReminderKeepsTheServicesAnotherCommandReported(t *testing.T) {
 	}
 }
 
+// holdStoredSessions keeps the stored sessions as a command does while it
+// starts one: under their lock, for as long as the server takes. Here
+// that is until the returned func is called or the test ends, and never
+// longer than atMost.
+func holdStoredSessions(t *testing.T, atMost time.Duration) (free func()) {
+	t.Helper()
+	dir, _ := config.CredentialsDir()
+	starting, stop, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(started)
+		_, _ = sessionstore.NewStore(dir).Get(context.Background(), sessionstore.Key{API: "another", TokenID: "another", Vault: "another"}, sessionstore.Options{},
+			func(context.Context, sessionstore.Session) (sessionstore.Session, error) {
+				close(starting)
+				select {
+				case <-stop:
+				case <-time.After(atMost):
+				}
+				return sessionstore.Session{}, errors.New("stopped")
+			})
+	}()
+	<-starting
+	free = sync.OnceFunc(func() { close(stop); <-started })
+	t.Cleanup(free)
+	return free
+}
+
+// Another command that is starting a session holds the stored sessions
+// for as long as its server takes. A wait keeps its timeout through
+// that, when it finds the claim and when its sessions take on what their
+// vaults gained, and a command that checks a vault is held for the few
+// seconds of a check at most. What could not be stored is stored by the
+// next command.
+func TestTheStoredSessionsHeldByAnotherCommandHoldNoneForLong(t *testing.T) {
+	const hang = 5 * time.Second
+	quick := func(t *testing.T, h *harness, args ...string) {
+		t.Helper()
+		start := time.Now()
+		h.ok(args...)
+		if took := time.Since(start); took >= hang/2 {
+			t.Fatalf("%v took %s while another command held the stored sessions", args, took)
+		}
+	}
+
+	t.Run("a wait that finds the claim", func(t *testing.T) {
+		h, s := signupHarness(t)
+		signUp(t, h, s)
+		h.ok("exec", "--", "true")
+		s.claim()
+		free := holdStoredSessions(t, hang)
+		quick(t, h, "wait", "--timeout", "300ms")
+		if h.object()["status"] != "claimed" || !strings.Contains(h.stderr.String(), "the next command tries again") || record(t).Claimed {
+			t.Fatalf("stdout: %s\nstderr: %s\nrecorded as claimed: %v", h.stdout, h.stderr, record(t).Claimed)
+		}
+		free()
+		h.ok("status")
+		if !record(t).Claimed {
+			t.Fatal("the next command did not store the claim")
+		}
+	})
+
+	t.Run("a wait whose sessions follow their vaults", func(t *testing.T) {
+		h, s := signupHarness(t)
+		signUp(t, h, s)
+		s.claim()
+		h.ok("exec", "--", "true")
+		holdStoredSessions(t, hang)
+		quick(t, h, "wait", "--timeout", "300ms")
+		if h.object()["status"] != "claimed" {
+			t.Fatalf("stdout: %s", h.stdout)
+		}
+	})
+
+	t.Run("a command that checks a vault", func(t *testing.T) {
+		h, s := signupHarness(t)
+		signUp(t, h, s)
+		s.claim()
+		h.ok("exec", "--", "true")
+		agedSession(t, 21*time.Second)
+		real := followVaultTimeout
+		followVaultTimeout = 100 * time.Millisecond
+		t.Cleanup(func() { followVaultTimeout = real })
+		holdStoredSessions(t, hang)
+		quick(t, h, "exec", "--", "true")
+		quick(t, h, "status")
+		if got := len(h.api.callsTo("GET /v2/vaults/vlt_p/services")); got != 0 {
+			t.Fatalf("the vault was read %d times by a check whose turn never came", got)
+		}
+	})
+}
+
 // agedSession makes the shared session look checked d ago.
 func agedSession(t *testing.T, d time.Duration) {
 	t.Helper()
 	dir, _ := config.CredentialsDir()
 	store := sessionstore.NewStore(dir)
 	for _, sess := range store.All() {
-		err := store.Follow(sess.Key, sess.Token, func(sessionstore.Session) (time.Time, []string) { return time.Now().Add(-d), nil })
+		err := store.Follow(t.Context(), sess.Key, sess.Token, func(sessionstore.Session) (time.Time, []string) { return time.Now().Add(-d), nil })
 		if err != nil {
 			t.Fatal(err)
 		}

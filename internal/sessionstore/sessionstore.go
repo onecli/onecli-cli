@@ -190,7 +190,7 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, start func(context.Co
 	if e, ok := f.fresh(k, o.Avoid); ok && f.knows(k, o.Alias) {
 		return e, nil
 	}
-	unlock, err := s.lock()
+	unlock, err := s.lock(ctx)
 	if err != nil {
 		return Session{}, err
 	}
@@ -215,8 +215,8 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, start func(context.Co
 // Drop removes k's stored session when it holds token, one the gateway
 // refused. A session another command already put in its place is
 // kept.
-func (s *Store) Drop(k Key, token string) error {
-	return s.change(func(f *file) bool {
+func (s *Store) Drop(ctx context.Context, k Key, token string) error {
+	return s.change(ctx, func(f *file) bool {
 		n := len(f.Sessions)
 		f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
 		return len(f.Sessions) != n
@@ -226,8 +226,8 @@ func (s *Store) Drop(k Key, token string) error {
 // Forget removes k's stored session whatever token it holds, and with it
 // every reference remembered for its vault: the vault is gone, or no
 // longer the key's.
-func (s *Store) Forget(k Key) error {
-	return s.change(func(f *file) bool {
+func (s *Store) Forget(ctx context.Context, k Key) error {
+	return s.change(ctx, func(f *file) bool {
 		n := len(f.Sessions)
 		f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool { return o.Key == k })
 		return len(f.Sessions) != n
@@ -244,9 +244,10 @@ func (s *Store) Forget(k Key) error {
 // as a start does in Get. Of callers that race, each is handed the
 // session as the one before left it, so none works from what was seen
 // before another's check, or records over it. check is not run when the
-// session is gone or holds another token.
-func (s *Store) Follow(k Key, token string, check func(Session) (at time.Time, seen []string)) error {
-	return s.change(func(f *file) bool {
+// session is gone or holds another token, or when ctx ends before its
+// turn comes.
+func (s *Store) Follow(ctx context.Context, k Key, token string, check func(Session) (at time.Time, seen []string)) error {
+	return s.change(ctx, func(f *file) bool {
 		i := slices.IndexFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
 		if i < 0 {
 			return false
@@ -264,9 +265,10 @@ func (s *Store) Follow(k Key, token string, check func(Session) (at time.Time, s
 }
 
 // change reads the stored sessions, applies fn and writes them back when
-// fn reports a change, all under the lock.
-func (s *Store) change(fn func(*file) bool) error {
-	unlock, err := s.lock()
+// fn reports a change, all under the lock. It gives up with the context's
+// error when ctx ends before the lock is its own.
+func (s *Store) change(ctx context.Context, fn func(*file) bool) error {
+	unlock, err := s.lock(ctx)
 	if err != nil {
 		return err
 	}
@@ -378,12 +380,15 @@ func (s *Store) write(f file) error {
 	return nil
 }
 
-// lock takes the exclusive lock beside the sessions file, waiting for it.
-func (s *Store) lock() (func(), error) {
+// lock takes the exclusive lock beside the sessions file. A start and a
+// check of a vault call the server under it (see Get and Follow), so the
+// wait for it can be long: it ends when ctx does, with the context's
+// error, and a command with a time limit keeps it.
+func (s *Store) lock(ctx context.Context) (func(), error) {
 	if err := filelock.PrivateDir(s.dir); err != nil {
 		return nil, fmt.Errorf("creating the credentials folder: %w", err)
 	}
-	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.dir, lockName))
 	if err != nil {
 		return nil, fmt.Errorf("locking the stored sessions: %w", err)
 	}

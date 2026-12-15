@@ -237,7 +237,7 @@ func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 		// ends with it, so whether the key still works says which.
 		var self api.Self
 		if self, err = client.Self(ctx); err == nil {
-			return nil, h.learnOldClaim(self.Identity.ID)
+			return nil, h.learnOldClaim(ctx, self.Identity.ID)
 		}
 	}
 	var out signupOut
@@ -254,7 +254,7 @@ func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 	default:
 		out = h.read(s)
 		if out.claimed() && !h.rec.Claimed {
-			if err := h.learnClaim(s); err != nil {
+			if err := h.learnClaim(ctx, s); err != nil {
 				h.f.Printer().Warn("this account was claimed, and that could not be stored here (" + err.Error() +
 					"): the next command tries again")
 			}
@@ -312,8 +312,8 @@ func (h *signupHere) read(s api.Signup) signupOut {
 // the step that marks it, which runs only while this sign-up is the one
 // stored: a sign-in another command stored since keeps the vault saved
 // for it.
-func (h *signupHere) learnClaim(s api.Signup) error {
-	if err := h.leaveUnclaimedVault(s.Device.ID); err != nil {
+func (h *signupHere) learnClaim(ctx context.Context, s api.Signup) error {
+	if err := h.leaveUnclaimedVault(ctx, s.Device.ID); err != nil {
 		return err
 	}
 	var vaultErr error
@@ -331,14 +331,15 @@ func (h *signupHere) learnClaim(s api.Signup) error {
 
 // leaveUnclaimedVault stores that this machine's key belongs to the
 // device deviceID now, and forgets the shared session of the unclaimed
-// account's vault.
-func (h *signupHere) leaveUnclaimedVault(deviceID string) error {
+// account's vault. Another command may hold the stored sessions while it
+// starts one: they are waited for only until ctx ends.
+func (h *signupHere) leaveUnclaimedVault(ctx context.Context, deviceID string) error {
 	dir, err := config.CredentialsDir()
 	if err != nil {
 		return err
 	}
 	old := sessionstore.Key{API: h.rec.API, TokenID: h.rec.TokenID, Vault: h.rec.VaultID}
-	return errors.Join(h.store.MoveDevice(h.key, deviceID), sessionstore.NewStore(dir).Forget(old))
+	return errors.Join(h.store.MoveDevice(h.key, deviceID), sessionstore.NewStore(dir).Forget(ctx, old))
 }
 
 // learnOldClaim is learnClaim for a claim the server has no sign-up of
@@ -346,8 +347,8 @@ func (h *signupHere) leaveUnclaimedVault(deviceID string) error {
 // deviceID. The server no longer says which vault was claimed, so the
 // sign-in's commands pick one as any sign-in does, and the record goes:
 // this is a sign-in like any other now.
-func (h *signupHere) learnOldClaim(deviceID string) error {
-	if err := h.leaveUnclaimedVault(deviceID); err != nil {
+func (h *signupHere) learnOldClaim(ctx context.Context, deviceID string) error {
+	if err := h.leaveUnclaimedVault(ctx, deviceID); err != nil {
 		return err
 	}
 	return h.store.ForgetSignup(h.rec.TokenID)

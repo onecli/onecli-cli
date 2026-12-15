@@ -1,6 +1,8 @@
 package filelock
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,4 +105,55 @@ func TestSharedLockExcludesOnlyAWriter(t *testing.T) {
 	first()
 	second()
 	<-wrote
+}
+
+// A wait for the lock ends when its context does. The lock that comes to
+// it afterwards is given back, so the next caller is not kept out.
+func TestAcquireContextWaitsOnlyUntilItsContextEnds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	held, err := Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hang = 5 * time.Second
+	free := time.AfterFunc(hang, held)
+	t.Cleanup(func() {
+		if free.Stop() {
+			held()
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := AcquireContext(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v while the lock was held, want the context's error", err)
+	}
+	if took := time.Since(start); took >= hang/2 {
+		t.Fatalf("waited %s for a lock with 100ms to get it", took)
+	}
+	if _, err := AcquireContext(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v with a context that ended, want its error", err)
+	}
+
+	// The holder lets go: the waits given up took nothing with them.
+	if free.Stop() {
+		held()
+	}
+	release, err := AcquireContext(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	next := make(chan struct{})
+	go func() {
+		if release, err := Acquire(path); err == nil {
+			release()
+		}
+		close(next)
+	}()
+	select {
+	case <-next:
+	case <-time.After(hang):
+		t.Fatal("a wait that was given up kept the lock")
+	}
 }
