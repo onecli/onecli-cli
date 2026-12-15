@@ -359,11 +359,12 @@ main() {
   if [ -z "$ME" ] && [ "$WAY" != login ]; then
     # Nobody is here to sign in. onecli signup asks nothing and waits for
     # nobody. On a machine that signed up before it shows that account.
+    # --json: the answer is for a program, at a terminal too.
     say "2/3  Signing this machine up. Nobody is asked: a person claims the"
     say "     account later, with the link in the answer."
     echo ""
     SIGNUP=0
-    "$ONECLI" signup ${SERVICES:+--services "$SERVICES"} ${EMAIL:+--email "$EMAIL"} \
+    "$ONECLI" signup --json ${SERVICES:+--services "$SERVICES"} ${EMAIL:+--email "$EMAIL"} \
       ${USE_ONLY:+--use-only} ${NAME:+--name "$NAME"} >&3 || SIGNUP=$?
     case "$WAY:$SIGNUP" in
       *:0) WAY=signup ;;

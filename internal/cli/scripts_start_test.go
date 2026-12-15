@@ -15,9 +15,11 @@ import (
 // currentOnecli stands in for an onecli of this release. It writes each
 // command line it is run with to $HOME/calls, one [argument] after the
 // other, is signed in when $HOME/signed-in is there, and answers a
-// sign-up and a connect with one JSON line. With STUB_BEFORE_SIGNUP set it
-// is a release from before the signup command, and with STUB_NO_SIGNUPS
-// its server takes no agent sign-ups: onecli signup then exits 3.
+// connect with one JSON line, and a sign-up as the real command does: as
+// JSON when it is run with --json, and as text for a person otherwise.
+// With STUB_BEFORE_SIGNUP set it is a release from before the signup
+// command, and with STUB_NO_SIGNUPS its server takes no agent sign-ups:
+// onecli signup then exits 3.
 const currentOnecli = `#!/bin/sh
 for arg; do printf '[%s]' "$arg"; done >> "$HOME/calls"
 echo >> "$HOME/calls"
@@ -28,7 +30,10 @@ case "$1" in
   signup)
     [ -n "$STUB_BEFORE_SIGNUP" ] && exit 1
     [ -n "$STUB_NO_SIGNUPS" ] && exit 3
-    echo '{"status":"unclaimed"}'
+    case " $* " in
+      *" --json "*) echo '{"status":"unclaimed"}' ;;
+      *) echo "This machine has a OneCLI account" ;;
+    esac
     ;;
   connect) echo '{"session_id":"ses_1"}' ;;
   config) echo "https://api.onecli.sh" ;;
@@ -120,12 +125,12 @@ func TestStartPicksTheWayIn(t *testing.T) {
 		{name: "signed in, no terminal: nothing", signedIn: true, want: "[whoami]", never: []string{"[login]", "[signup]", "[connect]"}},
 		{name: "signed in at a terminal: nothing", terminal: true, signedIn: true, args: []string{"--no-agent"}, want: "[whoami]", never: []string{"[login]", "[signup]"}},
 		{name: "--login with no terminal", args: []string{"--login", "--no-agent"}, want: "[login]", never: []string{"[signup]"}},
-		{name: "--signup at a terminal", terminal: true, args: []string{"--signup"}, want: "[signup]", never: []string{"[login]", "[whoami]"}},
+		{name: "--signup at a terminal", terminal: true, args: []string{"--signup"}, want: "[signup][--json]", never: []string{"[login]", "[whoami]"}},
 		{name: "--signup with a token", env: []string{token}, args: []string{"--signup"}, want: "[signup]", never: []string{"[connect]"}},
 		{name: "--signup on a signed-in machine asks onecli", signedIn: true, args: []string{"--signup"}, want: "[signup]", never: []string{"[login]"}},
 		{name: "what the agent needs is passed on",
 			args: []string{"--services", "github,linear", "--email=ada@example.com", "--use-only", "--name", "agent box"},
-			want: "[signup][--services][github,linear][--email][ada@example.com][--use-only][--name][agent box]"},
+			want: "[signup][--json][--services][github,linear][--email][ada@example.com][--use-only][--name][agent box]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := runStart(t, tc.terminal, tc.signedIn, tc.env, tc.args...)
@@ -154,6 +159,10 @@ func TestStartSignupPrintsTheAnswerAndTheFullPath(t *testing.T) {
 		if !strings.Contains(r.stderr, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, r.stderr)
 		}
+	}
+	// At a terminal it is the same JSON: onecli is asked for it by name.
+	if r := runStart(t, true, false, nil, "--signup"); !strings.Contains(r.stdout, `{"status":"unclaimed"}`) {
+		t.Fatalf("the answer at a terminal is not JSON: %q", r.stdout)
 	}
 	// With no option the answer is on standard output too, after the steps.
 	r = runStart(t, false, false, nil)
