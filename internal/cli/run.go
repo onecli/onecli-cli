@@ -250,7 +250,9 @@ func (c *runOptions) run(ctx context.Context) error {
 		if !c.NoCA && (cfg.CACertificate != "" || signedIn) {
 			injected = append(injected, caTrustKeys...)
 		}
+		injected = append(injected, gitAndGHNames()...)
 		slices.Sort(injected)
+		injected = slices.Compact(injected)
 		payload := map[string]any{
 			"binary":       binary,
 			"args":         c.Args,
@@ -1079,6 +1081,12 @@ func hermesSandboxEnv(cfg hermesConfig, caPath, shimDir, containerProxyURL strin
 	if containerProxyURL != "" {
 		for _, k := range proxyEnvKeys {
 			dockerEnv[k] = containerProxyURL
+		}
+		// git and gh through the gateway, as for a command onecli starts:
+		// the rewrites go after any git settings the user's docker_env passes.
+		dockerEnv[sessionenv.GHTokenVar] = sessionenv.GHTokenPlaceholder
+		for _, kv := range sessionenv.GitConfigPairs(func(key string) string { return dockerEnv[key] }) {
+			dockerEnv[kv[0]] = kv[1]
 		}
 	}
 	if caPath != "" {

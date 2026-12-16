@@ -302,11 +302,34 @@ for every call the command makes:
 ```bash
 onecli services                                # each service's id
 onecli exec --service-id <service> -- gh pr list
+onecli check GET https://api.github.com/user --service-id <service>
 ```
 
 The service counts only where it could serve the call: a call to another
 host is unchanged. An id this session cannot use fails with `NOT_FOUND`
-before the command runs.
+before the command runs. `onecli check --service-id` answers for that
+service, and blocked with the code `service_not_found` for an id the
+session does not have.
+
+## git and gh
+
+agent.env, `onecli run` and `onecli exec` set what git and gh need to work
+through the gateway. An agent holds no SSH key and SSH never reaches the
+gateway, so `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`
+(git 2.31 or later) rewrite GitHub and Gist SSH remotes to https. They go
+after any settings your shell already passes git this way, such as a
+container's `safe.directory`, and `ONECLI_GIT_CONFIG_AT` says where they
+start, so a shell started from one that has them adds none. `GH_TOKEN` is a
+placeholder, since gh refuses to run without one: the gateway replaces it
+with the session's credential. It replaces any `GH_TOKEN` of your shell, so
+a real token never reaches the agent.
+
+`connect` writes the same into Claude Code's `~/.claude/settings.json`, so
+Claude Code started from an editor, without agent.env, has them too. The
+rewrites go after any git settings that file's `env` already passes. Its
+values are fixed, so they take the place of git settings a shell passes
+the same way: put such a setting in that `env`, or in a git config file.
+`disconnect` takes the rewrites out and puts the file's own count back.
 
 ## Output
 

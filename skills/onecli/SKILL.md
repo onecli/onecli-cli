@@ -142,7 +142,16 @@ onecli disconnect                 # end the session when you are done
   service, and lists their ids. Send the `x-onecli-service-id` header with
   one of them, or, for a tool that cannot add a header, run it with
   `onecli exec --service-id <id> -- <command>`. `onecli services` shows
-  every id.
+  every id. `onecli check <method> <url> --service-id <id>` answers for
+  that one service.
+- git and gh work through the gateway as they are: GitHub SSH remotes are
+  rewritten to https, and `GH_TOKEN` is a placeholder the gateway
+  replaces. Do not add an SSH key or a token of your own. When git lists
+  several services, run the line it prints to pin one: it is scoped to the
+  repository's URL, so Git LFS's file host is not sent the header. gh's
+  GraphQL calls (`gh repo view`, `gh pr create`) name no account and use
+  your personal account: when gh cannot find a repository a GitHub App of
+  your session serves, run `onecli exec --service-id <app id> -- gh ...`.
 - `service_not_found` (404) means the `x-onecli-service-id` you sent
   names nothing your session can use on this host. The request was not
   sent. Pick an id from the body's `services` instead. Never guess one.

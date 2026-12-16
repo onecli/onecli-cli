@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +60,104 @@ func TestConnectClaudeAndDisconnectUndoesItsSettingsButKeepsTheSkill(t *testing.
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md")); err != nil {
 		t.Fatal("disconnect removed the skill")
+	}
+}
+
+// Claude Code started without agent.env, such as from an editor, still
+// sends GitHub's SSH remotes through the gateway: connect writes the git
+// rewrites into its settings, after the git settings the file already
+// passes, once. Disconnect takes them out and puts the file's own count
+// back.
+func TestConnectGivesClaudeTheGitRewritesAfterItsOwnAndDisconnectTakesThemOut(t *testing.T) {
+	home, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mine := `{"env":{"GIT_CONFIG_COUNT":"1","GIT_CONFIG_KEY_0":"safe.directory","GIT_CONFIG_VALUE_0":"/work"}}`
+	if err := os.WriteFile(settings, []byte(mine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sessionenv.TokenVar, testToken)
+	read := func() map[string]any {
+		t.Helper()
+		var s map[string]any
+		data, err := os.ReadFile(settings)
+		if err != nil || json.Unmarshal(data, &s) != nil {
+			t.Fatalf("settings = %s %v", data, err)
+		}
+		env, _ := s["env"].(map[string]any)
+		return env
+	}
+
+	h.ok("connect", "--from-env")
+	// A second connect finds the rewrites there and adds none.
+	h.ok("connect", "--from-env")
+	env := read()
+	want := map[string]string{
+		"GH_TOKEN":             sessionenv.GHTokenPlaceholder,
+		"GIT_CONFIG_KEY_0":     "safe.directory",
+		"GIT_CONFIG_VALUE_0":   "/work",
+		"ONECLI_GIT_CONFIG_AT": "1",
+		"GIT_CONFIG_KEY_1":     "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_1":   "git@github.com:",
+		"GIT_CONFIG_KEY_4":     "url.https://gist.github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_4":   "ssh://git@gist.github.com/",
+		"GIT_CONFIG_COUNT":     "5",
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("after connect %s = %v, want %q", k, env[k], v)
+		}
+	}
+	if _, ok := env["GIT_CONFIG_KEY_5"]; ok {
+		t.Error("the second connect added the rewrites again")
+	}
+
+	h.ok("disconnect", "--local-only")
+	if got, want := read(), map[string]any{
+		"GIT_CONFIG_COUNT":   "1",
+		"GIT_CONFIG_KEY_0":   "safe.directory",
+		"GIT_CONFIG_VALUE_0": "/work",
+	}; !maps.Equal(got, want) {
+		t.Fatalf("after disconnect env = %v, want %v", got, want)
+	}
+}
+
+// A setting someone added after the rewrites keeps them in place: taking
+// them out would lose it.
+func TestDisconnectLeavesGitRewritesWithASettingAfterThem(t *testing.T) {
+	home, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h.ok("connect", "--from-env")
+	var s map[string]any
+	data, _ := os.ReadFile(settings)
+	_ = json.Unmarshal(data, &s)
+	env := s["env"].(map[string]any)
+	env["GIT_CONFIG_KEY_4"], env["GIT_CONFIG_VALUE_4"], env["GIT_CONFIG_COUNT"] = "safe.directory", "/work", "5"
+	data, _ = json.Marshal(s)
+	if err := os.WriteFile(settings, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h.ok("disconnect", "--local-only")
+	s = nil
+	data, _ = os.ReadFile(settings)
+	_ = json.Unmarshal(data, &s)
+	env = s["env"].(map[string]any)
+	if env["GIT_CONFIG_COUNT"] != "5" || env["GIT_CONFIG_KEY_0"] != "url.https://github.com/.insteadOf" || env["GIT_CONFIG_VALUE_4"] != "/work" {
+		t.Fatalf("disconnect changed git settings it could not take out whole: %v", env)
+	}
+	if _, ok := env["HTTPS_PROXY"]; ok {
+		t.Fatalf("disconnect left the proxy: %v", env)
 	}
 }
 

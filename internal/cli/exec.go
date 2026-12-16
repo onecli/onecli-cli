@@ -187,13 +187,31 @@ func hasSessionToken() bool {
 
 // childEnv is the environment of a command run with gateway access, shared
 // by run and exec. caPath "" means no certificate is set. withPG also points
-// Postgres clients at the certificate, as agent.env does.
+// Postgres clients at the certificate, as agent.env does. gh gets the
+// placeholder token over any of the shell, so a real GH_TOKEN never
+// reaches the command, and git gets the rewrites after any settings the
+// shell passes it, as agent.env adds them (sessionenv.GitConfigPairs).
 func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
 	env := f.withoutKeys(buildChildEnv(os.Environ(), cfg.Env, caPath))
 	if caPath != "" && withPG {
 		env = append(stripKey(env, "PGSSLROOTCERT"), "PGSSLROOTCERT="+caPath)
 	}
+	env = append(stripKey(env, sessionenv.GHTokenVar), sessionenv.GHTokenVar+"="+sessionenv.GHTokenPlaceholder)
+	for _, kv := range sessionenv.GitConfigPairs(func(key string) string { return envLookup(env, key) }) {
+		env = append(stripKey(env, kv[0]), kv[0]+"="+kv[1])
+	}
 	return suppressUndiciProxyWarning(env)
+}
+
+// envLookup is key's value in env as the command gets it, or "". exec.Cmd
+// keeps the last of a name set more than once, so this reads the last.
+func envLookup(env []string, key string) string {
+	for _, kv := range slices.Backward(env) {
+		if value, ok := strings.CutPrefix(kv, key+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 // withoutKeys is env for a command onecli starts. No key ever reaches the
@@ -418,7 +436,18 @@ func envNames(cfg *api.GatewayConfig, withCA bool) []string {
 		names = append(names, caTrustKeys...)
 		names = append(names, "PGSSLROOTCERT")
 	}
+	names = append(names, gitAndGHNames()...)
 	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// gitAndGHNames are the names childEnv sets for git and gh, as a command
+// started from this environment gets them.
+func gitAndGHNames() []string {
+	names := []string{sessionenv.GHTokenVar}
+	for _, kv := range sessionenv.GitConfigPairs(os.Getenv) {
+		names = append(names, kv[0])
+	}
 	return names
 }
 

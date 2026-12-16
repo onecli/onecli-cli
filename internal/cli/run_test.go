@@ -320,7 +320,10 @@ func TestPrependPythonPath(t *testing.T) {
 
 func TestHermesSandboxEnv(t *testing.T) {
 	var cfg hermesConfig
-	cfg.Terminal.DockerEnv = map[string]any{"FOO": "bar"}
+	// The user's own git setting, which the rewrites go after.
+	cfg.Terminal.DockerEnv = map[string]any{
+		"FOO": "bar", "GIT_CONFIG_COUNT": 1, "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "/work",
+	}
 	cfg.Terminal.DockerVolumes = []string{"/data:/data"}
 
 	env := hermesSandboxEnv(cfg, "/home/u/.onecli/ca-bundle.pem", "/home/u/.onecli/pyca",
@@ -353,6 +356,19 @@ func TestHermesSandboxEnv(t *testing.T) {
 	if de["ONECLI_GATEWAY"] != "true" {
 		t.Errorf("ONECLI_GATEWAY = %q", de["ONECLI_GATEWAY"])
 	}
+	// git and gh, as for a command onecli starts.
+	for k, want := range map[string]string{
+		"GH_TOKEN":             "onecli-gateway-placeholder",
+		"GIT_CONFIG_KEY_0":     "safe.directory",
+		"ONECLI_GIT_CONFIG_AT": "1",
+		"GIT_CONFIG_KEY_1":     "url.https://github.com/.insteadOf",
+		"GIT_CONFIG_VALUE_4":   "ssh://git@gist.github.com/",
+		"GIT_CONFIG_COUNT":     "5",
+	} {
+		if de[k] != want {
+			t.Errorf("%s = %q, want %q", k, de[k], want)
+		}
+	}
 
 	rawVol, _ := envValue(env, "TERMINAL_DOCKER_VOLUMES")
 	var vols []string
@@ -374,6 +390,10 @@ func TestHermesSandboxEnv_NoCA(t *testing.T) {
 	_ = json.Unmarshal([]byte(rawEnv), &de)
 	if _, ok := de["SSL_CERT_FILE"]; ok {
 		t.Errorf("should not set CA env when caPath empty: %v", de)
+	}
+	// With no way to the gateway, nothing for git and gh either.
+	if _, ok := de["GH_TOKEN"]; ok {
+		t.Errorf("GH_TOKEN set with no proxy: %v", de)
 	}
 	if de["ONECLI_GATEWAY"] != "true" {
 		t.Error("ONECLI_GATEWAY should still be set")

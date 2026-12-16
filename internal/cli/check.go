@@ -9,6 +9,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
@@ -51,7 +52,7 @@ var checkView = output.Message(func(c sessionapi.Check, st output.Style) string 
 })
 
 func newCheckCmd(f *Factory) *cobra.Command {
-	var vault string
+	var vault, serviceID string
 	cmd := &cobra.Command{
 		Use:   "check <method> <url>",
 		Short: "Ask what a call would do, without sending it",
@@ -66,20 +67,29 @@ func newCheckCmd(f *Factory) *cobra.Command {
 			"(nobody set what agents may do with it) or permission_never (it is set\n" +
 			"to never). Only your person can change that, so there is nothing to\n" +
 			"ask for, and the call would go out with no credential.\n\n" +
+			"When more than one service of the session could serve the call,\n" +
+			"--service-id answers for the one the call would name with its\n" +
+			"x-onecli-service-id header (as 'onecli exec --service-id' does).\n" +
+			"An id the session does not have answers blocked with the code\n" +
+			"service_not_found. 'onecli services' lists the ids.\n\n" +
 			"Signed in with 'onecli login', it asks for your sign-in's session.",
 		Example: `  onecli check GET https://api.github.com/user
   onecli check GET https://api.github.com/user --vault Production
-  onecli check POST https://api.stripe.com/v1/refunds --fields decision,reason`,
+  onecli check POST https://api.stripe.com/v1/refunds --fields decision,reason
+  # A git push, pinned to one of two GitHub services
+  onecli check POST https://github.com/acme/app.git/git-receive-pack \
+    --service-id <service>`,
 		Args: exactArgs("<method>", "<url>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runCheck(cmd.Context(), f, args[0], args[1], vault)
+			return runCheck(cmd.Context(), f, args[0], args[1], vault, serviceID)
 		},
 	}
 	addSessionVaultFlag(cmd, &vault)
+	cmd.Flags().StringVar(&serviceID, "service-id", "", "Answer for the service with this `id` where more than one could serve the call")
 	return cmd
 }
 
-func runCheck(ctx context.Context, f *Factory, method, rawURL, vault string) error {
+func runCheck(ctx context.Context, f *Factory, method, rawURL, vault, serviceID string) error {
 	if !checkMethodOK(method) {
 		return validationErr("invalid method: use an HTTP method, for example GET")
 	}
@@ -89,11 +99,17 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault string) err
 	if len(rawURL) > 8192 {
 		return validationErr("invalid url: longer than 8192 characters")
 	}
+	if serviceID != "" && (!sessionenv.ValidServiceID(serviceID) || len(serviceID) > 64) {
+		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+			msg: "invalid service id: give the id of one of your services", action: actionSeeServices}
+	}
 	a, err := f.sessionAccessFor(ctx, vault, false)
 	if err != nil {
 		return err
 	}
-	got, err := a.client.CheckCall(ctx, a.token, strings.ToUpper(method), rawURL)
+	got, err := a.client.CheckCall(ctx, a.token, sessionapi.CheckRequest{
+		Method: strings.ToUpper(method), URL: rawURL, ServiceID: serviceID,
+	})
 	if errors.Is(err, sessionapi.ErrUnknown) {
 		// Print the answer, and still fail: unknown is never allowed.
 		_ = f.Printer().Print(got, checkView)
