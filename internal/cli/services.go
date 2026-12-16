@@ -33,7 +33,7 @@ Signed in with 'onecli login', it lists what your sign-in's session can use.`,
   onecli services --fields name,hosts`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := f.sessionAccessFor(cmd.Context(), vault)
+			a, err := f.sessionAccessFor(cmd.Context(), vault, true)
 			if err != nil {
 				return err
 			}

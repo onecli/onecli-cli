@@ -224,8 +224,9 @@ func (s *Store) save(in SignIn, apiHost string) error {
 }
 
 // signInFiles are the files of a sign-in besides its API: a new sign-in
-// and a sign-out remove all of them, the ones an older onecli wrote too.
-var signInFiles = []string{apiKeyFile, authKeyFile, deviceKeyFile, deviceFile, oldIdentityFile}
+// and a sign-out remove all of them, the ones an older onecli wrote too,
+// and the record of a sign-up the keys were made by.
+var signInFiles = []string{apiKeyFile, authKeyFile, deviceKeyFile, deviceFile, oldIdentityFile, signupFile}
 
 // remove deletes the named files. One that is not there is not an error.
 func (s *Store) remove(names ...string) error {

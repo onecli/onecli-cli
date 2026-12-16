@@ -237,7 +237,7 @@ func runForwarder(version, flag string, parentPID int) {
 			srv.Local = relaySessionCalls(handle)
 		} else {
 			notices := &gatewayNotices{w: os.Stderr}
-			srv.Refused, srv.Throttled = notices.Refused, notices.Throttled
+			srv.Refused, srv.Throttled, srv.ClaimRequired = notices.Refused, notices.Throttled, notices.ClaimRequired
 		}
 	case sessionForwarderFlag:
 		src, password, secret, err := sessionForwarder(NewFactory(version), settings)
@@ -246,7 +246,8 @@ func runForwarder(version, flag string, parentPID int) {
 			return
 		}
 		srv = sessionForwarderServer(src, password, secret)
-		srv.Throttled = (&gatewayNotices{w: os.Stderr}).Throttled
+		notices := &gatewayNotices{w: os.Stderr}
+		srv.Throttled, srv.ClaimRequired = notices.Throttled, notices.ClaimRequired
 		go src.keepAlive()
 		onExit = func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

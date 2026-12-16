@@ -181,6 +181,9 @@ func (c *runOptions) run(ctx context.Context) error {
 	signedIn := way == waySignIn
 	source := runFromToken
 	if signedIn {
+		if err := f.claimRequired("run"); err != nil {
+			return err
+		}
 		source = runFromSignIn
 	} else if len(c.Services) > 0 || len(c.Sources) > 0 {
 		return validationErr("--services and --sources go with your sign-in: this place holds an agent session, whose services are already picked")

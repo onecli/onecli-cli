@@ -3,6 +3,10 @@ Show what this device is signed in as: you and your organization
 'onecli login'. A sign-in that holds a machine's auth key alone
 shows the machine, and the vaults it can start agent sessions on.
 
+After 'onecli signup' it also shows how the account stands: unclaimed
+and until when, or claimed and by whom. The claim link is shown by
+'onecli status' only.
+
 Usage:
   onecli whoami [flags]
 

@@ -440,16 +440,30 @@ func TestARequestToTheForwarderItselfIsAnsweredLocally(t *testing.T) {
 
 // The gateway's own block of this address is heard, with its wait, and the
 // answer still reaches the command as it came. A 429 of anything else is
-// not one.
+// not one. A tunnel it refuses to an unclaimed account is heard too: the
+// command sees only the status. A plain request's answer carries the
+// gateway's own words to the command, so neither is heard on one: a 429
+// there may be a rule's rate limit, which carries the same mark.
 func TestThrottledIsHeardOnlyForTheGatewaysOwnBlock(t *testing.T) {
+	const unclaimed = "HTTP/1.1 403 Forbidden\r\nx-onecli-decision: claim_required\r\nContent-Length: 0\r\n\r\n"
+	const throttled = "HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: throttled\r\nretry-after: 290\r\nContent-Length: 0\r\n\r\n"
 	for name, tt := range map[string]struct {
 		head string
 		want []time.Duration
+		// claim says ClaimRequired is heard. plain sends a plain request,
+		// not a CONNECT.
+		claim, plain bool
 	}{
-		"the gateway blocks this address": {"HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: throttled\r\nretry-after: 290\r\nContent-Length: 0\r\n\r\n", []time.Duration{290 * time.Second}},
-		"no wait given":                   {"HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: throttled\r\nContent-Length: 0\r\n\r\n", []time.Duration{0}},
-		"a rule's rate limit":             {"HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: rate_limited\r\nretry-after: 9\r\nContent-Length: 0\r\n\r\n", nil},
-		"the upstream's own 429":          {"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 9\r\nContent-Length: 0\r\n\r\n", nil},
+		"a tunnel refused before the claim": {head: unclaimed, claim: true},
+		"a plain call refused before it":    {head: unclaimed, plain: true},
+		"a 403 of the gateway for a rule":   {head: "HTTP/1.1 403 Forbidden\r\nx-onecli-decision: blocked\r\nContent-Length: 0\r\n\r\n"},
+		"the upstream's own 403":            {head: "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"},
+		"a block named with another status": {head: "HTTP/1.1 403 Forbidden\r\nx-onecli-decision: throttled\r\nContent-Length: 0\r\n\r\n"},
+		"the gateway blocks this address":   {head: throttled, want: []time.Duration{290 * time.Second}},
+		"a plain call answered 429":         {head: throttled, plain: true},
+		"no wait given":                     {head: "HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: throttled\r\nContent-Length: 0\r\n\r\n", want: []time.Duration{0}},
+		"a 429 marked otherwise":            {head: "HTTP/1.1 429 Too Many Requests\r\nx-onecli-decision: rate_limited\r\nretry-after: 9\r\nContent-Length: 0\r\n\r\n"},
+		"the upstream's own 429":            {head: "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 9\r\nContent-Length: 0\r\n\r\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gw, err := net.Listen("tcp", "127.0.0.1:0")
@@ -467,19 +481,28 @@ func TestThrottledIsHeardOnlyForTheGatewaysOwnBlock(t *testing.T) {
 				_, _ = io.WriteString(conn, tt.head)
 			}()
 			heard := make(chan time.Duration, 1)
+			var claims atomic.Int32
 			addr := start(t, &Server{
-				Upstream:  func(context.Context) (Upstream, error) { return Upstream{Address: gw.Addr().String(), Auth: "x"}, nil },
-				Throttled: func(wait time.Duration) { heard <- wait },
+				Upstream:      func(context.Context) (Upstream, error) { return Upstream{Address: gw.Addr().String(), Auth: "x"}, nil },
+				Throttled:     func(wait time.Duration) { heard <- wait },
+				ClaimRequired: func() { claims.Add(1) },
 			})
 			conn, err := net.Dial("tcp", addr)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer func() { _ = conn.Close() }()
-			_, _ = io.WriteString(conn, "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n")
+			request := "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n"
+			if tt.plain {
+				request = fmt.Sprintf(plainGet, "")
+			}
+			_, _ = io.WriteString(conn, request)
 			got, _ := io.ReadAll(conn)
 			if string(got) != tt.head {
 				t.Fatalf("the command saw %q", got)
+			}
+			if (claims.Load() == 1) != tt.claim {
+				t.Fatalf("the refusal before the claim was heard %d times", claims.Load())
 			}
 			var waits []time.Duration
 			select {

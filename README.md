@@ -87,6 +87,27 @@ onecli sessions create --vault Production --services github --for 7d
 printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
 ```
 
+An agent with nobody to ask makes an account itself, and a person claims
+it later:
+
+```bash
+onecli signup --services github,linear   # no email, no password, no browser
+onecli exec -- curl https://httpbin.org/bearer   # works at once, with the Test key
+onecli wait                          # returns when the account was opened, claimed or connected
+```
+
+`signup` makes an unclaimed account with one vault and the Test key,
+which lasts 7 days, and stores a device key it never prints. Its answer
+holds a claim link, the code the claim page shows, and a message ready to
+send. The person who opens the link signs in or signs up the normal way:
+the machine joins their organization as one of their devices, and what
+the agent asked for is listed for them to connect. Until then only
+`onecli exec` works and only the Test key's host is reached. `connect`
+and `run` answer `CLAIM_REQUIRED`. After the claim the same sign-in works
+in the person's account, and nothing is run again. `onecli status` shows
+the account, the link and the code at any time. `--email` lets only that
+address claim.
+
 With the token, `sessions create` prints the lines to run where the agent
 runs, among them a setup command for a place with no onecli: put
 `ONECLI_API_HOST` and `ONECLI_AGENT_TOKEN` in its environment, run that
@@ -147,6 +168,7 @@ machine's own address. Its calls through the gateway work.
 
 ```
 onecli login | logout | whoami
+onecli signup | wait
 ```
 
 **Start agents**, with this device's sign-in (`onecli login`), or a

@@ -1,0 +1,34 @@
+Wait for news of the account 'onecli signup' made, and print how it
+stands. It returns on each change: your person opened the claim link,
+claimed the account, or connected a service you asked for. Run it again
+for the next one. A change that happened before it started is news too,
+and it returns at once. An account nobody claimed in its 7 days reads
+expired: 'onecli signup' starts again.
+
+When time runs out it prints the same state with no change, and still
+succeeds. Nothing needs it: you may end your turn and look again later
+with 'onecli status'.
+
+Once a service is connected, the session your commands share takes it
+on, so your next 'onecli exec' uses it.
+
+Usage:
+  onecli wait [flags]
+
+Examples:
+  onecli wait
+  onecli wait --timeout 10m
+  onecli wait --fields status,changes
+
+Flags:
+      --timeout duration   The longest to wait for a change (default 1m40s)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

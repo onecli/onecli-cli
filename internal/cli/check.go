@@ -103,7 +103,7 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault, serviceID 
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
 			msg: "invalid service id: give the id of one of your services", action: actionSeeServices}
 	}
-	a, err := f.sessionAccessFor(ctx, vault)
+	a, err := f.sessionAccessFor(ctx, vault, false)
 	if err != nil {
 		return err
 	}

@@ -5,7 +5,8 @@
 // The sessions live in one file in the credentials folder, mode 0600,
 // written whole under a temporary name and renamed. An exclusive lock on a
 // file beside it is held around read, check, start and write, so commands
-// started together share one session.
+// started together share one session. It is held around a check of a
+// session against its vault too, so those commands take turns at it.
 package sessionstore
 
 import (
@@ -27,7 +28,8 @@ import (
 const (
 	// FileName is the sessions file in the credentials folder.
 	FileName = "sessions.json"
-	// lockName is the file locked around a start.
+	// lockName is the file locked around a start, and around a check of a
+	// session against its vault.
 	lockName = "sessions.lock"
 	// MinRemaining is how long a session must still last to be reused.
 	MinRemaining = 5 * time.Minute
@@ -74,6 +76,15 @@ type Session struct {
 	Gateway   Gateway   `json:"gateway"`
 	// CAPEM is the gateway's certificate, fetched once when started.
 	CAPEM string `json:"caPem"`
+	// ServicesSyncedAt is when the session was last given what its vault
+	// gained: when it started, or when a command last checked.
+	ServicesSyncedAt time.Time `json:"servicesSyncedAt,omitzero"`
+	// SeenServices are the ids of the vault's services the session was
+	// already checked against. Only a service that is not among them is
+	// new to the session: one a person took out of it is, and stays out.
+	// Empty until the first check when the start listed no services, and
+	// for a session an older onecli stored.
+	SeenServices []string `json:"seenServices,omitempty"`
 }
 
 // String hides the token from %v and %s.
@@ -179,7 +190,7 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, start func(context.Co
 	if e, ok := f.fresh(k, o.Avoid); ok && f.knows(k, o.Alias) {
 		return e, nil
 	}
-	unlock, err := s.lock()
+	unlock, err := s.lock(ctx)
 	if err != nil {
 		return Session{}, err
 	}
@@ -204,18 +215,66 @@ func (s *Store) Get(ctx context.Context, k Key, o Options, start func(context.Co
 // Drop removes k's stored session when it holds token, one the gateway
 // refused. A session another command already put in its place is
 // kept.
-func (s *Store) Drop(k Key, token string) error {
-	unlock, err := s.lock()
+func (s *Store) Drop(ctx context.Context, k Key, token string) error {
+	return s.change(ctx, func(f *file) bool {
+		n := len(f.Sessions)
+		f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
+		return len(f.Sessions) != n
+	})
+}
+
+// Forget removes k's stored session whatever token it holds, and with it
+// every reference remembered for its vault: the vault is gone, or no
+// longer the key's.
+func (s *Store) Forget(ctx context.Context, k Key) error {
+	return s.change(ctx, func(f *file) bool {
+		n := len(f.Sessions)
+		f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool { return o.Key == k })
+		return len(f.Sessions) != n
+	})
+}
+
+// Follow runs check on k's stored session with token, and records what it
+// returns: when the session was checked against the services of its
+// vault, and seen as the services it has now been checked against. A nil
+// seen is a check that learned nothing: what was seen before is kept. A
+// zero time is no check, and nothing is recorded.
+//
+// check runs under the exclusive lock, after the file is read once more,
+// as a start does in Get. Of callers that race, each is handed the
+// session as the one before left it, so none works from what was seen
+// before another's check, or records over it. check is not run when the
+// session is gone or holds another token, or when ctx ends before its
+// turn comes.
+func (s *Store) Follow(ctx context.Context, k Key, token string, check func(Session) (at time.Time, seen []string)) error {
+	return s.change(ctx, func(f *file) bool {
+		i := slices.IndexFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
+		if i < 0 {
+			return false
+		}
+		at, seen := check(f.Sessions[i])
+		if at.IsZero() {
+			return false
+		}
+		f.Sessions[i].ServicesSyncedAt = at
+		if seen != nil {
+			f.Sessions[i].SeenServices = seen
+		}
+		return true
+	})
+}
+
+// change reads the stored sessions, applies fn and writes them back when
+// fn reports a change, all under the lock. It gives up with the context's
+// error when ctx ends before the lock is its own.
+func (s *Store) change(ctx context.Context, fn func(*file) bool) error {
+	unlock, err := s.lock(ctx)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	f := s.read()
-	n := len(f.Sessions)
-	f.Sessions = slices.DeleteFunc(f.Sessions, func(o Session) bool {
-		return o.Key == k && o.Token == token
-	})
-	if len(f.Sessions) == n {
+	if !fn(&f) {
 		return nil
 	}
 	return s.write(f)
@@ -321,12 +380,15 @@ func (s *Store) write(f file) error {
 	return nil
 }
 
-// lock takes the exclusive lock beside the sessions file, waiting for it.
-func (s *Store) lock() (func(), error) {
+// lock takes the exclusive lock beside the sessions file. A start and a
+// check of a vault call the server under it (see Get and Follow), so the
+// wait for it can be long: it ends when ctx does, with the context's
+// error, and a command with a time limit keeps it.
+func (s *Store) lock(ctx context.Context) (func(), error) {
 	if err := filelock.PrivateDir(s.dir); err != nil {
 		return nil, fmt.Errorf("creating the credentials folder: %w", err)
 	}
-	release, err := filelock.Acquire(filepath.Join(s.dir, lockName))
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.dir, lockName))
 	if err != nil {
 		return nil, fmt.Errorf("locking the stored sessions: %w", err)
 	}

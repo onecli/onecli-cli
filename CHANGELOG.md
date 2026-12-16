@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.17.0](https://github.com/onecli/onecli-cli/compare/v3.16.0...v3.17.0) (2026-12-15)
+
+
+### Features
+
+* **cli:** signup and wait, an agent starts alone and a person claims later ([#190](https://github.com/onecli/onecli-cli/issues/190)) ([a43f506](https://github.com/onecli/onecli-cli/commit/a43f5069cd0e480516bca9a0226362c307114b10))
+
 ## [3.16.0](https://github.com/onecli/onecli-cli/compare/v3.15.0...v3.16.0) (2026-12-15)
 
 

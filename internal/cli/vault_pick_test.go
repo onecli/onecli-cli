@@ -115,7 +115,8 @@ func TestVaultResolutionMakesNoFailingRequest(t *testing.T) {
 				t.Fatalf("started on %v, want [%s]", got, want)
 			}
 			for _, c := range h.api.allCalls() {
-				if c.Method == "GET" && strings.HasPrefix(c.Path, "/v2/vaults/") {
+				// The read of the vault's services is not one for the vault.
+				if c.Method == "GET" && strings.HasPrefix(c.Path, "/v2/vaults/") && !strings.HasSuffix(c.Path, "/services") {
 					t.Fatalf("asked for a vault by id: %s", c.Path)
 				}
 			}
