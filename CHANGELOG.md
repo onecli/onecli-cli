@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.19.0](https://github.com/onecli/onecli-cli/compare/v3.18.0...v3.19.0) (2026-12-16)
+
+
+### Features
+
+* one onecli skill with five files, and the hook names it ([#188](https://github.com/onecli/onecli-cli/issues/188)) ([01407e7](https://github.com/onecli/onecli-cli/commit/01407e7189969c3821136668fc5c19efa0d14bb0))
+
 ## [3.18.0](https://github.com/onecli/onecli-cli/compare/v3.17.0...v3.18.0) (2026-12-16)
 
 
