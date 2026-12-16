@@ -24,8 +24,9 @@ const skillSyncArg = "__skill-sync"
 var errPlainHTTPSkill = errors.New("the skill is read only over https, or http to this computer")
 
 // newSkillSyncer is what keeps the OneCLI skill in the skills folder of
-// each agent of supportedAgents found in the home folder. The skill is the
-// page the API at apiHost serves, read with no credential the way a
+// each agent of supportedAgents found in the home folder, and of other
+// agents when a run put it there for one (see otherAgents). The skill is
+// the page the API at apiHost serves, read with no credential the way a
 // person's API calls go (api.Transport), never through an agent's gateway,
 // and never over plain http to another host (errPlainHTTPSkill).
 func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
@@ -46,9 +47,14 @@ func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
 	if err != nil {
 		return nil, err
 	}
-	agents := make([]skill.Agent, 0, len(supportedAgents))
+	agents := make([]skill.Agent, 0, len(supportedAgents)+1)
 	for _, a := range supportedAgents {
 		agents = append(agents, skill.Agent{Name: a.spec.agentName, Dir: a.spec.syncedSkillsDir(), Found: a.spec.ownDir})
+	}
+	// ~/.onecli is there for every person who runs onecli, so the skill of
+	// other agents is kept only once a run made it.
+	if _, err := os.Stat(skill.Path(home, otherAgents.Dir)); err == nil {
+		agents = append(agents, otherAgents)
 	}
 	api := sessionapi.New(apiHost)
 	return &skill.Syncer{
@@ -80,17 +86,22 @@ func (a agentSpec) syncedSkillsDir() string {
 //
 // It comes after the command, not before as the update check does, so the
 // command's own changes count: 'onecli config set skill off' writes
-// nothing more, and a sign-in at another API gets that API's page.
+// nothing more, and a sign-in at another API gets that API's page. A run,
+// which becomes the agent and so has no after, syncs in its own process
+// before that (see ensureSkill).
 //
-// The sync is told which API this command used. It cannot work that out
-// again: a key in this command's environment makes the stored sign-in, and
-// the API it was made at, not count here, and that key is not in the
-// environment the sync starts with (config.TakeKeysFromEnv).
+// The page is the one of the API whose sessions the agents here use (see
+// sessionAPIHost): the API a session this place holds was started at, else
+// the person's. A run reads the same one, so the two never take turns
+// writing two deployments' pages. The sync is told that API: it cannot
+// work it out again, since a key in this command's environment makes the
+// stored sign-in, and the API it was made at, not count here, and that key
+// is not in the environment the sync starts with (config.TakeKeysFromEnv).
 func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 	if config.SkillMode() == skill.Off || f.Getenv("CI") != "" || cmd == nil || completes(cmd) {
 		return
 	}
-	s, err := f.Skills()
+	s, err := f.Skills(f.SessionAPI().BaseURL())
 	if err != nil {
 		return
 	}

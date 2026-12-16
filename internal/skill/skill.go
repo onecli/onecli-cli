@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -45,14 +46,16 @@ const (
 // kilobytes.
 const maxPageBytes = 256 << 10
 
-// The files the sync keeps in Dir, beside the update check's. Each has one
-// writer, so runs never overwrite each other's: skill.json is written by
-// the background sync, skill-notified by the run that shows a notice, and
-// skill.lock is the claim on the background sync.
+// The files the sync keeps in Dir, beside the update check's. skill.json
+// is written by a sync, the background one or a run's (see Ensure), while
+// it holds skill-files.lock: so is every skill file, since the stamp is how
+// the CLI knows its own. skill-notified is written by the run that shows a
+// notice, and skill.lock is the claim on the background sync.
 const (
 	stampFile  = "skill.json"
 	noticeFile = "skill-notified"
 	claimFile  = "skill.lock"
+	filesLock  = "skill-files.lock"
 )
 
 // Document wraps the page in the front matter agents load skills by. Its
@@ -88,12 +91,6 @@ var Files = []string{"run.md", "placeholders.md", "writes.md", "errors.md", "con
 // ErrNoFile is FetchFile's answer when the API has no file of that name:
 // an API older than the files has none of them.
 var ErrNoFile = errors.New("the skill has no file of that name")
-
-// FilePath is the file name beside the skill file of the agent whose
-// skills folder is in dir, under home.
-func FilePath(home, dir, name string) string {
-	return filepath.Join(filepath.Dir(Path(home, dir)), name)
-}
 
 // Agent is a coding agent that loads skills from its config folder.
 type Agent struct {
@@ -220,13 +217,16 @@ func (s *Syncer) Sync(ctx context.Context) error {
 
 // Ensure makes sure agent a has the skill now, before a run starts it: the
 // background sync comes after a command, and a run's command is the agent.
-// It returns the skill file's path, or "" when there is none to read.
+// It returns the skill file's path, or "" when there is none to read, and
+// the error of a sync that failed. A path with an error is the skill an
+// earlier sync left: still a skill, though not brought up to date.
 //
 // With the file there and no sync due it reads nothing from the network.
 // Otherwise it syncs in this run, for every agent found and for a, whose
 // config folder it makes: a person is starting that agent, so it is here,
 // though it may never have run. It takes no claim and gives none back: a
-// background sync at the same moment writes the same files, each whole.
+// background sync at the same moment waits for it, or it for that one, to
+// write the files (see sync).
 func (s *Syncer) Ensure(ctx context.Context, a Agent) (string, error) {
 	path := Path(s.Home, a.Dir)
 	if _, err := os.Stat(path); err == nil && !s.due() {
@@ -246,27 +246,33 @@ func (s *Syncer) Ensure(ctx context.Context, a Agent) (string, error) {
 		}
 		return "", err
 	}
-	// A sync that failed left the skill of an earlier one: still a skill.
-	return path, nil
+	return path, err
 }
 
-// sync is Sync, without the claim.
+// sync is Sync, without the claim. It reads from the network first, then
+// writes while it holds the lock on the skill files: the stamp is read,
+// the files written and the stamp written again in one step, so of two
+// syncs at once (a run's and the background one) neither loses what the
+// other wrote, or takes a file the other wrote for someone else's. The
+// lock is held for file work alone, so it is waited for even when the
+// reads ran out of time: the stamp still keeps the try.
 func (s *Syncer) sync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
+	page, files, fetchErr := s.fetch(ctx)
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return errors.Join(fetchErr, err)
+	}
+	release, err := filelock.Acquire(filepath.Join(s.Dir, filesLock))
+	if err != nil {
+		return errors.Join(fetchErr, err)
+	}
+	defer release()
 	now := s.Now()
 	st := s.readStamp()
 	st.Version, st.APIHost, st.Tried = s.Version, s.host(), now
-	page, err := s.Fetch(ctx)
-	if err == nil {
-		err = checkPage(page)
-	}
-	var files []file
-	if err == nil {
-		files, err = s.fetchFiles(ctx)
-	}
-	if err != nil {
-		return errors.Join(err, s.writeStamp(st))
+	if fetchErr != nil {
+		return errors.Join(fetchErr, s.writeStamp(st))
 	}
 	if st.Files == nil {
 		st.Files = map[string]string{}
@@ -290,28 +296,57 @@ type file struct {
 	text []byte
 }
 
-// fetchFiles reads the files beside the page, in the order of Files. A
-// file the API does not have is left out. Any other failure, or a file
-// that is not plain text, fails them all: a skill is never half new.
-func (s *Syncer) fetchFiles(ctx context.Context) ([]file, error) {
-	if s.FetchFile == nil {
-		return nil, nil
+// fetch reads the page and the files beside it, all at once, and returns
+// the files in the order of Files. A file the API does not have is left
+// out. Any other failure, or a text that is not plain text, fails them all
+// and stops the reads still going: a skill is never half new.
+func (s *Syncer) fetch(ctx context.Context) (string, []file, error) {
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var names []string
+	if s.FetchFile != nil {
+		names = Files
+	}
+	var page *string
+	texts := make([]*string, len(names))
+	var wg sync.WaitGroup
+	// read runs get and keeps its text in *into. name is the file's, "" for
+	// the page, which every API has. The first read that fails is the error
+	// of them all: the context's cause.
+	read := func(name string, into **string, get func(context.Context) (string, error)) {
+		wg.Go(func() {
+			text, err := get(ctx)
+			if name != "" && errors.Is(err, ErrNoFile) {
+				return
+			}
+			if err == nil {
+				err = checkPage(text)
+			}
+			if err != nil {
+				if name != "" {
+					err = fmt.Errorf("%s: %w", name, err)
+				}
+				stop(err)
+				return
+			}
+			*into = &text
+		})
+	}
+	read("", &page, s.Fetch)
+	for i, name := range names {
+		read(name, &texts[i], func(ctx context.Context) (string, error) { return s.FetchFile(ctx, name) })
+	}
+	wg.Wait()
+	if err := context.Cause(ctx); err != nil {
+		return "", nil, err
 	}
 	var files []file
-	for _, name := range Files {
-		text, err := s.FetchFile(ctx, name)
-		if errors.Is(err, ErrNoFile) {
-			continue
+	for i, text := range texts {
+		if text != nil {
+			files = append(files, file{name: names[i], text: []byte(*text)})
 		}
-		if err == nil {
-			err = checkPage(text)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		files = append(files, file{name: name, text: []byte(text)})
 	}
-	return files, nil
+	return *page, files, nil
 }
 
 // checkPage refuses a page that must not become a skill file. An agent
@@ -367,26 +402,9 @@ func (s *Syncer) install(doc []byte, files []file, own map[string]string) ([]str
 		if !s.here(a) {
 			continue
 		}
-		dir := filepath.Dir(Path(s.Home, a.Dir))
-		key := func(name string) string {
-			return filepath.ToSlash(filepath.Join(a.Dir, filepath.Dir(skillFile), name))
-		}
-		page := filepath.Base(skillFile)
-		changed, ours, err := put(dir, page, key(page), doc, own)
-		for _, name := range Files {
-			if err != nil || !ours {
-				break
-			}
-			var did bool
-			if i := indexOf(files, name); i >= 0 {
-				did, _, err = put(dir, name, key(name), files[i].text, own)
-			} else {
-				err = drop(dir, name, key(name), own)
-			}
-			changed = changed || did
-		}
+		changed, err := s.installFor(a, doc, files, own)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, fmt.Errorf("%s: %w", a.Name, err))
 		}
 		if changed {
 			wrote = append(wrote, a.Name)
@@ -395,27 +413,68 @@ func (s *Syncer) install(doc []byte, files []file, own map[string]string) ([]str
 	return wrote, errors.Join(errs...)
 }
 
-// put makes the file called name in dir hold text, when the rule of
-// install lets it, and records its hash in own under key. It reports
-// whether it wrote, and whether the file there is now this CLI's own.
-func put(dir, name, key string, text []byte, own map[string]string) (wrote, ours bool, err error) {
+// installFor writes the skill of agent a by the rule of install, and
+// reports whether it wrote anything. The files beside the page come first
+// and the page last: a page is never there before the files it names, so a
+// sync stopped half way leaves the old page with new files, never a new
+// page that names a file not yet written.
+func (s *Syncer) installFor(a Agent, doc []byte, files []file, own map[string]string) (bool, error) {
+	dir := filepath.Dir(Path(s.Home, a.Dir))
+	key := func(name string) string {
+		return filepath.ToSlash(filepath.Join(a.Dir, filepath.Dir(skillFile), name))
+	}
+	page := filepath.Base(skillFile)
+	if ours, err := mine(dir, page, key(page), own); err != nil || !ours {
+		return false, err
+	}
+	changed := false
+	for _, name := range Files {
+		var did bool
+		var err error
+		if i := indexOf(files, name); i >= 0 {
+			did, err = put(dir, name, key(name), files[i].text, own)
+		} else {
+			err = drop(dir, name, key(name), own)
+		}
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || did
+	}
+	did, err := put(dir, page, key(page), doc, own)
+	return changed || did, err
+}
+
+// mine reports whether the file called name in dir is this CLI's to write
+// by the rule of install: it is missing, or own holds the hash of its
+// bytes under key.
+func mine(dir, name, key string, own map[string]string) (bool, error) {
+	old, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // a fixed name in a fixed folder under the home folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return err == nil && own[key] == hashOf(old), err
+}
+
+// put makes the file called name in dir hold text, when it is this CLI's
+// to write (see mine), records its hash in own under key, and reports
+// whether it wrote.
+func put(dir, name, key string, text []byte, own map[string]string) (bool, error) {
 	old, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // a fixed name in a fixed folder under the home folder
 	switch {
-	case err == nil && own[key] != hashOf(old):
-		return false, false, nil // someone else's
-	case err == nil && bytes.Equal(old, text):
-		return false, true, nil
+	case err == nil && (own[key] != hashOf(old) || bytes.Equal(old, text)):
+		return false, nil // someone else's, or already the text
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
-		return false, false, err
+		return false, err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return false, false, err
+		return false, err
 	}
 	if err := filelock.WriteFile(dir, name, text); err != nil {
-		return false, false, err
+		return false, err
 	}
 	own[key] = hashOf(text)
-	return true, true, nil
+	return true, nil
 }
 
 // drop removes the file called name in dir when it is this CLI's own, and

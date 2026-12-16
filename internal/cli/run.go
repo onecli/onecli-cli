@@ -73,8 +73,9 @@ func newRunCmd(f *Factory) *cobra.Command {
 		Short: "Start an agent through the gateway (a person runs this)",
 		Long: `Start a coding agent (claude, codex, cursor, hermes, jcode, opencode,
 openclaw, or any command) with its calls going through the OneCLI gateway.
-It sets the proxy and the OneCLI certificate, installs the OneCLI skill for
-agents it knows, then replaces itself with the agent.
+It sets the proxy and the OneCLI certificate, puts the OneCLI skill where
+the agent reads skills (for any other command, ONECLI_SKILL_PATH names the
+file), then replaces itself with the agent.
 
 A person runs it once, to start the agent. Inside it, the agent uses
 'onecli exec' to send one command through the gateway.
@@ -183,10 +184,8 @@ func (c *runOptions) run(ctx context.Context) error {
 		return validationErr("--services and --sources go with your sign-in: this place holds an agent session, whose services are already picked")
 	}
 	var cfg *api.GatewayConfig
-	// The session's token stays in this process: it reads the agent's
-	// skill page with it, from the API that started the session, and the
-	// agent never gets it.
-	var session sessionAccess
+	// The API the agent's session belongs to: the skill is read from it.
+	skillAPI := ""
 	dryRunVault := ""
 	switch {
 	case signedIn && c.DryRun:
@@ -199,16 +198,18 @@ func (c *runOptions) run(ctx context.Context) error {
 	case signedIn:
 		// The agent's proxy points at a detached forwarder that adds the
 		// session's token: the agent never holds it.
-		if cfg, session, err = c.sessionConfig(ctx); err != nil {
+		if cfg, skillAPI, err = c.sessionConfig(ctx); err != nil {
 			return err
 		}
 	default:
-		if session, err = f.heldSession(); err != nil {
+		held, err := f.heldSession()
+		if err != nil {
 			return err
 		}
-		if cfg, err = f.heldRunConfig(ctx, session.client, true, sessionenv.ProxyUser); err != nil {
+		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyUser); err != nil {
 			return err
 		}
+		skillAPI = held.client.BaseURL()
 	}
 
 	containerProxyURL := ""
@@ -317,17 +318,18 @@ func (c *runOptions) run(ctx context.Context) error {
 	env = append(env, "ONECLI_GATEWAY=true")
 
 	// The agent learns how to work here from the one OneCLI skill, the
-	// same one the skill sync keeps for every agent. A run makes sure it is
-	// in this agent's skills folder before the agent starts, and takes out
-	// the second skill older versions of this command installed. An agent
-	// that takes a hook gets one that tells it to load the skill: its
-	// description alone does not always make an agent load it.
+	// same one the skill sync keeps for every agent, read from the API of
+	// the agent's session with no credential. A run makes sure it is in
+	// this agent's skills folder before the agent starts, and takes out the
+	// second skill older versions of this command installed. Claude Code
+	// gets a hook that tells it to load the skill: its description alone
+	// does not always make an agent load it.
 	agentFramework := strings.ToLower(filepath.Base(c.Args[0]))
 	launched, known := agentSkillDir(c.Args[0])
-	skillPath := f.ensureSkill(ctx, out, launched, known)
+	skillPath := f.ensureSkill(ctx, out, skillAPI, launched, known)
 	removeOldGatewaySetup(out)
 	if a := launched; known {
-		if !a.skipHook {
+		if a.promptHook {
 			maybeInstallGatewayHook(out, a.agentName, a.baseDir)
 		}
 		if a.pluginGateway {
@@ -711,7 +713,7 @@ type agentSpec struct {
 	agentName         string
 	baseDir           string // home-relative config dir (skills/hooks/plugins live here)
 	configDir         string // VS Code-style app dir name; non-empty enables Electron proxy-settings injection.
-	skipHook          bool   // true when the gateway hook is not installed: the agent has no Claude Code-style hooks, or it shows injected hook context as noise (Codex).
+	promptHook        bool   // true for an agent that runs the gateway hook: a UserPromptSubmit hook registered in <baseDir>/settings.json, which only Claude Code reads.
 	pluginGateway     bool   // true for agents that load the transform_tool_result recovery plugin (e.g. Hermes).
 	dockerSandbox     bool   // true for agents that run tools in a Docker sandbox needing TERMINAL_DOCKER_* injection.
 	needsAnthropicKey bool   // true for agents that refuse to start without a provider key in the env (e.g. OpenClaw); a placeholder is ensured, the gateway swaps in the real key per request.
@@ -725,25 +727,29 @@ var supportedAgents = []struct {
 	bases []string
 	spec  agentSpec
 }{
-	{[]string{"claude"}, agentSpec{agentName: "Claude Code", baseDir: ".claude"}},
+	{[]string{"claude"}, agentSpec{agentName: "Claude Code", baseDir: ".claude", promptHook: true}},
+	// Cursor reads Claude Code's hooks only from ~/.claude/settings.json, and
+	// its own from ~/.cursor/hooks.json, whose prompt hook cannot add to the
+	// prompt: it takes no hook.
 	{[]string{"cursor", "agent"}, agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}},
 	// Codex keeps its config in ~/.codex and reads skills from ~/.agents.
-	// It skips the hook: it echoes injected hook context into the
-	// transcript (Claude injects it silently), so the hook is noise there.
-	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex", ownDir: ".codex"}},
-	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", skipHook: true, pluginGateway: true, dockerSandbox: true}},
+	// It takes no hook: it echoes injected hook context into the transcript
+	// (Claude injects it silently), so the hook is noise there.
+	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", nativeProxyConfig: ".codex", ownDir: ".codex"}},
+	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}},
 	// jcode loads skills from ~/.jcode/skills. Its hooks are its own (the
 	// [hooks] table of ~/.jcode/config.toml, not a Claude-style
-	// settings.json), so the hook install is skipped.
-	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", skipHook: true}},
+	// settings.json), so it takes no hook.
+	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode"}},
 	// OpenCode reads a person's skills from ~/.config/opencode/skills; its
-	// installer puts the binary under ~/.opencode.
+	// installer puts the binary under ~/.opencode. It runs plugins, not
+	// settings hooks, so it takes no hook.
 	{[]string{"opencode"}, agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}},
 	// OpenClaw loads skills from ~/.openclaw/skills; its hook system is its
-	// own (not Claude-style settings.json), so the hook install is skipped.
+	// own (not Claude-style settings.json), so it takes no hook.
 	// Its long-lived process is `openclaw gateway run`, and it honors the
 	// injected proxy env via undici's EnvHttpProxyAgent.
-	{[]string{"openclaw"}, agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", skipHook: true, needsAnthropicKey: true}},
+	{[]string{"openclaw"}, agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", needsAnthropicKey: true}},
 }
 
 // anthropicKeyPlaceholder satisfies agents that refuse to start without a

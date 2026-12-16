@@ -156,9 +156,12 @@ before the agent starts. There is one skill: `onecli run` installs no
 `onecli-gateway` skill, and removes the one older versions left
 (`internal/cli/run_skill.go`).
 
-`onecli run` still installs a `UserPromptSubmit` hook for the agents that
-take one (Claude Code, Cursor, OpenCode: `internal/cli/run_hook.go`). Under
-the gateway it tells the agent to load the `onecli` skill. Keep it: in live
-runs of Claude Code on a task where a local tool asked for its own Google
-sign-in, the agent loaded the skill in 3 of 9 runs with the description
-alone and in 9 of 9 with the hook.
+`onecli run` still installs a `UserPromptSubmit` hook for Claude Code, the
+one agent that runs it (`internal/cli/run_hook.go`). Under the gateway it
+tells the agent to load the `onecli` skill. Keep it: in live runs of Claude
+Code on a task where a local tool asked for its own Google sign-in, the agent
+loaded the skill in 3 of 9 runs with the description alone and in 9 of 9
+with the hook. Cursor reads Claude Code's hooks only from
+`~/.claude/settings.json`, OpenCode runs plugins, and Codex shows hook
+context in its transcript: a run takes out the hook older versions
+registered for them, and the skill's description does the work there.

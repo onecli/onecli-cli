@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,42 +20,48 @@ import (
 // starts the agent without it.
 const runSkillTimeout = 8 * time.Second
 
-// otherAgentsSkillDir is the folder, relative to the home folder, a run
-// keeps the skill under for an agent this CLI does not know. The agent
-// finds the skill file by ONECLI_SKILL_PATH.
-const otherAgentsSkillDir = ".onecli"
+// otherAgents is where a run keeps the skill for an agent this CLI does not
+// know: under ~/.onecli, where the agent finds it by ONECLI_SKILL_PATH. The
+// skill sync keeps it new once a run made it (see newSkillSyncer).
+var otherAgents = skill.Agent{Name: "other agents", Dir: ".onecli"}
 
-// ensureSkill makes sure the OneCLI skill is where the agent a run starts
-// reads its skills, before it starts (see skill.Syncer.Ensure), and
-// returns the skill file's path, or "" when there is none. For an agent
-// this CLI does not know, that is under ~/.onecli.
+// ensureSkill makes sure the OneCLI skill, read from the API at apiHost,
+// is where the agent a run starts reads its skills, before it starts (see
+// skill.Syncer.Ensure), and returns the skill file's path, or "" when there
+// is none. For an agent this CLI does not know, that is under ~/.onecli.
 //
 // A person who turned the skill off ('onecli config set skill off') gets
-// none written. A skill that cannot be read never stops the run: the agent
-// starts without it, and a person is told.
-func (f *Factory) ensureSkill(ctx context.Context, out *output.Printer, a agentSpec, known bool) string {
+// none written. A skill that cannot be read or brought up to date never
+// stops the run: the agent starts with the one it has, or without one, and
+// a person is told.
+func (f *Factory) ensureSkill(ctx context.Context, out *output.Printer, apiHost string, a agentSpec, known bool) string {
 	if config.SkillMode() == skill.Off {
 		return ""
 	}
-	s, err := f.Skills()
-	if err != nil {
-		return ""
-	}
-	agent := skill.Agent{Name: "other agents", Dir: otherAgentsSkillDir}
+	agent := otherAgents
 	if known {
 		agent = skill.Agent{Name: a.agentName, Dir: a.syncedSkillsDir(), Found: a.ownDir}
 	}
-	ctx, cancel := context.WithTimeout(ctx, runSkillTimeout)
-	defer cancel()
-	path, err := s.Ensure(ctx, agent)
-	if path == "" {
-		why := ""
-		if err != nil {
-			why = ": " + err.Error()
-		}
-		out.Stderr("onecli: could not put the OneCLI skill in place, so the agent starts without it" + why)
+	path, err := f.putSkill(ctx, apiHost, agent)
+	// The error may hold the API's own words: they are cleaned like any.
+	switch {
+	case path == "":
+		out.Stderr("onecli: could not put the OneCLI skill in place, so the agent starts without it: " + output.Clean(fmt.Sprint(err)))
+	case err != nil:
+		out.Stderr("onecli: could not bring the OneCLI skill up to date, so the agent starts with the one it has: " + output.Clean(err.Error()))
 	}
 	return path
+}
+
+// putSkill is ensureSkill's work, given runSkillTimeout.
+func (f *Factory) putSkill(ctx context.Context, apiHost string, agent skill.Agent) (string, error) {
+	s, err := f.Skills(apiHost)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, runSkillTimeout)
+	defer cancel()
+	return s.Ensure(ctx, agent)
 }
 
 // What older versions of onecli run installed, so an agent under the
@@ -79,12 +84,13 @@ const (
 // script by its own first lines, and a hook entry whose command runs that
 // script. Everything else in a settings file stays.
 //
-// The hook follows the agent. One that takes the hook keeps its entry, and
-// a script of an older version is written again here, for every such
-// agent and not only the one this run starts: the old script told the
-// agent to load the skill this just removed. An agent that takes no hook
-// (Codex once had one) loses the entry and then the script: an entry left
-// pointing at a missing script would fail on every prompt.
+// The hook follows the agent. One that takes the hook (Claude Code) keeps
+// its entry, and a script of an older version is written again here,
+// whatever agent this run starts: the old script told the agent to load
+// the skill this removes, so when it cannot be written again the old skill
+// stays too. An agent that takes no hook (Cursor, OpenCode and Codex once
+// had one) loses the entry and then the script: an entry left pointing at
+// a missing script would fail on every prompt.
 func removeOldGatewaySetup(out *output.Printer) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -93,30 +99,18 @@ func removeOldGatewaySetup(out *output.Printer) {
 	var cleaned []string
 	for _, known := range supportedAgents {
 		a := known.spec
-		did := false
-		script := hookScriptPath(home, a.baseDir)
-		if a.skipHook {
-			registrations := []string{filepath.Join(a.baseDir, "settings.json")}
-			if a.nativeProxyConfig == ".codex" {
-				registrations = append(registrations, filepath.FromSlash(oldCodexHooks))
-			}
-			entriesGone := true
-			for _, rel := range registrations {
-				changed, err := unregisterOldHook(filepath.Join(home, rel))
-				if err != nil {
-					// A settings file that cannot be read as JSON is left as
-					// it is, and so is the script its entry may still run.
-					entriesGone = false
-				}
-				did = did || changed
-			}
-			if entriesGone && removeOwned(script, hookMark, 2) {
-				did = true
+		did, keepSkill := false, false
+		if a.promptHook {
+			script := hookScriptPath(home, a.baseDir)
+			if err := refreshOwned(script, hookMark, gatewayDetectHook); err != nil {
+				keepSkill = true
+				out.Stderr(fmt.Sprintf("onecli: could not write %s's hook script again (%v), so its old %s skill stays.",
+					a.agentName, err, oldSkillName))
 			}
 		} else {
-			refreshOwned(script, hookMark, gatewayDetectHook)
+			did = removeOldHook(out, home, a)
 		}
-		if removeOwned(filepath.Join(home, a.baseDir, "skills", oldSkillName, "SKILL.md"), oldSkillMark, 1) {
+		if !keepSkill && removeOwned(filepath.Join(home, a.baseDir, "skills", oldSkillName, "SKILL.md"), oldSkillMark, 1) {
 			did = true
 		}
 		if did {
@@ -130,19 +124,53 @@ func removeOldGatewaySetup(out *output.Printer) {
 	}
 }
 
+// removeOldHook takes the hook an older version registered out of the
+// settings of agent a, which takes no hook, then its script, and reports
+// whether it removed anything. A settings file that cannot be read as JSON
+// is left as it is, and so is the script its entry may still run: a person
+// is told.
+func removeOldHook(out *output.Printer, home string, a agentSpec) bool {
+	registrations := []string{filepath.Join(a.baseDir, "settings.json")}
+	if a.nativeProxyConfig == ".codex" {
+		registrations = append(registrations, filepath.FromSlash(oldCodexHooks))
+	}
+	did, entriesGone := false, true
+	for _, rel := range registrations {
+		path := filepath.Join(home, rel)
+		changed, err := unregisterOldHook(path)
+		if err != nil {
+			entriesGone = false
+			out.Stderr(fmt.Sprintf("onecli: could not take the old OneCLI hook out of %s (%v): remove the entry that runs %s by hand.",
+				path, err, hookScript))
+		}
+		did = did || changed
+	}
+	if entriesGone && removeOwned(hookScriptPath(home, a.baseDir), hookMark, 2) {
+		did = true
+	}
+	return did
+}
+
 // refreshOwned writes text to the file at path when the file is there, its
 // text holds mark near its start, and it differs. A file of another text,
-// and a missing one, stay as they are.
-func refreshOwned(path, mark, text string) {
+// and a missing one, stay as they are. It fails only when it could not
+// write a file of its own.
+func refreshOwned(path, mark, text string) error {
 	data, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
-	if err != nil || bytes.Equal(data, []byte(text)) || !bytes.Contains(headOf(data), []byte(mark)) {
-		return
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	mode := fs.FileMode(0o755)
-	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
+	if err != nil {
+		return err
 	}
-	_ = os.WriteFile(path, []byte(text), mode) //nolint:gosec // the mode the script had
+	if bytes.Equal(data, []byte(text)) || !bytes.Contains(headOf(data), []byte(mark)) {
+		return nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(text), fi.Mode().Perm()) //nolint:gosec // the mode the script had
 }
 
 // headOf is the start of data, where a file onecli wrote says so.
@@ -176,93 +204,4 @@ func removeOwned(path, mark string, parents int) bool {
 		dir = filepath.Dir(dir)
 	}
 	return true
-}
-
-// unregisterOldHook takes the old hook's entries out of a Claude
-// Code-style hook registration file ({"hooks": {"UserPromptSubmit":
-// [...]}}), and reports whether it changed the file. Every other key,
-// event and hook stays. A file that does not name the script is not
-// parsed or written at all. A file that is not JSON is an error, and
-// stays as it is.
-func unregisterOldHook(path string) (bool, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, err
-	}
-	if !bytes.Contains(data, []byte(hookScript)) {
-		return false, nil
-	}
-	// Numbers are kept as written: a settings file is not only ours.
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	var settings map[string]any
-	if err := dec.Decode(&settings); err != nil {
-		return false, err
-	}
-	hooks, _ := settings["hooks"].(map[string]any)
-	entries, _ := hooks["UserPromptSubmit"].([]any)
-	kept := make([]any, 0, len(entries))
-	changed := false
-	for _, entry := range entries {
-		e, _ := entry.(map[string]any)
-		inner, isList := e["hooks"].([]any)
-		if !isList {
-			kept = append(kept, entry)
-			continue
-		}
-		rest := make([]any, 0, len(inner))
-		for _, h := range inner {
-			hm, _ := h.(map[string]any)
-			if cmd, _ := hm["command"].(string); isOldHookCommand(cmd) {
-				changed = true
-				continue
-			}
-			rest = append(rest, h)
-		}
-		switch {
-		case len(rest) == len(inner):
-			kept = append(kept, entry)
-		case len(rest) > 0:
-			e["hooks"] = rest
-			kept = append(kept, e)
-		}
-		// An entry that held only the old hook goes whole.
-	}
-	if !changed {
-		return false, nil
-	}
-	if len(kept) > 0 {
-		hooks["UserPromptSubmit"] = kept
-	} else {
-		delete(hooks, "UserPromptSubmit")
-		if len(hooks) == 0 {
-			delete(settings, "hooks")
-		}
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(settings); err != nil {
-		return false, err
-	}
-	mode := fs.FileMode(0o600)
-	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
-	}
-	if err := os.WriteFile(path, buf.Bytes(), mode); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// isOldHookCommand reports whether cmd is the command the old hook was
-// registered with: "bash <path>/onecli_gateway_detect.sh".
-func isOldHookCommand(cmd string) bool {
-	script, isBash := strings.CutPrefix(cmd, "bash ")
-	// The path may hold spaces: it is under the home folder.
-	return isBash && filepath.Base(script) == hookScript
 }

@@ -178,11 +178,6 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 	}
 	f.remindOfSignup(cmd)
 	f.startUpdateCheck(cmd)
-	// run replaces this process with the agent, so it has no after-command
-	// hook. Start its skill sync here, before that replacement.
-	if topCommand(cmd).Name() == "run" {
-		f.syncSkill(cmd, false)
-	}
 	return nil
 }
 

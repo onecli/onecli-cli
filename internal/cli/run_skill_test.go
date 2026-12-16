@@ -6,28 +6,37 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/skill"
 )
 
 // reading makes h's skill sync read a page and its files from memory, and
-// counts the reads.
-func (h *harness) reading(page string, err error) *int {
+// counts the reads, which come at once.
+func (h *harness) reading(page string, err error) *atomic.Int32 {
 	h.t.Helper()
-	reads := 0
+	var reads atomic.Int32
 	s := h.skills()
 	s.Fetch = func(context.Context) (string, error) {
-		reads++
+		reads.Add(1)
 		return page, err
 	}
 	s.FetchFile = func(_ context.Context, name string) (string, error) {
-		reads++
+		reads.Add(1)
 		return "# OneCLI: " + name + "\n", err
 	}
 	return &reads
+}
+
+// skillFile is the file called name in the skill folder of the agent whose
+// skills folder is in dir, under home.
+func skillFile(home, dir, name string) string {
+	return filepath.Join(home, dir, "skills", "onecli", name)
 }
 
 func specOf(t *testing.T, cmd string) agentSpec {
@@ -62,7 +71,7 @@ func TestARunPutsTheSkillInPlaceBeforeTheAgentStarts(t *testing.T) {
 	reads := h.reading("# OneCLI for agents\n", nil)
 	f := h.factory()
 
-	path := f.ensureSkill(t.Context(), f.Printer(), specOf(t, "claude"), true)
+	path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true)
 	if want := filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md"); path != want {
 		t.Fatalf("path %q, want %q (stderr %q)", path, want, h.stderr)
 	}
@@ -71,12 +80,12 @@ func TestARunPutsTheSkillInPlaceBeforeTheAgentStarts(t *testing.T) {
 		t.Fatalf("skill = %q, %v", data, err)
 	}
 	for _, name := range skill.Files {
-		if got, err := os.ReadFile(skill.FilePath(home, ".claude", name)); err != nil || string(got) != "# OneCLI: "+name+"\n" {
+		if got, err := os.ReadFile(skillFile(home, ".claude", name)); err != nil || string(got) != "# OneCLI: "+name+"\n" {
 			t.Fatalf("%s = %q, %v", name, got, err)
 		}
 	}
-	if *reads != 1+len(skill.Files) || h.stderr.Len() != 0 {
-		t.Fatalf("%d reads, stderr %q", *reads, h.stderr)
+	if n := reads.Load(); n != int32(1+len(skill.Files)) || h.stderr.Len() != 0 {
+		t.Fatalf("%d reads, stderr %q", n, h.stderr)
 	}
 	// No folder is made for an agent nobody started, and no second skill.
 	for _, gone := range []string{".cursor", ".hermes", filepath.Join(".onecli", "skills"), filepath.Join(".claude", "skills", "onecli-gateway"), filepath.Join(".claude", "hooks")} {
@@ -86,8 +95,8 @@ func TestARunPutsTheSkillInPlaceBeforeTheAgentStarts(t *testing.T) {
 	}
 
 	// The next run reads nothing: the skill is there and no sync is due.
-	if again := f.ensureSkill(t.Context(), f.Printer(), specOf(t, "claude"), true); again != path || *reads != 1+len(skill.Files) {
-		t.Fatalf("a second run: path %q, %d reads", again, *reads)
+	if again := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); again != path || reads.Load() != int32(1+len(skill.Files)) {
+		t.Fatalf("a second run: path %q, %d reads", again, reads.Load())
 	}
 }
 
@@ -97,7 +106,7 @@ func TestARunPutsOpenCodesSkillWhereOpenCodeReadsIt(t *testing.T) {
 	h := newHarness(t)
 	h.reading("# OneCLI for agents\n", nil)
 	f := h.factory()
-	path := f.ensureSkill(t.Context(), f.Printer(), specOf(t, "opencode"), true)
+	path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "opencode"), true)
 	if want := filepath.Join(home, ".config", "opencode", "skills", "onecli", "SKILL.md"); path != want || !exists(want) {
 		t.Fatalf("path %q, want %q", path, want)
 	}
@@ -112,11 +121,11 @@ func TestARunKeepsTheSkillForAnAgentItDoesNotKnow(t *testing.T) {
 	h := newHarness(t)
 	h.reading("# OneCLI for agents\n", nil)
 	f := h.factory()
-	path := f.ensureSkill(t.Context(), f.Printer(), agentSpec{}, false)
+	path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, agentSpec{}, false)
 	if want := filepath.Join(home, ".onecli", "skills", "onecli", "SKILL.md"); path != want || !exists(want) {
 		t.Fatalf("path %q, want %q", path, want)
 	}
-	if !exists(skill.FilePath(home, ".onecli", "run.md")) {
+	if !exists(skillFile(home, ".onecli", "run.md")) {
 		t.Fatal("the files are not beside the skill")
 	}
 	if exists(filepath.Join(home, ".claude")) {
@@ -130,7 +139,7 @@ func TestARunStartsWithoutASkillItCannotRead(t *testing.T) {
 	h := newHarness(t)
 	h.reading("", errors.New("no route to the API"))
 	f := h.factory()
-	if path := f.ensureSkill(t.Context(), f.Printer(), specOf(t, "claude"), true); path != "" {
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != "" {
 		t.Fatalf("path %q", path)
 	}
 	if got := h.stderr.String(); !strings.Contains(got, "the agent starts without it") || !strings.Contains(got, "no route to the API") {
@@ -141,7 +150,8 @@ func TestARunStartsWithoutASkillItCannotRead(t *testing.T) {
 	}
 }
 
-// A skill an earlier sync wrote is still the skill when the API is away.
+// A skill an earlier sync wrote is still the skill when the API is away,
+// and a person is told it could not be brought up to date.
 func TestARunKeepsTheSkillItHasWhenTheAPIIsAway(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
@@ -149,11 +159,41 @@ func TestARunKeepsTheSkillItHasWhenTheAPIIsAway(t *testing.T) {
 	mine := filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md")
 	write(t, mine, skill.Document("an older page"))
 	f := h.factory()
-	if path := f.ensureSkill(t.Context(), f.Printer(), specOf(t, "claude"), true); path != mine || h.stderr.Len() != 0 {
-		t.Fatalf("path %q, stderr %q", path, h.stderr)
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine {
+		t.Fatalf("path %q", path)
+	}
+	if got := h.stderr.String(); !strings.Contains(got, "could not bring the OneCLI skill up to date, so the agent starts with the one it has") || !strings.Contains(got, "no route to the API") {
+		t.Fatalf("stderr %q", got)
 	}
 	if data, _ := os.ReadFile(mine); string(data) != skill.Document("an older page") {
 		t.Fatalf("the skill changed: %q", data)
+	}
+}
+
+// A skill that cannot be read from this API at all (plain http to another
+// host) never stops the run either, and a person is told why.
+func TestARunSaysWhyItCannotReadTheSkill(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	f := h.factory()
+	f.Skills = func(apiHost string) (*skill.Syncer, error) { return newSkillSyncer("3.4.0-test", apiHost) }
+	if path := f.ensureSkill(t.Context(), f.Printer(), "http://onecli.internal:10254", specOf(t, "claude"), true); path != "" {
+		t.Fatalf("path %q", path)
+	}
+	if got := h.stderr.String(); !strings.Contains(got, "the agent starts without it: "+errPlainHTTPSkill.Error()) {
+		t.Fatalf("stderr %q", got)
+	}
+}
+
+// What the API says in an error reaches the terminal cleaned.
+func TestARunCleansTheAPIsWordsInASkillError(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	h.reading("", errors.New("refused \x1b]0;owned\x07"))
+	f := h.factory()
+	f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true)
+	if got := h.stderr.String(); strings.ContainsAny(got, "\x1b\x07") || !strings.Contains(got, "refused") {
+		t.Fatalf("stderr %q", got)
 	}
 }
 
@@ -164,8 +204,8 @@ func TestARunWritesNoSkillWhenTheSkillIsOff(t *testing.T) {
 	h.ok("config", "set", "skill", "off")
 	reads := h.reading("# OneCLI for agents\n", nil)
 	f := h.factory()
-	if path := f.ensureSkill(t.Context(), f.Printer(), specOf(t, "claude"), true); path != "" || *reads != 0 {
-		t.Fatalf("path %q, %d reads", path, *reads)
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != "" || reads.Load() != 0 {
+		t.Fatalf("path %q, %d reads", path, reads.Load())
 	}
 	if exists(filepath.Join(home, ".claude")) || h.stderr.Len() != 0 {
 		t.Fatalf("something was written or said: stderr %q", h.stderr)
@@ -249,67 +289,78 @@ func TestARunRemovesTheOldGatewaySkillAndKeepsTheHook(t *testing.T) {
 	}
 }
 
-// An old hook script is written again for every agent that takes the
-// hook, not only the one a run starts: left as it was, it would send that
-// agent to a skill this run removed.
-func TestAnOldHookScriptIsWrittenAgainForEveryAgentThatTakesIt(t *testing.T) {
+// An old hook script that cannot be written again still sends Claude Code
+// to the old skill, so that skill stays, and a person is told.
+func TestAnOldHookScriptThatCannotBeWrittenKeepsTheOldSkill(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file its owner cannot write")
+	}
 	home, _ := sessionHome(t)
 	h := newHarness(t)
-	cursor := oldInstall(t, home, ".cursor")
+	script := oldInstall(t, home, ".claude")
+	if err := os.Chmod(script, 0o500); err != nil {
+		t.Fatal(err)
+	}
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())
-	if data, err := os.ReadFile(cursor); err != nil || string(data) != gatewayDetectHook {
-		t.Fatalf("Cursor's hook script = %q, %v", data, err)
+	if !exists(filepath.Join(home, ".claude", "skills", "onecli-gateway", "SKILL.md")) {
+		t.Fatal("the old skill went while the old script still names it")
 	}
-	// No script is made for an agent that had none.
-	if exists(hookScriptPath(home, ".claude")) || exists(hookScriptPath(home, ".opencode")) {
-		t.Fatal("a hook script was made for an agent that had none")
+	if got := h.stderr.String(); !strings.Contains(got, "could not write Claude Code's hook script again") || !strings.Contains(got, "its old onecli-gateway skill stays") ||
+		strings.Contains(got, "removed the old") {
+		t.Fatalf("stderr %q", got)
 	}
 }
 
-// An agent that takes no hook loses the one an older version registered.
-// A file that held only that hook is left with no hooks key.
-func TestRemovingTheOnlyHookLeavesNoEmptyKeys(t *testing.T) {
-	home, _ := sessionHome(t)
-	h := newHarness(t)
-	script := oldInstall(t, home, ".agents")
-	hooks := filepath.Join(home, ".codex", "hooks.json")
-	write(t, hooks, `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash `+script+`"}]}]},"theme":"dark"}`)
-	f := h.factory()
-	removeOldGatewaySetup(f.Printer())
-	s := settingsOf(t, hooks)
-	if _, has := s["hooks"]; has || s["theme"] != "dark" || len(s) != 1 {
-		t.Fatalf("hooks file = %v", s)
-	}
-	for _, gone := range []string{script, filepath.Dir(script), filepath.Join(home, ".agents", "hooks")} {
-		if exists(gone) {
-			t.Errorf("%s stays", gone)
-		}
-	}
-	if !strings.Contains(h.stderr.String(), "from Codex:") {
-		t.Fatalf("stderr %q", h.stderr)
-	}
-}
+// An agent that takes no hook loses the one an older version registered:
+// the entry, then the script. Every other key, event and hook stays, and a
+// list or a hooks key left empty goes.
+func TestAnAgentWithNoHookLosesTheOldOne(t *testing.T) {
+	const (
+		ours  = `{"matcher":"","hooks":[{"type":"command","command":OLD}]}`
+		mine  = `{"type":"command","command":"bash mine.sh"}`
+		other = `"Stop":[{"hooks":[{"type":"command","command":"bash done.sh"}]}]`
+	)
+	for _, tc := range []struct {
+		name, agent, baseDir, settings, before, after string
+	}{
+		{"Cursor", "Cursor", ".cursor", ".cursor/settings.json",
+			`{"theme":"dark","hooks":{"UserPromptSubmit":[` + ours + `]}}`, `{"theme":"dark"}`},
+		{"OpenCode", "OpenCode", ".opencode", ".opencode/settings.json",
+			`{"hooks":{"UserPromptSubmit":[` + ours + `],` + other + `}}`, `{"hooks":{` + other + `}}`},
+		// Codex had its hook in ~/.codex/hooks.json, and the script and the
+		// skill under ~/.agents.
+		{"Codex", "Codex", ".agents", ".codex/hooks.json",
+			`{"hooks":{"UserPromptSubmit":[` + ours + `]}}`, `{}`},
+		{"Codex beside a hook of theirs", "Codex", ".agents", ".codex/hooks.json",
+			`{"hooks":{"UserPromptSubmit":[{"hooks":[` + mine + `,{"type":"command","command":OLD}]}]}}`,
+			`{"hooks":{"UserPromptSubmit":[{"hooks":[` + mine + `]}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := sessionHome(t)
+			h := newHarness(t)
+			script := oldInstall(t, home, tc.baseDir)
+			settings := filepath.Join(home, filepath.FromSlash(tc.settings))
+			write(t, settings, strings.ReplaceAll(tc.before, "OLD", string(mustJSON(t, "bash "+script))))
+			f := h.factory()
+			removeOldGatewaySetup(f.Printer())
 
-// Codex had its hook in ~/.codex/hooks.json, and the script and the skill
-// under ~/.agents.
-func TestRemovingCodexsOldHook(t *testing.T) {
-	home, _ := sessionHome(t)
-	h := newHarness(t)
-	script := oldInstall(t, home, ".agents")
-	hooks := filepath.Join(home, ".codex", "hooks.json")
-	write(t, hooks, `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"bash `+script+`"}]}],"Stop":[{"hooks":[{"type":"command","command":"bash done.sh"}]}]}}`)
-	f := h.factory()
-	removeOldGatewaySetup(f.Printer())
-	s := settingsOf(t, hooks)["hooks"].(map[string]any)
-	if _, has := s["UserPromptSubmit"]; has || s["Stop"] == nil {
-		t.Fatalf("hooks = %v", s)
-	}
-	if exists(script) || exists(filepath.Join(home, ".agents", "skills", "onecli-gateway")) {
-		t.Fatal("the script or the skill stays")
-	}
-	if !strings.Contains(h.stderr.String(), "from Codex:") {
-		t.Fatalf("stderr %q", h.stderr)
+			var want map[string]any
+			if err := json.Unmarshal([]byte(tc.after), &want); err != nil {
+				t.Fatal(err)
+			}
+			if got := settingsOf(t, settings); !reflect.DeepEqual(got, want) {
+				t.Fatalf("settings = %v, want %v", got, want)
+			}
+			for _, gone := range []string{script, filepath.Join(home, tc.baseDir, "hooks"), filepath.Join(home, tc.baseDir, "skills", "onecli-gateway")} {
+				if exists(gone) {
+					t.Errorf("%s stays", gone)
+				}
+			}
+			if !strings.Contains(h.stderr.String(), "from "+tc.agent+":") {
+				t.Fatalf("stderr %q", h.stderr)
+			}
+		})
 	}
 }
 
@@ -350,6 +401,7 @@ func TestRemovingLeavesWhatIsNotOnecli(t *testing.T) {
 
 // A hooks file that is not JSON is left as it is, and so is the script
 // its entry may still run: an entry with no script fails on every prompt.
+// A person is told, so they can take the entry out.
 func TestSettingsThatAreNotJSONKeepTheHookWhole(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
@@ -364,6 +416,9 @@ func TestSettingsThatAreNotJSONKeepTheHookWhole(t *testing.T) {
 	}
 	if data, err := os.ReadFile(script); err != nil || string(data) != oldHook {
 		t.Fatalf("the script went or changed while its entry stays: %q, %v", data, err)
+	}
+	if got := h.stderr.String(); !strings.Contains(got, "could not take the old OneCLI hook out of "+hooks) || !strings.Contains(got, "by hand") {
+		t.Fatalf("a person was not told: stderr %q", got)
 	}
 }
 
@@ -419,8 +474,13 @@ func TestRunStartsTheAgentWithTheOneSkill(t *testing.T) {
 	if data, err := os.ReadFile(want); err != nil || !strings.HasPrefix(string(data), "---\nname: onecli\n") {
 		t.Fatalf("the skill at the path: %q, %v", data, err)
 	}
-	if *reads != 1+len(skill.Files) {
-		t.Fatalf("%d reads of the skill", *reads)
+	if n := reads.Load(); n != int32(1+len(skill.Files)) {
+		t.Fatalf("%d reads of the skill", n)
+	}
+	// The skill is read from the API of the session this place holds, by
+	// the run and by the sync after it alike.
+	if len(h.skillAPIs) == 0 || slices.ContainsFunc(h.skillAPIs, func(api string) bool { return api != h.api.sessionSrv.URL }) {
+		t.Fatalf("the skill was read from %v, want %s", h.skillAPIs, h.api.sessionSrv.URL)
 	}
 	// The old skill is gone. Claude Code, which takes the hook, keeps its
 	// entry, and its script names the one skill now. The agent this run

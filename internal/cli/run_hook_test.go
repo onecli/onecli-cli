@@ -3,10 +3,12 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,17 +90,15 @@ func TestTheHookNamesTheOneSkill(t *testing.T) {
 	}
 }
 
-// Which agents take the hook. Codex shows injected hook context in its
-// transcript (Claude injects it silently), so it gets none: there the
-// skill's description has to do.
+// Which agents take the hook: only Claude Code runs a UserPromptSubmit
+// hook from its settings.json. Codex shows injected hook context in its
+// transcript, Cursor and OpenCode never read that file, and the others
+// have hooks of their own: there the skill's description has to do.
 func TestWhichAgentsTakeTheHook(t *testing.T) {
 	t.Parallel()
-	for cmd, takes := range map[string]bool{
-		"claude": true, "cursor": true, "agent": true, "opencode": true,
-		"codex": false, "hermes": false, "jcode": false, "openclaw": false,
-	} {
-		if got := !specOf(t, cmd).skipHook; got != takes {
-			t.Errorf("%s takes the hook: %v, want %v", cmd, got, takes)
+	for _, known := range supportedAgents {
+		if got, want := known.spec.promptHook, known.spec.agentName == "Claude Code"; got != want {
+			t.Errorf("%s takes the hook: %v, want %v", known.spec.agentName, got, want)
 		}
 	}
 }
@@ -143,15 +143,50 @@ func TestRegisterUserPromptHookKeepsTheOtherHooks(t *testing.T) {
 	}
 }
 
-// Settings that are not JSON (comments, say) are left as they are.
+// Settings that are not one JSON object (comments, say, or something after
+// it) are left as they are.
 func TestRegisterUserPromptHookLeavesSettingsThatAreNotJSON(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "settings.json")
-	write(t, path, "{\n  // mine\n}\n")
-	if changed, err := registerUserPromptHook(path, "bash detect.sh"); err == nil || changed {
-		t.Fatalf("changed %v, %v, want an error and no change", changed, err)
+	for _, text := range []string{"{\n  // mine\n}\n", "{}\n// mine\n", "{} {}\n", "[]\n"} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		write(t, path, text)
+		if changed, err := registerUserPromptHook(path, "bash detect.sh"); err == nil || changed {
+			t.Fatalf("%q: changed %v, %v, want an error and no change", text, changed, err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != text {
+			t.Fatalf("settings changed: %s", data)
+		}
 	}
-	if data, _ := os.ReadFile(path); string(data) != "{\n  // mine\n}\n" {
+}
+
+// An empty file, and a null, are no settings yet.
+func TestRegisterUserPromptHookInAnEmptyFile(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"", "\n", "null\n"} {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		write(t, path, text)
+		if changed, err := registerUserPromptHook(path, "bash detect.sh"); err != nil || !changed {
+			t.Fatalf("%q: changed %v, %v", text, changed, err)
+		}
+		if entries := hookEntries(t, path); len(entries) != 1 {
+			t.Fatalf("%q: entries = %v", text, entries)
+		}
+	}
+}
+
+// A run that cannot register the hook says so: the agent may then not load
+// the skill.
+func TestARunSaysWhenItCannotRegisterTheHook(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	settings := filepath.Join(home, ".claude", "settings.json")
+	write(t, settings, "{\n  // mine\n}\n")
+	f := h.factory()
+	maybeInstallGatewayHook(f.Printer(), "Claude Code", ".claude")
+	if got := h.stderr.String(); !strings.Contains(got, "could not register the gateway hook in "+settings) || !strings.Contains(got, "Claude Code may not load the onecli skill") {
+		t.Fatalf("stderr %q", got)
+	}
+	if data, _ := os.ReadFile(settings); string(data) != "{\n  // mine\n}\n" {
 		t.Fatalf("settings changed: %s", data)
 	}
 }
@@ -194,15 +229,16 @@ func TestTheHookScriptSpeaksOnlyUnderTheGateway(t *testing.T) {
 }
 
 // The whole command: a run of Claude Code installs the hook before it
-// starts the agent, and a run of Codex, which takes none, installs none.
+// starts the agent, and a run of an agent that takes none installs none.
 func TestRunInstallsTheHookOnlyForAnAgentThatTakesOne(t *testing.T) {
 	home, dir := sessionHome(t)
 	writeEnvFile(t, dir)
-	// A run looks its command up before anything else, so the two agents
-	// are here as programs that do nothing: the test must not pass only on
-	// a computer that has them installed.
+	// A run looks its command up before anything else, so the agents are
+	// here as programs that do nothing: the test must not pass only on a
+	// computer that has them installed.
+	others := map[string]string{"codex": ".agents", "cursor": ".cursor", "agent": ".cursor", "opencode": ".opencode"}
 	bin := t.TempDir()
-	for _, name := range []string{"claude", "codex"} {
+	for _, name := range append(slices.Sorted(maps.Keys(others)), "claude") {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -227,8 +263,11 @@ func TestRunInstallsTheHookOnlyForAnAgentThatTakesOne(t *testing.T) {
 		t.Fatalf("stderr %q", h.stderr)
 	}
 
-	h.ok("run", "--", "codex")
-	if exists(hookScriptPath(home, ".agents")) || exists(filepath.Join(home, ".codex", "hooks.json")) || strings.Contains(h.stderr.String(), "hook for Codex") {
-		t.Fatalf("a hook was installed for Codex: stderr %q", h.stderr)
+	for cmd, baseDir := range others {
+		h.ok("run", "--", cmd)
+		if exists(hookScriptPath(home, baseDir)) || exists(filepath.Join(home, baseDir, "settings.json")) ||
+			exists(filepath.Join(home, ".codex", "hooks.json")) || strings.Contains(h.stderr.String(), "installed gateway hook") {
+			t.Fatalf("a hook was installed for %s: stderr %q", cmd, h.stderr)
+		}
 	}
 }

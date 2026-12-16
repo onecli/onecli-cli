@@ -4,17 +4,21 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/output"
 )
 
-// gatewayDetectHook is the script a run installs for an agent that takes a
-// Claude Code-style UserPromptSubmit hook. Under the gateway it tells the
-// agent, on every prompt, to load the onecli skill.
+// gatewayDetectHook is the script a run installs for Claude Code, the
+// agent that takes a UserPromptSubmit hook (agentSpec.promptHook). Under
+// the gateway it tells the agent, on every prompt, to load the onecli
+// skill.
 //
 // The skill's description alone is not enough. In live runs of Claude Code
 // on a task where a local tool asked for its own Google sign-in, the agent
@@ -59,64 +63,133 @@ func maybeInstallGatewayHook(out *output.Printer, agentName, baseDir string) {
 		}
 	}
 
-	changed, err := registerUserPromptHook(filepath.Join(home, baseDir, "settings.json"), "bash "+hookPath)
-	if err != nil || !changed {
-		return
+	settings := filepath.Join(home, baseDir, "settings.json")
+	changed, err := registerUserPromptHook(settings, "bash "+hookPath)
+	switch {
+	case err != nil:
+		out.Stderr(fmt.Sprintf("onecli: could not register the gateway hook in %s (%v), so %s may not load the onecli skill on its own.",
+			settings, err, agentName))
+	case changed:
+		out.Stderr(fmt.Sprintf("onecli: installed gateway hook for %s.", agentName))
 	}
-	out.Stderr(fmt.Sprintf("onecli: installed gateway hook for %s.", agentName))
 }
 
 // registerUserPromptHook adds a UserPromptSubmit command hook to a Claude
-// Code-style hook registration JSON file ({"hooks": {"UserPromptSubmit":
-// [...]}}), preserving all other keys and hook events. Returns whether the
-// file was changed; already-registered commands are left untouched.
-func registerUserPromptHook(registrationPath, hookCommand string) (bool, error) {
-	settings := make(map[string]any)
-	data, readErr := os.ReadFile(registrationPath) //nolint:gosec // a fixed path under the home folder
-	if readErr == nil && len(data) > 0 {
-		// Numbers are kept as written: a settings file is not only ours.
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.UseNumber()
-		if err := dec.Decode(&settings); err != nil {
+// Code-style settings file (see editPromptHooks), and reports whether it
+// changed the file. A command already registered is left as it is.
+func registerUserPromptHook(path, hookCommand string) (bool, error) {
+	return editPromptHooks(path, func(entries []any) ([]any, bool) {
+		for _, entry := range entries {
+			e, _ := entry.(map[string]any)
+			inner, _ := e["hooks"].([]any)
+			for _, h := range inner {
+				if commandOf(h) == hookCommand {
+					return entries, false
+				}
+			}
+		}
+		return append(entries, map[string]any{
+			"matcher": "",
+			"hooks":   []any{map[string]any{"type": "command", "command": hookCommand}},
+		}), true
+	})
+}
+
+// unregisterOldHook takes the old hook's entries out of a Claude
+// Code-style settings file (see editPromptHooks), and reports whether it
+// changed the file. A missing file, and one that does not name the script,
+// are not parsed or written at all.
+func unregisterOldHook(path string) (bool, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !bytes.Contains(data, []byte(hookScript))) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return editPromptHooks(path, func(entries []any) ([]any, bool) {
+		kept := make([]any, 0, len(entries))
+		changed := false
+		for _, entry := range entries {
+			e, _ := entry.(map[string]any)
+			inner, isList := e["hooks"].([]any)
+			if !isList {
+				kept = append(kept, entry)
+				continue
+			}
+			rest := make([]any, 0, len(inner))
+			for _, h := range inner {
+				if isOldHookCommand(commandOf(h)) {
+					changed = true
+					continue
+				}
+				rest = append(rest, h)
+			}
+			switch {
+			case len(rest) == len(inner):
+				kept = append(kept, entry)
+			case len(rest) > 0:
+				e["hooks"] = rest
+				kept = append(kept, e)
+			}
+			// An entry that held only the old hook goes whole.
+		}
+		return kept, changed
+	})
+}
+
+// isOldHookCommand reports whether cmd is the command the old hook was
+// registered with: "bash <path>/onecli_gateway_detect.sh".
+func isOldHookCommand(cmd string) bool {
+	script, isBash := strings.CutPrefix(cmd, "bash ")
+	// The path may hold spaces: it is under the home folder.
+	return isBash && filepath.Base(script) == hookScript
+}
+
+// editPromptHooks changes the UserPromptSubmit entries of the Claude
+// Code-style settings file at path ({"hooks": {"UserPromptSubmit": [...]}}).
+// edit gets the entries and returns them, and whether it changed them; the
+// file is written only then. Every other key, event and hook stays, numbers
+// as they were written, and the file keeps its mode. A list left empty is
+// taken out, and so is a hooks key left empty. A missing file reads as {}.
+// A file that is not one JSON object is an error, and stays as it is: a
+// settings file is not only ours.
+func editPromptHooks(path string, edit func(entries []any) ([]any, bool)) (bool, error) {
+	settings := map[string]any{}
+	mode := fs.FileMode(0o600)
+	data, err := os.ReadFile(path) //nolint:gosec // a fixed path under the home folder
+	switch {
+	case err == nil:
+		if err := decodeSettings(data, &settings); err != nil {
 			return false, err
 		}
+		if fi, err := os.Stat(path); err == nil {
+			mode = fi.Mode().Perm()
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, err
 	}
 
 	hooks, _ := settings["hooks"].(map[string]any)
 	if hooks == nil {
-		hooks = make(map[string]any)
+		hooks = map[string]any{}
 	}
-
 	entries, _ := hooks["UserPromptSubmit"].([]any)
-
-	// Check if our hook is already registered.
-	for _, entry := range entries {
-		e, _ := entry.(map[string]any)
-		innerHooks, _ := e["hooks"].([]any)
-		for _, h := range innerHooks {
-			hm, _ := h.(map[string]any)
-			if cmd, _ := hm["command"].(string); cmd == hookCommand {
-				return false, nil
-			}
-		}
+	entries, changed := edit(entries)
+	if !changed {
+		return false, nil
+	}
+	if len(entries) > 0 {
+		hooks["UserPromptSubmit"] = entries
+	} else {
+		delete(hooks, "UserPromptSubmit")
+	}
+	if len(hooks) > 0 {
+		settings["hooks"] = hooks
+	} else {
+		delete(settings, "hooks")
 	}
 
-	// Add our hook entry.
-	entries = append(entries, map[string]any{
-		"matcher": "",
-		"hooks": []any{
-			map[string]any{
-				"type":    "command",
-				"command": hookCommand,
-			},
-		},
-	})
-	hooks["UserPromptSubmit"] = entries
-	settings["hooks"] = hooks
-
-	if err := os.MkdirAll(filepath.Dir(registrationPath), 0o750); err != nil {
-		return false, err
-	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -124,12 +197,40 @@ func registerUserPromptHook(registrationPath, hookCommand string) (bool, error) 
 	if err := enc.Encode(settings); err != nil {
 		return false, err
 	}
-	mode := fs.FileMode(0o600)
-	if fi, err := os.Stat(registrationPath); err == nil {
-		mode = fi.Mode().Perm()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return false, err
 	}
-	if err := os.WriteFile(registrationPath, buf.Bytes(), mode); err != nil {
+	if err := os.WriteFile(path, buf.Bytes(), mode); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// decodeSettings reads data as one JSON object into settings, numbers as
+// written. An empty file, and a null, are {}. Anything after the object (a
+// comment, a second object) makes it not JSON: written back, it would be
+// lost.
+func decodeSettings(data []byte, settings *map[string]any) error {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(settings); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("more follows the settings object")
+	}
+	if *settings == nil {
+		*settings = map[string]any{}
+	}
+	return nil
+}
+
+// commandOf is the command of one hook of a UserPromptSubmit entry, or "".
+func commandOf(hook any) string {
+	h, _ := hook.(map[string]any)
+	cmd, _ := h["command"].(string)
+	return cmd
 }

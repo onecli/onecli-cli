@@ -51,9 +51,9 @@ type Factory struct {
 	// with update.ErrNotRelease for a build from source.
 	Updater func() (*update.Updater, error)
 
-	// Skills is what keeps the OneCLI skill in the agents' skills folders
-	// (see syncSkill).
-	Skills func() (*skill.Syncer, error)
+	// Skills is what keeps the OneCLI skill in the agents' skills folders,
+	// read from the API at apiHost (see syncSkill and ensureSkill).
+	Skills func(apiHost string) (*skill.Syncer, error)
 
 	// stored reads the stored sign-in, once for the run (see
 	// storedSignIn).
@@ -88,7 +88,7 @@ func NewFactory(version string) *Factory {
 	}
 	f.APIHost, f.SignIn = f.personAPIHost, f.currentSignIn
 	f.SessionAPI = func() *sessionapi.Client { return sessionapi.New(f.sessionAPIHost()) }
-	f.Skills = func() (*skill.Syncer, error) { return newSkillSyncer(version, f.APIHost()) }
+	f.Skills = func(apiHost string) (*skill.Syncer, error) { return newSkillSyncer(version, apiHost) }
 	return f
 }
 

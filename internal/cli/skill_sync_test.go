@@ -16,10 +16,11 @@ import (
 )
 
 // skills gives h the skill syncer of its version and API. It reads from
-// the person's API, not the held session's, so the fake checks that too.
+// the API of the agents' sessions (SessionAPI), not the person's, so the
+// fake checks that too.
 func (h *harness) skills() *skill.Syncer {
 	h.t.Helper()
-	s, err := newSkillSyncer("3.4.0-test", h.api.srv.URL)
+	s, err := newSkillSyncer("3.4.0-test", h.api.sessionSrv.URL)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -40,6 +41,9 @@ func TestSkillSyncStartsAfterACommandAndNeverWaitsForThePage(t *testing.T) {
 			h.run(args...)
 			if len(h.detached) != 1 || !slices.Equal(h.detached[0], []string{skillSyncArg, s.APIHost}) {
 				t.Fatalf("started %v, want one %s for %s", h.detached, skillSyncArg, s.APIHost)
+			}
+			if !slices.Equal(h.skillAPIs, []string{h.api.sessionSrv.URL}) {
+				t.Fatalf("the sync was asked for %v, want the API of the agents' sessions", h.skillAPIs)
 			}
 			h.run(args...)
 			if len(h.detached) != 1 {
@@ -113,7 +117,7 @@ func TestSkillSyncReleasesAClaimWhenStartingFails(t *testing.T) {
 	}
 }
 
-func TestTheSkillIsThePageFromThePersonsAPIWithNoCredential(t *testing.T) {
+func TestTheSkillIsThePageFromTheSessionsAPIWithNoCredential(t *testing.T) {
 	home, _ := sessionHome(t)
 	h := newHarness(t)
 	s := h.skills()
@@ -126,7 +130,7 @@ func TestTheSkillIsThePageFromThePersonsAPIWithNoCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := h.api.callsTo("GET /v2/skill")
-	if len(calls) != 1 || calls[0].Door != doorPerson || calls[0].Auth != "" {
+	if len(calls) != 1 || calls[0].Door != doorSession || calls[0].Auth != "" {
 		t.Fatalf("the skill fetch: %+v", calls)
 	}
 	for _, agent := range supportedAgents {
@@ -289,21 +293,52 @@ func TestBackgroundSkillSyncHonoursOffAndCI(t *testing.T) {
 }
 
 // run has no after-command hook in the real binary: it replaces the
-// process with the agent. It must start the sync before that replacement.
-func TestRunStartsTheSkillSyncBeforeItBecomesTheAgent(t *testing.T) {
-	_, dir := sessionHome(t)
+// process with the agent. It syncs the skill itself before that, and
+// starts no background sync beside it: the two would read the same page.
+func TestARunSyncsTheSkillItselfBeforeItBecomesTheAgent(t *testing.T) {
+	home, dir := sessionHome(t)
 	writeEnvFile(t, dir)
 	h := newHarness(t)
-	s := h.skills()
+	h.skills()
 	f := h.factory()
 	f.Exec = func(_ string, _, _ []string) error {
-		if len(h.detached) != 1 || !slices.Equal(h.detached[0], []string{skillSyncArg, s.APIHost}) {
-			t.Fatalf("at process replacement, started %v, want the skill sync", h.detached)
+		if !exists(skill.Path(home, otherAgents.Dir)) || len(h.detached) != 0 {
+			t.Fatalf("at process replacement: skill there %v, started %v", exists(skill.Path(home, otherAgents.Dir)), h.detached)
 		}
 		return nil
 	}
 	if code := Run(t.Context(), f, []string{"run", "--", "sh", "-c", "true"}); code != 0 {
 		t.Fatalf("run: exit %d, %s", code, h.stderr)
+	}
+}
+
+// The skill a run put under ~/.onecli for an agent this CLI does not know
+// is kept new by the sync too. ~/.onecli alone, which every person who
+// runs onecli has, gets none.
+func TestTheSkillOfOtherAgentsIsKeptOnceARunMadeIt(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	if err := os.MkdirAll(filepath.Join(home, ".onecli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := h.skills()
+	if slices.Contains(s.Agents, otherAgents) {
+		t.Fatalf("the sync keeps a skill for other agents no run asked for: %v", s.Agents)
+	}
+	if _, err := s.Ensure(t.Context(), otherAgents); err != nil {
+		t.Fatal(err)
+	}
+
+	s = h.skills()
+	if !slices.Contains(s.Agents, otherAgents) {
+		t.Fatalf("the sync does not keep the skill a run made: %v", s.Agents)
+	}
+	s.Fetch = func(context.Context) (string, error) { return "# a newer page\n", nil }
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(skill.Path(home, otherAgents.Dir)); string(data) != skill.Document("# a newer page\n") {
+		t.Fatalf("the sync did not keep it new: %q", data)
 	}
 }
 

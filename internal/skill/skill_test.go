@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,12 @@ func agentDir(t *testing.T, s *Syncer, dir string) {
 	if err := os.MkdirAll(filepath.Join(s.Home, dir), 0o700); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// filePath is the file called name beside the skill file of the agent
+// whose skills folder is in dir, under home.
+func filePath(home, dir, name string) string {
+	return filepath.Join(filepath.Dir(Path(home, dir)), name)
 }
 
 func TestClaimSyncLetsOneRunStartTheSync(t *testing.T) {
@@ -518,7 +525,7 @@ func TestSyncWritesTheFilesBesideThePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range Files {
-		data, err := os.ReadFile(FilePath(s.Home, ".jcode", name))
+		data, err := os.ReadFile(filePath(s.Home, ".jcode", name))
 		if err != nil || string(data) != "v1 "+name+"\n" {
 			t.Fatalf("%s = %q, %v", name, data, err)
 		}
@@ -547,7 +554,7 @@ func TestSyncWritesTheFilesBesideThePage(t *testing.T) {
 	serving(s, files)
 	old := c.now.Add(-time.Hour)
 	for _, name := range append([]string{"SKILL.md"}, Files...) {
-		if err := os.Chtimes(FilePath(s.Home, ".jcode", name), old, old); err != nil {
+		if err := os.Chtimes(filePath(s.Home, ".jcode", name), old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -556,7 +563,7 @@ func TestSyncWritesTheFilesBesideThePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range append([]string{"SKILL.md"}, Files...) {
-		fi, err := os.Stat(FilePath(s.Home, ".jcode", name))
+		fi, err := os.Stat(filePath(s.Home, ".jcode", name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -617,7 +624,7 @@ func TestAFileChangedByHandStaysAsItIs(t *testing.T) {
 	if err := s.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	mine := FilePath(s.Home, ".jcode", "run.md")
+	mine := filePath(s.Home, ".jcode", "run.md")
 	if err := os.WriteFile(mine, []byte("my own notes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -630,7 +637,7 @@ func TestAFileChangedByHandStaysAsItIs(t *testing.T) {
 	if data, err := os.ReadFile(mine); err != nil || string(data) != "my own notes" {
 		t.Fatalf("a file changed by hand was written over: %q, %v", data, err)
 	}
-	if data, err := os.ReadFile(FilePath(s.Home, ".jcode", "errors.md")); err != nil || string(data) != "v2 errors.md\n" {
+	if data, err := os.ReadFile(filePath(s.Home, ".jcode", "errors.md")); err != nil || string(data) != "v2 errors.md\n" {
 		t.Fatalf("a file still this CLI's own was not written again: %q, %v", data, err)
 	}
 
@@ -675,6 +682,7 @@ func TestASkillInstalledByHandGetsNoFiles(t *testing.T) {
 
 // A file that cannot be read, or that is not plain text, fails the whole
 // sync: nothing of the skill is written, and it is tried again in an hour.
+// The files are read at once, and the first that fails stops the others.
 func TestAFileThatFailsWritesNothing(t *testing.T) {
 	t.Parallel()
 	for name, fetch := range map[string]func(context.Context, string) (string, error){
@@ -690,13 +698,25 @@ func TestAFileThatFailsWritesNothing(t *testing.T) {
 			}
 			return "fine\n", nil
 		},
+		// The others would wait for the whole sync's time.
+		"while the others are slow": func(ctx context.Context, name string) (string, error) {
+			if name == "writes.md" {
+				return "", errors.New("no route")
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, c := syncing(t)
 			agentDir(t, s, ".jcode")
 			s.FetchFile = fetch
-			if err := s.Sync(t.Context()); err == nil || !strings.Contains(err.Error(), "writes.md") {
+			start := time.Now()
+			if err := s.Sync(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "writes.md: ") {
 				t.Fatalf("sync: %v, want a failure that names writes.md", err)
+			}
+			if took := time.Since(start); took > syncTimeout/2 {
+				t.Fatalf("the failed read did not stop the others: the sync took %v", took)
 			}
 			if _, err := os.Stat(filepath.Join(s.Home, ".jcode", "skills")); !os.IsNotExist(err) {
 				t.Fatal("part of the skill was written")
@@ -724,7 +744,7 @@ func TestSomeoneElsesSkillFolderGetsNoFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, text := range map[string]string{"SKILL.md": "# my skill", "run.md": "my own notes"} {
-		if err := os.WriteFile(FilePath(s.Home, ".jcode", name), []byte(text), 0o600); err != nil {
+		if err := os.WriteFile(filePath(s.Home, ".jcode", name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -736,7 +756,7 @@ func TestSomeoneElsesSkillFolderGetsNoFiles(t *testing.T) {
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("their folder holds %v, %v", entries, err)
 	}
-	if data, err := os.ReadFile(FilePath(s.Home, ".jcode", "run.md")); err != nil || string(data) != "my own notes" {
+	if data, err := os.ReadFile(filePath(s.Home, ".jcode", "run.md")); err != nil || string(data) != "my own notes" {
 		t.Fatalf("their file changed: %q, %v", data, err)
 	}
 	if got := s.Notice(); len(got) != 0 {
@@ -754,9 +774,6 @@ func TestFilesAreFixedPlainNames(t *testing.T) {
 			t.Errorf("file name %q", name)
 		}
 		seen[name] = true
-		if got, want := FilePath("/h", ".a", name), filepath.Join("/h", ".a", "skills", "onecli", name); got != want {
-			t.Errorf("FilePath = %q, want %q", got, want)
-		}
 	}
 }
 
@@ -810,7 +827,7 @@ func TestEnsureSyncsOnlyWhenTheSkillIsMissingOrASyncIsDue(t *testing.T) {
 	if err != nil || path != Path(s.Home, ".jcode") || reads != 1 {
 		t.Fatalf("path %q, %v, %d reads", path, err, reads)
 	}
-	if _, err := os.Stat(FilePath(s.Home, ".jcode", "run.md")); err != nil {
+	if _, err := os.Stat(filePath(s.Home, ".jcode", "run.md")); err != nil {
 		t.Fatal("the files are not beside the skill")
 	}
 	if _, err := os.Stat(filepath.Join(s.Home, ".claude")); !os.IsNotExist(err) {
@@ -854,5 +871,81 @@ func TestEnsureLeavesSomeoneElsesSkill(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != "# my skill" {
 		t.Fatalf("their skill changed: %q", data)
+	}
+}
+
+// Syncs at once (a run's and the background one, in two processes) take
+// turns to write: each sees what the one before it wrote as this CLI's
+// own. Every file on disk is in the stamp, so the next sync still updates
+// it.
+func TestSyncsAtOnceKeepEveryFileTheyWrite(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".claude")
+	agentDir(t, s, ".jcode")
+	var wg sync.WaitGroup
+	for i := range 8 {
+		one := *s
+		version := "v" + strconv.Itoa(i)
+		one.Fetch = func(context.Context) (string, error) { return "# " + version + "\n", nil }
+		serving(&one, allFiles(version))
+		wg.Go(func() {
+			if err := one.sync(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+
+	own := s.readStamp().Files
+	for _, dir := range []string{".claude", ".jcode"} {
+		for _, name := range append([]string{"SKILL.md"}, Files...) {
+			data, err := os.ReadFile(filePath(s.Home, dir, name))
+			if key := dir + "/skills/onecli/" + name; err != nil || own[key] != hashOf(data) {
+				t.Errorf("%s is not in the stamp as this CLI's own: %v", key, err)
+			}
+		}
+	}
+	serving(s, allFiles("next"))
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".claude", ".jcode"} {
+		if data, err := os.ReadFile(Path(s.Home, dir)); err != nil || string(data) != Document("# OneCLI for agents\n") {
+			t.Errorf("%s was not updated after syncs at once: %q, %v", dir, data, err)
+		}
+	}
+}
+
+// A page is never newer than the files it names: they are written first,
+// so a sync that stops half way leaves the page it had.
+func TestAPageIsWrittenAfterItsFiles(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".jcode")
+	serving(s, allFiles("v1"))
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// writes.md cannot be written again: a folder stands in its place.
+	writes := filePath(s.Home, ".jcode", "writes.md")
+	if err := os.Remove(writes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(writes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.Fetch = func(context.Context) (string, error) { return "# v2\n", nil }
+	serving(s, allFiles("v2"))
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "jcode: ") {
+		t.Fatalf("sync: %v, want the failure of jcode's skill", err)
+	}
+	if data, _ := os.ReadFile(Path(s.Home, ".jcode")); string(data) != Document("# OneCLI for agents\n") {
+		t.Fatalf("the page changed before its files: %q", data)
+	}
+	if data, _ := os.ReadFile(filePath(s.Home, ".jcode", "placeholders.md")); string(data) != "v2 placeholders.md\n" {
+		t.Fatalf("a file before the one that failed: %q", data)
 	}
 }
