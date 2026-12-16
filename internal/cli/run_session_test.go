@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -53,7 +54,7 @@ func TestRunWithTheSessionHeldHere(t *testing.T) {
 			for _, n := range payload["env_injected"].([]any) {
 				names = append(names, n.(string))
 			}
-			for _, want := range []string{"HTTPS_PROXY", "SSL_CERT_FILE"} {
+			for _, want := range []string{"HTTPS_PROXY", "SSL_CERT_FILE", "GH_TOKEN", "ONECLI_GIT_CONFIG_AT", "GIT_CONFIG_COUNT"} {
 				if !slices.Contains(names, want) {
 					t.Fatalf("env_injected = %v lacks %s", names, want)
 				}
@@ -315,5 +316,64 @@ func TestTheRunHelperTakesEveryKindOfKeyARunStartsWith(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), key) {
 			t.Errorf("%s: the refusal repeats the value", name)
 		}
+	}
+}
+
+// Every command onecli starts with gateway access gets the git rewrites
+// after the settings the shell passes git, each once, and GH_TOKEN is
+// always the placeholder: a token of the shell never reaches it. run and
+// exec build their child's environment with the same two functions, one
+// per kind of session.
+func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  func(t *testing.T, f *Factory) []string
+	}{
+		{"held session for run and exec", func(t *testing.T, f *Factory) []string {
+			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return f.childEnv(cfg, "/tmp/bundle.pem", true)
+		}},
+		{"signed in for run and exec", func(_ *testing.T, f *Factory) []string {
+			sess := sessionstore.Session{VaultID: "vlt_1", Token: testRunToken, CAPEM: testPEM}
+			cfg := runForwarderConfig(sess, "http://onecli:pw@127.0.0.1:4242", runHandle(4242, rand.Text()), true)
+			return f.sessionChildEnv(cfg, "/tmp/bundle.pem")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, dir := sessionHome(t)
+			writeEnvFile(t, dir)
+			t.Setenv("GH_TOKEN", "ghp_fromTheShell")
+			// One setting of the shell's own, which the rewrites go after.
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "safe.directory")
+			t.Setenv("GIT_CONFIG_VALUE_0", "/work")
+			h := newHarness(t)
+			env := tc.env(t, h.factory())
+			want := [][2]string{
+				{"GH_TOKEN", sessionenv.GHTokenPlaceholder},
+				{"GIT_CONFIG_KEY_0", "safe.directory"},
+				{"GIT_CONFIG_VALUE_0", "/work"},
+				{"ONECLI_GIT_CONFIG_AT", "1"},
+				{"GIT_CONFIG_KEY_1", "url.https://github.com/.insteadOf"},
+				{"GIT_CONFIG_VALUE_1", "git@github.com:"},
+				{"GIT_CONFIG_KEY_4", "url.https://gist.github.com/.insteadOf"},
+				{"GIT_CONFIG_VALUE_4", "ssh://git@gist.github.com/"},
+				{"GIT_CONFIG_COUNT", "5"},
+			}
+			for _, kv := range want {
+				var got []string
+				for _, e := range env {
+					if name, value, _ := strings.Cut(e, "="); name == kv[0] {
+						got = append(got, value)
+					}
+				}
+				if len(got) != 1 || got[0] != kv[1] {
+					t.Errorf("%s = %q, want once %q", kv[0], got, kv[1])
+				}
+			}
+		})
 	}
 }

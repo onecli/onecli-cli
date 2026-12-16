@@ -11,14 +11,20 @@ with 'onecli sessions services add'.
 
 The session lasts one hour unless --for or --no-expiry says otherwise.
 Running the command twice starts two sessions.
+
+The vault is the one --vault names, else ONECLI_VAULT, else the nearest
+.onecli.json, else the default from 'onecli vaults use', else the only
+vault the sign-in reaches. With several and none named, a person at a
+terminal picks one. Anyone else gets them listed and nothing starts.
 A <vault> is its id, or its exact name or slug.
 A <service> is its id or its exact name, or an app (github) or a host
 (api.stripe.com) when the vault has exactly one service for it.
 
 Usage:
-  onecli sessions create --vault <vault> --services <services> [flags]
+  onecli sessions create --services <services> [--vault <vault>] [flags]
 
 Examples:
+  onecli sessions create --services all
   onecli sessions create --vault Production --services all
   onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions create --vault Production --services github \

@@ -47,6 +47,16 @@ type refOut struct {
 	Name string `json:"name"`
 }
 
+// loginNextSteps are what to try after any sign-in: each only starts
+// agent sessions, so every kind of sign-in can run them.
+const loginNextSteps = `
+Next:
+  onecli exec -- <command>                run one command through OneCLI
+  onecli run -- claude                    start an agent through OneCLI
+  onecli sessions create --services all   a session for a sandbox or a server,
+                                          prints its token once
+`
+
 var loginView = output.Message(func(r loginResult, st output.Style) string {
 	var text string
 	switch {
@@ -76,7 +86,7 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 	if r.PreviousKeyRevoked {
 		text += st.Dim("The device key stored here before is revoked.") + "\n"
 	}
-	return text
+	return text + st.Dim(loginNextSteps)
 })
 
 // signInLinkLife is how long the server keeps a browser sign-in's link:
@@ -646,14 +656,14 @@ func (b *browserLogin) run(ctx context.Context) (*api.CLIAuthPoll, error) {
 			return p, nil
 		case p.Status == "expired":
 			return nil, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-				msg: "the sign-in link expired or was already used: a sign-in link lasts 5 minutes", action: "run 'onecli login' again"}
+				msg: "the sign-in link expired or was already used: a sign-in link lasts 5 minutes", action: actionNobodyAnswered}
 		case p.Status == "pending":
 		default:
 			return nil, fmt.Errorf("unexpected sign-in status %q", p.Status)
 		}
 		if waited >= b.timeout {
 			return nil, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
-				msg: "timed out waiting for the browser sign-in", action: "run 'onecli login' again and confirm in the browser"}
+				msg: "timed out waiting for the browser sign-in", action: actionNobodyAnswered}
 		}
 		b.sleep(b.interval)
 		if err := ctx.Err(); err != nil {
@@ -662,6 +672,10 @@ func (b *browserLogin) run(ctx context.Context) (*api.CLIAuthPoll, error) {
 		waited += b.interval
 	}
 }
+
+// actionNobodyAnswered is the next step after a browser sign-in nobody
+// confirmed: again with a person, or the way in that needs none.
+const actionNobodyAnswered = "run 'onecli login' again and confirm in the browser. With no person here, run 'onecli signup': it needs none"
 
 // checkHandedKeys refuses an approved sign-in that hands over no device
 // key, or one of the wrong shape.

@@ -15,6 +15,8 @@ Agent commands (run them where the agent runs):
 
 Sign in (once per device or machine):
   login       Sign this device in with your browser
+  signup      Start alone: an account your person claims later
+  wait        Wait until the account you signed up for changes
   logout      Sign this device out
   whoami      Show who this device is signed in as
 
@@ -27,7 +29,6 @@ Manage OneCLI (a person, signed in with onecli login):
   machines    Manage the machines that start agent sessions on a vault
   devices     List, rename and sign out your devices
   keys        See and revoke your API keys
-  demo        Try OneCLI in a free hosted demo sandbox (preview)
 
 Other commands:
   config      Read and change settings

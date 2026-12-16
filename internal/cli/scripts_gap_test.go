@@ -48,6 +48,12 @@ exit 0
 	return home, []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "SHELL=/bin/sh"}
 }
 
+// installerOf is the installer start.sh downloads, as one that puts stub in
+// ~/.local/bin as onecli.
+func installerOf(stub string) []byte {
+	return []byte("mkdir -p \"$HOME/.local/bin\" && cat > \"$HOME/.local/bin/onecli\" <<'STUB'\n" + stub + "STUB\nchmod +x \"$HOME/.local/bin/onecli\"\n")
+}
+
 func runScript(t *testing.T, env []string, name string, args ...string) (string, error) {
 	t.Helper()
 	cmd := exec.Command("sh", append([]string{filepath.Join("..", "..", "scripts", name)}, args...)...) //nolint:gosec // the repository's own script
@@ -60,8 +66,7 @@ func runScript(t *testing.T, env []string, name string, args ...string) (string,
 // release has no sessions command. start.sh then says that, with the
 // version it found, and to run it again: not only that the install failed.
 func TestStartSaysTheReleaseIsStillBeingPublished(t *testing.T) {
-	installer := "mkdir -p \"$HOME/.local/bin\" && cat > \"$HOME/.local/bin/onecli\" <<'STUB'\n" + oldOnecli + "STUB\nchmod +x \"$HOME/.local/bin/onecli\"\n"
-	_, env := scriptHome(t, map[string][]byte{"install": []byte(installer)})
+	_, env := scriptHome(t, map[string][]byte{"install": installerOf(oldOnecli)})
 	out, err := runScript(t, env, "start.sh", "--no-open", "--no-agent")
 	if err == nil {
 		t.Fatalf("the setup went on with an onecli that has no sessions command:\n%s", out)

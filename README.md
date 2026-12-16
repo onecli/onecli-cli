@@ -87,6 +87,27 @@ onecli sessions create --vault Production --services github --for 7d
 printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
 ```
 
+An agent with nobody to ask makes an account itself, and a person claims
+it later:
+
+```bash
+onecli signup --services github,linear   # no email, no password, no browser
+onecli exec -- curl https://httpbin.org/bearer   # works at once, with the Test key
+onecli wait                          # returns when the account was opened, claimed or connected
+```
+
+`signup` makes an unclaimed account with one vault and the Test key,
+which lasts 7 days, and stores a device key it never prints. Its answer
+holds a claim link, the code the claim page shows, and a message ready to
+send. The person who opens the link signs in or signs up the normal way:
+the machine joins their organization as one of their devices, and what
+the agent asked for is listed for them to connect. Until then only
+`onecli exec` works and only the Test key's host is reached. `connect`
+and `run` answer `CLAIM_REQUIRED`. After the claim the same sign-in works
+in the person's account, and nothing is run again. `onecli status` shows
+the account, the link and the code at any time. `--email` lets only that
+address claim.
+
 With the token, `sessions create` prints the lines to run where the agent
 runs, among them a setup command for a place with no onecli: put
 `ONECLI_API_HOST` and `ONECLI_AGENT_TOKEN` in its environment, run that
@@ -147,6 +168,7 @@ machine's own address. Its calls through the gateway work.
 
 ```
 onecli login | logout | whoami
+onecli signup | wait
 ```
 
 **Start agents**, with this device's sign-in (`onecli login`), or a
@@ -280,11 +302,34 @@ for every call the command makes:
 ```bash
 onecli services                                # each service's id
 onecli exec --service-id <service> -- gh pr list
+onecli check GET https://api.github.com/user --service-id <service>
 ```
 
 The service counts only where it could serve the call: a call to another
 host is unchanged. An id this session cannot use fails with `NOT_FOUND`
-before the command runs.
+before the command runs. `onecli check --service-id` answers for that
+service, and blocked with the code `service_not_found` for an id the
+session does not have.
+
+## git and gh
+
+agent.env, `onecli run` and `onecli exec` set what git and gh need to work
+through the gateway. An agent holds no SSH key and SSH never reaches the
+gateway, so `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`
+(git 2.31 or later) rewrite GitHub and Gist SSH remotes to https. They go
+after any settings your shell already passes git this way, such as a
+container's `safe.directory`, and `ONECLI_GIT_CONFIG_AT` says where they
+start, so a shell started from one that has them adds none. `GH_TOKEN` is a
+placeholder, since gh refuses to run without one: the gateway replaces it
+with the session's credential. It replaces any `GH_TOKEN` of your shell, so
+a real token never reaches the agent.
+
+`connect` writes the same into Claude Code's `~/.claude/settings.json`, so
+Claude Code started from an editor, without agent.env, has them too. The
+rewrites go after any git settings that file's `env` already passes. Its
+values are fixed, so they take the place of git settings a shell passes
+the same way: put such a setting in that `env`, or in a git config file.
+`disconnect` takes the rewrites out and puts the file's own count back.
 
 ## Output
 
@@ -312,42 +357,6 @@ Every command that changes something takes `--dry-run`. Deleting a vault
 or a service, ending an agent session and revoking an API key ask first;
 where no one can answer (a script, CI, an agent, `--json`) they need
 `--yes`.
-
-## Demo sandbox (preview)
-
-`onecli demo` is a free hosted demo sandbox, where the OneCLI offers one: a
-box that already holds an agent session on a vault of yours, to try OneCLI
-in. Each person gets one, once. It is a preview: it may change or be
-removed. It uses the API key `onecli login` saved.
-
-```bash
-onecli demo start
-onecli demo status
-onecli demo open
-onecli demo run -- curl -s https://httpbin.org/bearer
-onecli demo run -- 'echo one && echo two'
-onecli demo end
-```
-
-`start` answers once the sandbox is connected, and shows the running one
-when you have one already. `status`, `open`, `run` and `end` answer
-`NO_DEMO_SANDBOX` when you have none. `open` opens the sandbox's desktop in
-your browser, signed in already. Each run makes a fresh link that works for
-10 minutes; it is printed only with `--no-open`, or where no browser opens,
-since it signs its holder in. `run` runs one shell command: the words after
-`--` joined with spaces, or one quoted string, at most 4,000 characters. A
-command still running after 45 seconds is stopped and exits 124. At a
-terminal `run` prints the command's output; otherwise it prints
-`exit_code`, `stdout`, `stderr` and `truncated`. Either way it **exits with
-the command's own exit code** when the call itself worked. A refused call
-prints nothing on stdout, and on stderr an error whose code says why:
-`DEMO_SANDBOX_LIMIT` (each person gets one demo sandbox),
-`DEMO_SANDBOX_STARTING` (one is being made: run `start` again shortly),
-`DEMO_SANDBOX_NO_VAULT`, `DEMO_SANDBOX_FULL`, `DEMO_SANDBOX_NOT_CONFIGURED`,
-`DEMO_SANDBOX_PROVIDER`, `DEMO_SANDBOX_NOT_OFFERED` (this OneCLI has no demo
-sandbox), `VALIDATION_ERROR` and `RATE_LIMITED` (5 `start` calls in 10
-minutes, 10 `open` links and 30 `run` calls a minute). `demo end` ends the
-sandbox at once; `start`, `open` and `end` take `--dry-run`.
 
 ## Configuration
 

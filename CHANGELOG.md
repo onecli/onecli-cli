@@ -1,5 +1,26 @@
 # Changelog
 
+## [3.18.0](https://github.com/onecli/onecli-cli/compare/v3.17.0...v3.18.0) (2026-12-16)
+
+
+### Features
+
+* git and gh work through the gateway, and check --service-id ([#192](https://github.com/onecli/onecli-cli/issues/192)) ([d39f839](https://github.com/onecli/onecli-cli/commit/d39f8397c36a14bf35bdcf5b166beed60a091dca))
+
+## [3.17.0](https://github.com/onecli/onecli-cli/compare/v3.16.0...v3.17.0) (2026-12-15)
+
+
+### Features
+
+* **cli:** signup and wait, an agent starts alone and a person claims later ([#190](https://github.com/onecli/onecli-cli/issues/190)) ([a43f506](https://github.com/onecli/onecli-cli/commit/a43f5069cd0e480516bca9a0226362c307114b10))
+
+## [3.16.0](https://github.com/onecli/onecli-cli/compare/v3.15.0...v3.16.0) (2026-12-15)
+
+
+### Features
+
+* remove the demo command, and sessions create picks the vault ([#189](https://github.com/onecli/onecli-cli/issues/189)) ([c9a6491](https://github.com/onecli/onecli-cli/commit/c9a649101948ac5b745f27e863c7819bfd8a9adb))
+
 ## [3.15.0](https://github.com/onecli/onecli-cli/compare/v3.14.2...v3.15.0) (2026-12-14)
 
 

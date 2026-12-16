@@ -168,6 +168,17 @@ func TestExecServiceIDRefusals(t *testing.T) {
 	})
 }
 
+// A name set twice reads as the command gets it: exec.Cmd keeps the last.
+func TestEnvLookupReadsTheValueTheCommandGets(t *testing.T) {
+	env := []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_COUNTS=9", "GIT_CONFIG_COUNT=2"}
+	if got := envLookup(env, "GIT_CONFIG_COUNT"); got != "2" {
+		t.Fatalf("envLookup = %q, want 2", got)
+	}
+	if got := envLookup(env, "ONECLI_GIT_CONFIG_AT"); got != "" {
+		t.Fatalf("envLookup of an unset name = %q, want none", got)
+	}
+}
+
 // ---- the gateway certificate's folder ----
 
 // ---- the certificate bundle ----

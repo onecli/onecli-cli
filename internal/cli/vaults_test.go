@@ -23,20 +23,12 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 		{"sessions", "create", "--vault", "Team", "--services", "all"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
-		{"demo", "start"},
-		{"demo", "start", "--dry-run"},
-		{"demo", "status"},
-		{"demo", "open"},
-		{"demo", "open", "--dry-run"},
-		{"demo", "run", "--", "true"},
-		{"demo", "end"},
-		{"demo", "end", "--dry-run"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := ownerHarness(t)
 			h.key = ""
 			e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
-			if e.Action != "onecli login" {
+			if e.Action != actionLoginOrSignup {
 				t.Fatalf("action = %q", e.Action)
 			}
 			if n := len(h.api.allCalls()); n != 0 {

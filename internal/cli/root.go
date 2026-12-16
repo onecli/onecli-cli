@@ -128,10 +128,10 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f),
 		newExecCmd(f), newDisconnectCmd(f),
 	)
-	inGroup(groupSignIn, root, newLoginCmd(f), newLogoutCmd(f), newWhoamiCmd(f))
+	inGroup(groupSignIn, root, newLoginCmd(f), newSignupCmd(f), newWaitCmd(f), newLogoutCmd(f), newWhoamiCmd(f))
 	inGroup(groupStart, root, newRunCmd(f), newSessionsCmd(f))
 	inGroup(groupManage, root,
-		newVaultsCmd(f), newMachinesCmd(f), newDevicesCmd(f), newKeysCmd(f), newDemoCmd(f),
+		newVaultsCmd(f), newMachinesCmd(f), newDevicesCmd(f), newKeysCmd(f),
 	)
 	inGroup(groupOther, root, newConfigCmd(f), newVersionCmd(f), newUpdateCmd(f))
 
@@ -176,6 +176,7 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return usageErr(cmd, err.Error())
 	}
+	f.remindOfSignup(cmd)
 	f.startUpdateCheck(cmd)
 	// run replaces this process with the agent, so it has no after-command
 	// hook. Start its skill sync here, before that replacement.

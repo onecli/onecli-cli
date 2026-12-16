@@ -93,7 +93,10 @@ func TestSessionCallsUseTheV2Routes(t *testing.T) {
 		{"services", "GET /v2/agent-sessions/me/services", `{"data":[],"nextCursor":null}`,
 			func(c *Client) error { _, err := c.Services(ctx, token); return err }, ""},
 		{"check", "POST /v2/agent-sessions/me/check", `{"decision":"allowed","reason":""}`,
-			func(c *Client) error { _, err := c.CheckCall(ctx, token, "GET", "https://a.example/x"); return err },
+			func(c *Client) error {
+				_, err := c.CheckCall(ctx, token, CheckRequest{Method: "GET", URL: "https://a.example/x"})
+				return err
+			},
 			`{"method":"GET","url":"https://a.example/x"}`},
 		{"end", "DELETE /v2/agent-sessions/me", "", func(c *Client) error { return c.End(ctx, token) }, ""},
 	}
@@ -151,7 +154,7 @@ func TestCheckUnknownIsNeverAllowed(t *testing.T) {
 		_, _ = w.Write([]byte(`{"decision":"unknown","reason":"the gateway did not answer"}`))
 	}))
 	defer srv.Close()
-	got, err := New(srv.URL).CheckCall(t.Context(), token, "GET", "https://a.example/x")
+	got, err := New(srv.URL).CheckCall(t.Context(), token, CheckRequest{Method: "GET", URL: "https://a.example/x"})
 	if !errors.Is(err, ErrUnknown) || got.Decision != "unknown" || got.Reason == "" {
 		t.Fatalf("check = %+v, err %v", got, err)
 	}

@@ -5,6 +5,7 @@
 package filelock
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,37 @@ import (
 // Hold it for file work only, never across a call to a server or a wait
 // for a person: everything else that needs the lock waits that long.
 func Acquire(path string) (release func(), err error) { return acquire(path, true) }
+
+// AcquireContext is Acquire for a lock that may be held long, by a caller
+// that must be done by a time: it waits only until ctx ends, and then
+// returns the context's error. The lock, when it comes after that, is
+// given back at once.
+func AcquireContext(ctx context.Context, path string) (release func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type taken struct {
+		release func()
+		err     error
+	}
+	got := make(chan taken)
+	go func() {
+		release, err := Acquire(path)
+		select {
+		case got <- taken{release, err}:
+		case <-ctx.Done():
+			if err == nil {
+				release()
+			}
+		}
+	}()
+	select {
+	case t := <-got:
+		return t.release, t.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
 
 // AcquireShared takes the lock at path for reading: any number of readers
 // hold it together, and none while a writer holds it with Acquire. What a

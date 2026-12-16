@@ -144,7 +144,7 @@ func TestAPIErrorIssuesAndRetryAfter(t *testing.T) {
 		issues                 []string
 		wait                   int
 	}{
-		{"issues", "17", `{"error":{"code":"conflict","message":"m","details":[{"field":"","issue":"demo_sandbox_limit"},{"issue":""},{"issue":"other"}]}}`, []string{"demo_sandbox_limit", "other"}, 17},
+		{"issues", "17", `{"error":{"code":"conflict","message":"m","details":[{"field":"","issue":"identity_paused"},{"issue":""},{"issue":"other"}]}}`, []string{"identity_paused", "other"}, 17},
 		{"none", "", `{"error":{"code":"conflict","message":"m","details":[]}}`, nil, 0},
 		// Only whole seconds are read; an HTTP date or nonsense is none.
 		{"date", "Wed, 21 Oct 2026 07:28:00 GMT", `{"error":"m"}`, nil, 0},
@@ -163,7 +163,7 @@ func TestAPIErrorIssuesAndRetryAfter(t *testing.T) {
 			if !ok || !slices.Equal(apiErr.Issues, tt.issues) || apiErr.RetryAfter != tt.wait {
 				t.Fatalf("got %+v", apiErr)
 			}
-			if apiErr.HasIssue("demo_sandbox_limit") != (tt.name == "issues") || apiErr.HasIssue("") {
+			if apiErr.HasIssue("identity_paused") != (tt.name == "issues") || apiErr.HasIssue("") {
 				t.Error("HasIssue disagrees with the issues")
 			}
 		})

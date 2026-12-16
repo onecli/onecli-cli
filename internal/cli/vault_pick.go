@@ -40,6 +40,22 @@ func (f *Factory) namedVault(flag string) (ref, folder string, err error) {
 	return config.DefaultVault(), "", nil
 }
 
+// chooseVault is the vault a command uses with this client: the one the
+// person named (see namedVault), else the only one the key reaches (see
+// onlyVault). folder is namedVault's.
+func (f *Factory) chooseVault(ctx context.Context, client *api.Client, flag string) (api.Vault, string, error) {
+	ref, folder, err := f.namedVault(flag)
+	if err != nil {
+		return api.Vault{}, "", err
+	}
+	if ref != "" {
+		v, err := resolveVault(ctx, client, ref)
+		return v, folder, err
+	}
+	v, _, err := f.onlyVault(ctx, client)
+	return v, "", err
+}
+
 // usingVault is the line a signed-in command says its vault with. folder
 // is sessionSource.folder.
 func usingVault(name, folder string) string {

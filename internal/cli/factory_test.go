@@ -136,7 +136,6 @@ func TestManagingNeedsAnAPIKey(t *testing.T) {
 		{"machines", "delete", "mch_1", "--yes"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
-		{"demo", "status"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := ownerHarness(t)

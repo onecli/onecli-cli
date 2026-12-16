@@ -840,3 +840,35 @@ func TestLoginViewWithNoDeviceAndNoPerson(t *testing.T) {
 		t.Fatalf("text = %q", h.stdout)
 	}
 }
+
+// Every kind of sign-in ends its text with the same next steps: each
+// only starts agent sessions, so each works for all of them. The JSON
+// has none.
+func TestLoginViewEndsWithNextSteps(t *testing.T) {
+	steps := []string{"onecli exec -- <command>", "onecli run -- claude", "onecli sessions create --services all"}
+	for name, r := range map[string]loginResult{
+		"a device that manages": {Status: "ok", Email: "ada@example.com", Device: &refOut{ID: "dev_1", Name: "ada-mbp"}, Manages: true},
+		"a --use-only device":   {Status: "ok", Email: "ada@example.com", Device: &refOut{ID: "dev_1", Name: "ada-mbp"}},
+		"a machine's auth key":  {Status: "ok", Machine: &refOut{ID: "mch_1", Name: "ci"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t).terminal()
+			if err := h.factory().Printer().Print(r, loginView); err != nil {
+				t.Fatal(err)
+			}
+			text := h.stdout.String()
+			for _, s := range steps {
+				if !strings.Contains(text, s) {
+					t.Fatalf("text has no %q: %q", s, text)
+				}
+			}
+			h = newHarness(t)
+			if err := h.factory().Printer().Print(r, loginView); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(h.stdout.String(), "onecli exec") {
+				t.Fatalf("JSON = %s", h.stdout)
+			}
+		})
+	}
+}

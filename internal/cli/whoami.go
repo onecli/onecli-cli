@@ -27,6 +27,9 @@ type whoamiResult struct {
 	// signed in: a person lists theirs with 'onecli vaults list'.
 	Vaults []vaultRefOut `json:"vaults,omitempty"`
 	API    string        `json:"api"`
+	// Signup is the account this machine signed up for, without the
+	// claim link: 'onecli status' shows that.
+	Signup *signupOut `json:"signup,omitempty"`
 }
 
 // whoamiPerson is the person of the key. Name is null for a person with
@@ -72,7 +75,10 @@ var whoamiPersonView = output.Detail(
 	output.Column{Title: "Kind", Key: "identity.kind"},
 	output.Column{Title: "Key ends", Key: "identity.expires_at", Time: true},
 	output.Column{Title: "API", Key: "api"},
-)
+).Footer(func(v any, st output.Style) string {
+	r, _ := v.(whoamiResult)
+	return r.Signup.text(st)
+})
 
 // whoamiMachineView is a sign-in that holds a machine's auth key alone.
 var whoamiMachineView = output.Detail(
@@ -100,7 +106,11 @@ func newWhoamiCmd(f *Factory) *cobra.Command {
 		Long: `Show what this device is signed in as: you and your organization
 (GET /v2/me), and the device (GET /v2/identity) when it signed in with
 'onecli login'. A sign-in that holds a machine's auth key alone
-shows the machine, and the vaults it can start agent sessions on.`,
+shows the machine, and the vaults it can start agent sessions on.
+
+After 'onecli signup' it also shows how the account stands: unclaimed
+and until when, or claimed and by whom. The claim link is shown by
+'onecli status' only.`,
 		Example: `  onecli whoami
   onecli whoami --fields email
   onecli whoami --fields identity`,
@@ -117,6 +127,13 @@ func (f *Factory) whoami(ctx context.Context) error {
 		return f.notSignedIn()
 	}
 	res := whoamiResult{API: f.APIHost()}
+	signup, err := f.signupInFull(ctx)
+	if err != nil {
+		return err
+	}
+	if signup != nil {
+		res.Signup = signup.withoutLink()
+	}
 	if in.APIKey != "" || in.DeviceKey != "" {
 		client, err := f.ownerClient()
 		if err != nil {

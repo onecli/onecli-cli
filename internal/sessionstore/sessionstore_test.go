@@ -3,8 +3,10 @@ package sessionstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,13 +277,13 @@ func TestDropOnlyTheRefusedCredential(t *testing.T) {
 	if err := st.put(e); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Drop(k, "oc_agent_other"); err != nil {
+	if err := st.Drop(t.Context(), k, "oc_agent_other"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := st.Lookup(k); !ok {
 		t.Fatal("a session with another credential was dropped")
 	}
-	if err := st.Drop(k, e.Token); err != nil {
+	if err := st.Drop(t.Context(), k, e.Token); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := st.Lookup(k); ok {
@@ -370,5 +372,164 @@ func TestTheFolderIsMadePrivate(t *testing.T) {
 	info, err := os.Stat(dir)
 	if err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
+	}
+}
+
+// Forget removes a vault's session whatever its token, with what was
+// remembered for the vault. Another vault's stays.
+func TestForgetRemovesTheSessionAndItsAliases(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	gone, kept := Key{API: "a", TokenID: "t", Vault: "vlt_old"}, Key{API: "a", TokenID: "t", Vault: "vlt_new"}
+	for k, alias := range map[Key]string{gone: Implicit, kept: "team"} {
+		if _, err := st.Get(t.Context(), k, Options{Alias: alias}, starter(&n, session(k.Vault, time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Forget(t.Context(), gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Lookup(gone); ok {
+		t.Fatal("the session was kept")
+	}
+	if _, ok := st.VaultOf("a", "t", Implicit); ok {
+		t.Fatal("the vault is still remembered")
+	}
+	if e, ok := st.VaultOf("a", "t", "team"); !ok || e.VaultID != "vlt_new" {
+		t.Fatalf("the other vault's session: %v, %t", e, ok)
+	}
+}
+
+// Follow records when a session was checked against its vault and which
+// services it has seen, for the session that holds the token only. A
+// check that learned nothing keeps what was seen before, and one that
+// was not made records nothing.
+func TestFollowRecordsTheCheckOfTheSessionWithTheToken(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	sess, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	seen := []string{"svc_1", "svc_2"}
+	records := func(at time.Time, seen []string) func(Session) (time.Time, []string) {
+		return func(Session) (time.Time, []string) { return at, seen }
+	}
+	if err := st.Follow(t.Context(), k, "oc_agent_another", records(at, seen)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.IsZero() || got.SeenServices != nil {
+		t.Fatalf("another token's check was recorded: %v, %v", got.ServicesSyncedAt, got.SeenServices)
+	}
+	if err := st.Follow(t.Context(), k, sess.Token, records(at, seen)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(at) || !slices.Equal(got.SeenServices, seen) {
+		t.Fatalf("recorded %v and %v, want %v and %v", got.ServicesSyncedAt, got.SeenServices, at, seen)
+	}
+	later := at.Add(time.Second)
+	if err := st.Follow(t.Context(), k, sess.Token, records(later, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(later) || !slices.Equal(got.SeenServices, seen) {
+		t.Fatalf("a check that learned nothing recorded %v and %v", got.ServicesSyncedAt, got.SeenServices)
+	}
+	if err := st.Follow(t.Context(), k, sess.Token, records(time.Time{}, []string{"svc_9"})); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !got.ServicesSyncedAt.Equal(later) || !slices.Equal(got.SeenServices, seen) {
+		t.Fatalf("no check recorded %v and %v", got.ServicesSyncedAt, got.SeenServices)
+	}
+}
+
+// Checks that race take turns: each is handed the session as the one
+// before left it, so none records over what another has seen.
+func TestFollowHandsEachCheckWhatTheOneBeforeStored(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	sess, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const checks = 20
+	var wg sync.WaitGroup
+	for i := range checks {
+		wg.Go(func() {
+			_ = NewStore(st.dir).Follow(t.Context(), k, sess.Token, func(stored Session) (time.Time, []string) {
+				return time.Now(), append(slices.Clone(stored.SeenServices), fmt.Sprintf("svc_%d", i))
+			})
+		})
+	}
+	wg.Wait()
+	if got, _ := st.Lookup(k); len(got.SeenServices) != checks {
+		t.Fatalf("%d checks left %d services seen: %v", checks, len(got.SeenServices), got.SeenServices)
+	}
+}
+
+// A start runs under the lock, and may take as long as the server does.
+// Whatever needs the lock meanwhile waits for it only until its context
+// ends, and is done as usual once the start is over.
+func TestTheLockIsWaitedForOnlyUntilTheContextEnds(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	k := Key{API: "a", TokenID: "t", Vault: "vlt_1"}
+	sess, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another command starts a session of another vault, slowly.
+	const hang = 5 * time.Second
+	starting, stop, started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(started)
+		_, _ = NewStore(st.dir).Get(context.Background(), Key{API: "a", TokenID: "t", Vault: "vlt_2"}, Options{},
+			func(context.Context, Session) (Session, error) {
+				close(starting)
+				select {
+				case <-stop:
+				case <-time.After(hang):
+				}
+				return Session{}, errors.New("stopped")
+			})
+	}()
+	<-starting
+	over := sync.OnceFunc(func() { close(stop); <-started })
+	t.Cleanup(over)
+
+	seen := func(Session) (time.Time, []string) { return time.Now(), []string{"svc_1"} }
+	calls := map[string]func(context.Context) error{
+		"Follow": func(ctx context.Context) error { return st.Follow(ctx, k, sess.Token, seen) },
+		"Forget": func(ctx context.Context) error { return st.Forget(ctx, k) },
+		"Drop":   func(ctx context.Context) error { return st.Drop(ctx, k, sess.Token) },
+		"Get": func(ctx context.Context) error {
+			_, err := st.Get(ctx, Key{API: "a", TokenID: "t", Vault: "vlt_3"}, Options{}, starter(&n, session("vlt_3", time.Hour)))
+			return err
+		},
+	}
+	start := time.Now()
+	for name, call := range calls {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		err := call(ctx)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s: got %v while a start held the lock, want the context's error", name, err)
+		}
+	}
+	if took := time.Since(start); took >= hang/2 {
+		t.Fatalf("four calls with 100ms each waited %s for the lock", took)
+	}
+	if got, ok := st.Lookup(k); !ok || got.SeenServices != nil || n.Load() != 1 {
+		t.Fatalf("a call that gave up changed the stored session: %v (found %v), %d starts", got.SeenServices, ok, n.Load())
+	}
+
+	over()
+	if err := st.Follow(t.Context(), k, sess.Token, seen); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); !slices.Equal(got.SeenServices, []string{"svc_1"}) {
+		t.Fatalf("after the start was over the check recorded %v", got.SeenServices)
 	}
 }

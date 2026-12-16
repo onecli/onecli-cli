@@ -461,6 +461,13 @@ func TestExecSessionDryRunStartsNothing(t *testing.T) {
 	if payload["vault"] != "Production" {
 		t.Fatalf("payload %v", payload)
 	}
+	// The preview names what the command would get for git and gh too.
+	names, _ := payload["env_set"].([]any)
+	for _, want := range []string{"HTTPS_PROXY", "GH_TOKEN", "ONECLI_GIT_CONFIG_AT", "GIT_CONFIG_COUNT"} {
+		if !slices.Contains(names, any(want)) {
+			t.Errorf("env_set = %v lacks %s", names, want)
+		}
+	}
 }
 
 func TestStatusWithASignIn(t *testing.T) {

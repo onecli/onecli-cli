@@ -196,14 +196,15 @@ type sessionAccess struct {
 }
 
 // sessionAccessFor resolves how an agent command calls the session routes
-// (see sessionWayFor).
-func (f *Factory) sessionAccessFor(ctx context.Context, vaultFlag string) (sessionAccess, error) {
+// (see sessionWayFor). followNow is openSession's, for a command that
+// shows the session's services or its state.
+func (f *Factory) sessionAccessFor(ctx context.Context, vaultFlag string, followNow bool) (sessionAccess, error) {
 	way, err := f.sessionWayFor(vaultFlag)
 	if err != nil {
 		return sessionAccess{}, err
 	}
 	if way == waySignIn {
-		_, sess, err := f.openSession(ctx, vaultFlag)
+		_, sess, err := f.openSession(ctx, vaultFlag, followNow)
 		if err != nil {
 			return sessionAccess{}, err
 		}

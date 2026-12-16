@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -248,9 +249,114 @@ func (s Settings) PairsAs(user string) [][2]string {
 		// the connect script and the SDKs' environment write.
 		[2]string{"AWS_CA_BUNDLE", s.BundleFile},
 		[2]string{"DENO_CERT", s.BundleFile},
+		[2]string{GHTokenVar, GHTokenPlaceholder},
 	)
 	return out
 }
+
+// GitRewrites turn GitHub's SSH addresses into https ones, as git's
+// settings and their values, in order: SSH never reaches the gateway, and
+// an agent holds no SSH key. Only the address changes, so an https remote
+// works as before. The same list as the connect script and the SDKs'
+// environment.
+var GitRewrites = [][2]string{
+	{"url.https://github.com/.insteadOf", "git@github.com:"},
+	{"url.https://github.com/.insteadOf", "ssh://git@github.com/"},
+	{"url.https://gist.github.com/.insteadOf", "git@gist.github.com:"},
+	{"url.https://gist.github.com/.insteadOf", "ssh://git@gist.github.com/"},
+}
+
+// GitConfigAtVar says where GitRewrites start among git's settings from the
+// environment (GIT_CONFIG_COUNT, _KEY_n and _VALUE_n, git 2.31 and later).
+// An environment that has it has the rewrites already.
+const GitConfigAtVar = "ONECLI_GIT_CONFIG_AT"
+
+// gitCountRE is a GIT_CONFIG_COUNT the rewrites go after. Any other count
+// is taken as none.
+var gitCountRE = regexp.MustCompile(`^[1-9][0-9]{0,2}$`)
+
+// GitConfigPairs are the variables that add GitRewrites to git's settings
+// from an environment whose values getenv reads, in the order agent.env
+// sets them. An environment may already pass settings this way, such as a
+// container's safe.directory, so the rewrites go after them. None when the
+// environment has the rewrites already.
+func GitConfigPairs(getenv func(string) string) [][2]string {
+	if getenv(GitConfigAtVar) != "" {
+		return nil
+	}
+	at := 0
+	if count := getenv("GIT_CONFIG_COUNT"); gitCountRE.MatchString(count) {
+		at, _ = strconv.Atoi(count)
+	}
+	out := [][2]string{{GitConfigAtVar, strconv.Itoa(at)}}
+	for i, kv := range GitRewrites {
+		n := strconv.Itoa(at + i)
+		out = append(out, [2]string{"GIT_CONFIG_KEY_" + n, kv[0]}, [2]string{"GIT_CONFIG_VALUE_" + n, kv[1]})
+	}
+	return append(out, [2]string{"GIT_CONFIG_COUNT", strconv.Itoa(at + len(GitRewrites))})
+}
+
+// GitConfigUndo takes GitRewrites back out of settings that GitConfigPairs
+// added them to, whose values getenv reads: the names to remove, and the
+// GIT_CONFIG_COUNT to put back ("" removes it too, when there were no
+// settings before the rewrites). ok is false when the rewrites are not as
+// GitConfigPairs left them, such as when a setting was added after them.
+// Then nothing should change, so no other setting is lost.
+func GitConfigUndo(getenv func(string) string) (remove []string, count string, ok bool) {
+	at := getenv(GitConfigAtVar)
+	added := GitConfigPairs(func(key string) string {
+		if key == "GIT_CONFIG_COUNT" {
+			return at
+		}
+		return ""
+	})
+	for _, kv := range added {
+		if getenv(kv[0]) != kv[1] {
+			return nil, "", false
+		}
+		if kv[0] != "GIT_CONFIG_COUNT" {
+			remove = append(remove, kv[0])
+		}
+	}
+	if at != "0" {
+		count = at
+	}
+	return remove, count, true
+}
+
+// gitConfigText is the end of agent.env: GitConfigPairs as a shell works
+// them out when it reads the file, word for word as the connect script
+// writes it.
+var gitConfigText = func() string {
+	var b strings.Builder
+	at := GitConfigAtVar
+	b.WriteString("# git: GitHub's SSH addresses become https (git 2.31 and later), after any\n" +
+		"# GIT_CONFIG_* settings this shell already has. Added once: a shell started\n" +
+		"# from this one already has them.\n")
+	fmt.Fprintf(&b, "if [ -z \"${%s-}\" ]; then\n", at)
+	b.WriteString("  case ${GIT_CONFIG_COUNT-} in\n")
+	fmt.Fprintf(&b, "    [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) %s=$GIT_CONFIG_COUNT ;;\n", at)
+	fmt.Fprintf(&b, "    *) %s=0 ;;\n", at)
+	b.WriteString("  esac\n")
+	fmt.Fprintf(&b, "  export %s\n", at)
+	for i, kv := range GitRewrites {
+		fmt.Fprintf(&b, "  export \"GIT_CONFIG_KEY_$((%s + %d))=%s\"\n", at, i, kv[0])
+		fmt.Fprintf(&b, "  export \"GIT_CONFIG_VALUE_$((%s + %d))=%s\"\n", at, i, kv[1])
+	}
+	fmt.Fprintf(&b, "  export GIT_CONFIG_COUNT=$((%s + %d))\n", at, len(GitRewrites))
+	b.WriteString("fi\n")
+	return b.String()
+}()
+
+// GHTokenVar is the variable gh reads its token from.
+const GHTokenVar = "GH_TOKEN"
+
+// GHTokenPlaceholder satisfies gh, which refuses to run without a token.
+// It is never a real credential: the gateway replaces it with the
+// session's own on every call, and it names itself if it ever surfaces in
+// an upstream 401. It always replaces a GH_TOKEN of the person's shell: a
+// real token never reaches the agent.
+const GHTokenPlaceholder = "onecli-gateway-placeholder"
 
 // ProxyPairs are the proxy variables, in both casings, for proxy and the
 // NO_PROXY list noProxy.
@@ -348,6 +454,7 @@ func (s Settings) Render() string {
 	for _, kv := range s.Pairs() {
 		b.WriteString("export " + kv[0] + "='" + kv[1] + "'\n")
 	}
+	b.WriteString(gitConfigText)
 	return b.String()
 }
 

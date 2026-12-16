@@ -276,7 +276,7 @@ func (f *Factory) notSignedIn() *cliError {
 	if !st.in.Empty() && st.host == "" {
 		return fail("this sign-in was made by an older onecli and does not say which API it is for: the key was not sent", "onecli login")
 	}
-	return fail("you are not signed in", "onecli login")
+	return fail("you are not signed in", actionLoginOrSignup)
 }
 
 // canPrompt reports whether a question may be asked: a person watches the
