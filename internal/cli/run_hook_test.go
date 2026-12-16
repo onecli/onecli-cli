@@ -13,12 +13,35 @@ import (
 	"testing"
 )
 
-// The hook's own entry in a settings file, as a run registers it.
-func hookEntries(t *testing.T, path string) []any {
+// hookEntry is one UserPromptSubmit entry as a test reads it. Matcher is
+// nil when the entry has none.
+type hookEntry struct {
+	Matcher *string       `json:"matcher"`
+	Hooks   []commandHook `json:"hooks"`
+}
+
+// hooksIn is the hooks of a settings file by event. A file whose hooks are
+// not lists of entries fails the test.
+func hooksIn(t *testing.T, path string) map[string][]hookEntry {
 	t.Helper()
-	hooks, _ := settingsOf(t, path)["hooks"].(map[string]any)
-	entries, _ := hooks["UserPromptSubmit"].([]any)
-	return entries
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Hooks map[string][]hookEntry `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatalf("%s does not hold hooks: %v\n%s", path, err, data)
+	}
+	return s.Hooks
+}
+
+// The UserPromptSubmit entries of a settings file, where a run registers
+// the hook.
+func hookEntries(t *testing.T, path string) []hookEntry {
+	t.Helper()
+	return hooksIn(t, path)["UserPromptSubmit"]
 }
 
 // A run of an agent that takes the hook installs it: the script, and its
@@ -49,12 +72,12 @@ func TestARunInstallsTheHookForAnAgentThatTakesOne(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("%d UserPromptSubmit entries, want theirs and ours: %v", len(entries), entries)
 	}
-	ours := entries[1].(map[string]any)
-	if m, has := ours["matcher"]; !has || m != "" {
-		t.Errorf("matcher = %v (present %v), want an empty one", m, has)
+	ours := entries[1]
+	if ours.Matcher == nil || *ours.Matcher != "" {
+		t.Errorf("matcher = %v, want an empty one", ours.Matcher)
 	}
-	if inner := ours["hooks"].([]any)[0].(map[string]any); inner["type"] != "command" || inner["command"] != "bash "+script {
-		t.Errorf("our entry = %v", inner)
+	if want := []commandHook{{Type: "command", Command: "bash " + script}}; !slices.Equal(ours.Hooks, want) {
+		t.Errorf("our entry = %+v, want %+v", ours.Hooks, want)
 	}
 	// The rest of the file is as it was written, numbers and all, and it
 	// keeps its mode.
@@ -146,18 +169,18 @@ func TestRegisterUserPromptHookKeepsTheOtherHooks(t *testing.T) {
 	if changed, err := registerUserPromptHook(path, "bash detect.sh"); err != nil || !changed {
 		t.Fatalf("changed %v, %v", changed, err)
 	}
-	hooks := settingsOf(t, path)["hooks"].(map[string]any)
+	hooks := hooksIn(t, path)
 	for _, event := range []string{"SessionStart", "Stop"} {
-		if entries, ok := hooks[event].([]any); !ok || len(entries) != 1 {
+		if len(hooks[event]) != 1 {
 			t.Errorf("the %s hooks were dropped", event)
 		}
 	}
-	entries := hooks["UserPromptSubmit"].([]any)
+	entries := hooks["UserPromptSubmit"]
 	if len(entries) != 2 {
 		t.Fatalf("%d UserPromptSubmit entries, want theirs and ours", len(entries))
 	}
-	if first := entries[0].(map[string]any)["hooks"].([]any)[0].(map[string]any); first["command"] != "notify.sh prompt" {
-		t.Errorf("their entry moved: %v", first["command"])
+	if theirs := entries[0].Hooks; len(theirs) != 1 || theirs[0].Command != "notify.sh prompt" {
+		t.Errorf("their entry moved: %+v", theirs)
 	}
 }
 

@@ -1,12 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -226,17 +226,30 @@ func oldInstall(t *testing.T, home, baseDir string) string {
 	return script
 }
 
-func settingsOf(t *testing.T, path string) map[string]any {
+// canonicalJSON is a JSON text compacted, with the keys of every object in
+// order, so two texts of the same JSON compare equal however each was
+// spaced or ordered.
+func canonicalJSON(t *testing.T, data []byte) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(data, &obj) == nil && obj != nil {
+		for k, v := range obj {
+			obj[k] = json.RawMessage(canonicalJSON(t, v))
+		}
+		return string(mustJSON(t, obj))
 	}
-	var s map[string]any
-	if err := json.Unmarshal(data, &s); err != nil {
-		t.Fatalf("%s is not JSON: %v\n%s", path, err, data)
+	var list []json.RawMessage
+	if json.Unmarshal(data, &list) == nil && list != nil {
+		for i, v := range list {
+			list[i] = json.RawMessage(canonicalJSON(t, v))
+		}
+		return string(mustJSON(t, list))
 	}
-	return s
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, data); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, data)
+	}
+	return buf.String()
 }
 
 // A run takes out the second skill an older version installed. An agent
@@ -377,12 +390,12 @@ func TestAnAgentWithNoHookLosesTheOldOne(t *testing.T) {
 			f := h.factory()
 			removeOldGatewaySetup(f.Printer())
 
-			var want map[string]any
-			if err := json.Unmarshal([]byte(tc.after), &want); err != nil {
+			data, err := os.ReadFile(settings)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if got := settingsOf(t, settings); !reflect.DeepEqual(got, want) {
-				t.Fatalf("settings = %v, want %v", got, want)
+			if got, want := canonicalJSON(t, data), canonicalJSON(t, []byte(tc.after)); got != want {
+				t.Fatalf("settings = %s, want %s", got, want)
 			}
 			for _, gone := range []string{script, filepath.Join(home, tc.baseDir, "hooks"), filepath.Join(home, tc.baseDir, "skills", "onecli-gateway")} {
 				if exists(gone) {
