@@ -37,15 +37,18 @@ plugin directory, the skills directory).
 Five cooperating pieces, each mapped to a Hermes seam. All are gated on the
 `hermes` entry in `supportedAgents` (`pluginGateway`, `dockerSandbox` flags).
 
-### 1. Skill: autonomous guidance (`skill_gateway_fallback.md` + cloud)
+### 1. Skill: autonomous guidance (the one `onecli` skill)
 
 Hermes indexes `~/.hermes/skills/*/SKILL.md` name+descriptions into its system
-prompt (`skills_list`/`skill_view`), so a broad description makes the agent load
-the skill when it hits an auth error. The OneCLI API serves a broad variant for
-non-hook agents (`GET /v1/skill/gateway?agent_framework=hermes`); the embedded
-`skill_gateway_fallback.md` is the offline fallback. The skill teaches the
-generic "create an `onecli-managed` stub at the path the tool wants, then retry"
-pattern.
+prompt (`skills_list`/`skill_view`), so the description is what makes the agent
+load the skill when it hits an auth error. Hermes gets the same `onecli` skill
+as every agent: the page the API serves at `GET /v2/skill`, with the files it
+names beside it (`GET /v2/skill/{file}`), kept in `~/.hermes/skills/onecli/` by
+the skill sync (`internal/skill`). `onecli run` makes sure it is there before
+Hermes starts. Its `placeholders.md` teaches the generic "create an
+`onecli-managed` stub at the path the tool wants, then retry" pattern. No copy
+of the skill is built into the CLI, and there is no second `onecli-gateway`
+skill: a run removes the one older versions installed.
 
 ### 2. Plugin: deterministic recovery (`plugin_gateway_hermes.*`)
 
@@ -118,8 +121,8 @@ onecli run -- hermes
   ├─ Resolve the agent session → HTTPS_PROXY (+ lowercase), CA bundle
   ├─ Derive sandbox proxy URL (gatewayHost, or host.docker.internal if loopback)
   ├─ Write combined CA bundle → ~/.onecli/ca-bundle.pem
-  ├─ Install skill → ~/.hermes/skills/onecli-gateway/SKILL.md
-  ├─ Skip hook (Hermes ignores it)
+  ├─ Make sure the onecli skill is in ~/.hermes/skills/onecli/ (SKILL.md + its files)
+  ├─ Remove the old onecli-gateway skill, if an older version left one
   ├─ Install + enable plugin (~/.hermes/plugins/onecli-gateway, plugins.enabled)
   ├─ Install CA shim → ~/.onecli/pyca/sitecustomize.py
   ├─ Set HERMES_CA_BUNDLE + TERMINAL_DOCKER_ENV/VOLUMES/EXTRA_ARGS + persist=false
@@ -144,11 +147,14 @@ User: "check my Gmail"
 - `internal/cli/plugin_gateway_hermes.yaml`: valid manifest (`provides_hooks`).
 - `internal/cli/sitecustomize_onecli_ca.py`: new CA-trust shim (embedded).
 - `internal/cli/skill_gateway_fallback.md`: broad description + stub guidance.
+  (Removed since: the one `onecli` skill carries it, see section 1.)
 - `internal/cli/run_test.go`: `agentSpec` table + builder/merge/YAML tests.
 - `go.mod`: `gopkg.in/yaml.v3`.
 
-Server side (onecli-cloud `packages/api`): `GET /v1/skill/gateway` serves the
-broad vs hook-based skill by `agent_framework` (shared/OSS file: sync upstream).
+Server side (onecli-cloud `packages/api`): `GET /v2/skill` and
+`GET /v2/skill/{file}` serve the one skill, with no token. `GET
+/v1/skill/gateway` still serves the old skill by `agent_framework`, for CLIs
+older than the one skill: this CLI no longer calls it.
 
 ## Known limitations / verification
 

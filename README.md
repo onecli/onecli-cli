@@ -389,10 +389,22 @@ agent whose config folder exists in your home: Claude Code, Cursor, Codex,
 Hermes, jcode, OpenCode and OpenClaw. It goes where the agent reads skills:
 `~/.agents/skills` for Codex and `~/.config/opencode/skills` for OpenCode,
 `skills` in the agent's own config folder for the others. No session or
-sign-in is needed. It reads the page the OneCLI API serves, in the
-background, so a command never waits for it. It reads it only over https,
-or over plain http from this computer: an API on another host over plain
-http gets no skill synced, since anyone on the way could change the page.
+sign-in is needed. It reads the page the OneCLI API serves, and the files
+that page names (`run.md`, `placeholders.md`, `writes.md`, `errors.md` and
+`connections.md`, kept beside it), in the background, so a command never
+waits for it. It reads them only over https, or over plain http from this
+computer: an API on another host over plain http gets no skill synced,
+since anyone on the way could change the page. The API is the one your
+agents' calls go to: `ONECLI_API_HOST`, then the API that started the
+session in agent.env, then the one you signed in at.
+
+`onecli run` makes sure the agent it starts has the skill before it starts,
+and a person is told when it could not. An agent onecli does not know gets
+it under `~/.onecli/skills/onecli`, named by `ONECLI_SKILL_PATH`. A run also
+removes the `onecli-gateway` skill older versions installed, once the
+`onecli` skill is there to replace it, and the hook they registered for
+agents that never ran it. Claude Code keeps its hook, which now tells it to
+load the `onecli` skill.
 
 The CLI overwrites a skill file only while it is byte for byte what the CLI
 last wrote there. A file someone else put there stays, also a OneCLI skill

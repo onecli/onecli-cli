@@ -145,4 +145,23 @@ check instead of starting it.
 `.agents/skills/` holds the vetted skills this repo follows (pinned in
 `skills-lock.json`): `cli-for-agents`, `cobra-viper`, `go`, `go-release`
 and the `golang-*` set. `skills/onecli/SKILL.md` is the skill for agents
-that use the CLI.
+that use the CLI, for a person who adds it by hand.
+
+The skill an agent gets on its own is not in this repo: it is the page the
+API serves at `GET /v2/skill`, with the files that page names
+(`GET /v2/skill/{file}`: `run.md`, `placeholders.md`, `writes.md`,
+`errors.md`, `connections.md`). `internal/skill` keeps it in each agent's
+skills folder as `skills/onecli/`, and `onecli run` makes sure it is there
+before the agent starts. There is one skill: `onecli run` installs no
+`onecli-gateway` skill, and removes the one older versions left once the
+`onecli` skill is there to replace it (`internal/cli/run_skill.go`).
+
+`onecli run` still installs a `UserPromptSubmit` hook for Claude Code, the
+one agent that runs it (`internal/cli/run_hook.go`). Under the gateway it
+tells the agent to load the `onecli` skill. Keep it: in live runs of Claude
+Code on a task where a local tool asked for its own Google sign-in, the agent
+loaded the skill in 3 of 9 runs with the description alone and in 9 of 9
+with the hook. Cursor reads Claude Code's hooks only from
+`~/.claude/settings.json`, OpenCode runs plugins, and Codex shows hook
+context in its transcript: a run takes out the hook older versions
+registered for them, and the skill's description does the work there.

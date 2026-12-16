@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -198,5 +199,49 @@ func TestARedirectIsNeverFollowed(t *testing.T) {
 	}
 	if followed {
 		t.Fatal("a redirect was followed")
+	}
+}
+
+// A file of the skill is read with no credential. An API that has no such
+// file (one older than the files) is told apart from one that failed.
+func TestSkillFile(t *testing.T) {
+	t.Parallel()
+	var paths, auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths, auths = append(paths, r.URL.EscapedPath()), append(auths, r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/v2/skill/run.md":
+			_, _ = io.WriteString(w, "# OneCLI: calling APIs\n")
+		case "/v2/skill/writes.md":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":{"code":"internal","message":"busy"}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":"not_found","message":"The skill has no file of that name."}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL)
+	if text, err := c.SkillFile(t.Context(), "run.md"); err != nil || text != "# OneCLI: calling APIs\n" {
+		t.Fatalf("run.md = %q, %v", text, err)
+	}
+	if _, err := c.SkillFile(t.Context(), "errors.md"); !errors.Is(err, ErrNoSkillFile) {
+		t.Fatalf("a file the API lacks: %v", err)
+	}
+	if _, err := c.SkillFile(t.Context(), "writes.md"); err == nil || errors.Is(err, ErrNoSkillFile) {
+		t.Fatalf("a failed read: %v", err)
+	}
+	// A name is one path segment, whatever it holds.
+	if _, err := c.SkillFile(t.Context(), "../skill/run.md"); !errors.Is(err, ErrNoSkillFile) {
+		t.Fatalf("a name with a slash: %v", err)
+	}
+	want := []string{"/v2/skill/run.md", "/v2/skill/errors.md", "/v2/skill/writes.md", "/v2/skill/..%2Fskill%2Frun.md"}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("paths %q, want %q", paths, want)
+	}
+	for _, auth := range auths {
+		if auth != "" {
+			t.Fatalf("a credential was sent: %q", auth)
+		}
 	}
 }

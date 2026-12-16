@@ -289,8 +289,9 @@ type harness struct {
 	// updater is the run's updater; nil acts as a build from source.
 	updater *update.Updater
 	// syncer is what syncs the OneCLI skill for the run; nil syncs nothing
-	// (see skills).
-	syncer *skill.Syncer
+	// (see skills). skillAPIs are the APIs the run asked a syncer for.
+	syncer    *skill.Syncer
+	skillAPIs []string
 
 	stdout, stderr *bytes.Buffer
 	// streams are the last run's streams.
@@ -370,8 +371,10 @@ func (h *harness) newUpdater() (*update.Updater, error) {
 	return h.updater, nil
 }
 
-// newSyncer stands in for the binary's skill sync: h.syncer, or none.
-func (h *harness) newSyncer() (*skill.Syncer, error) {
+// newSyncer stands in for the binary's skill sync: h.syncer, or none. It
+// keeps the API it was asked for.
+func (h *harness) newSyncer(apiHost string) (*skill.Syncer, error) {
+	h.skillAPIs = append(h.skillAPIs, apiHost)
 	if h.syncer == nil {
 		return nil, errors.New("no skill sync in this test")
 	}

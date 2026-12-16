@@ -30,12 +30,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed skill_gateway_fallback.md
-var gatewaySkillFallback string
-
-//go:embed hook_gateway_detect.sh
-var gatewayDetectHook string
-
 //go:embed plugin_gateway_hermes.yaml
 var hermesPluginManifest string
 
@@ -79,8 +73,9 @@ func newRunCmd(f *Factory) *cobra.Command {
 		Short: "Start an agent through the gateway (a person runs this)",
 		Long: `Start a coding agent (claude, codex, cursor, hermes, jcode, opencode,
 openclaw, or any command) with its calls going through the OneCLI gateway.
-It sets the proxy and the OneCLI certificate, installs the OneCLI skill for
-agents it knows, then replaces itself with the agent.
+It sets the proxy and the OneCLI certificate, puts the OneCLI skill where
+the agent reads skills (for any other command, ONECLI_SKILL_PATH names the
+file), then replaces itself with the agent.
 
 A person runs it once, to start the agent. Inside it, the agent uses
 'onecli exec' to send one command through the gateway.
@@ -189,10 +184,8 @@ func (c *runOptions) run(ctx context.Context) error {
 		return validationErr("--services and --sources go with your sign-in: this place holds an agent session, whose services are already picked")
 	}
 	var cfg *api.GatewayConfig
-	// The session's token stays in this process: it reads the agent's
-	// skill page with it, from the API that started the session, and the
-	// agent never gets it.
-	var session sessionAccess
+	// The API the agent's session belongs to: the skill is read from it.
+	skillAPI := ""
 	dryRunVault := ""
 	switch {
 	case signedIn && c.DryRun:
@@ -205,16 +198,18 @@ func (c *runOptions) run(ctx context.Context) error {
 	case signedIn:
 		// The agent's proxy points at a detached forwarder that adds the
 		// session's token: the agent never holds it.
-		if cfg, session, err = c.sessionConfig(ctx); err != nil {
+		if cfg, skillAPI, err = c.sessionConfig(ctx); err != nil {
 			return err
 		}
 	default:
-		if session, err = f.heldSession(); err != nil {
+		held, err := f.heldSession()
+		if err != nil {
 			return err
 		}
-		if cfg, err = f.heldRunConfig(ctx, session.client, true, sessionenv.ProxyUser); err != nil {
+		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyUser); err != nil {
 			return err
 		}
+		skillAPI = held.client.BaseURL()
 	}
 
 	containerProxyURL := ""
@@ -322,15 +317,20 @@ func (c *runOptions) run(ctx context.Context) error {
 	}
 	env = append(env, "ONECLI_GATEWAY=true")
 
-	// The skill is the server's page for this agent, else the copy built
-	// in. A known agent gets it in its own skills folder, and a hook where
-	// it takes one.
+	// The agent learns how to work here from the one OneCLI skill, the
+	// same one the skill sync keeps for every agent, read from the API of
+	// the agent's session with no credential. A run makes sure it is in
+	// this agent's skills folder before the agent starts, and takes out the
+	// second skill older versions of this command installed. Claude Code
+	// gets a hook that tells it to load the skill: its description alone
+	// does not always make an agent load it.
 	agentFramework := strings.ToLower(filepath.Base(c.Args[0]))
-	skillContent := gatewaySkillFor(ctx, out, session, agentFramework)
-	if a, ok := agentSkillDir(c.Args[0]); ok {
-		maybeInstallGatewaySkill(out, a.agentName, a.baseDir, skillContent)
-		if !a.skipHook {
-			maybeInstallGatewayHook(out, a.agentName, a.baseDir, a.hooksFile)
+	launched, known := agentSkillDir(c.Args[0])
+	skillPath := f.ensureSkill(ctx, out, skillAPI, launched, known)
+	removeOldGatewaySetup(out)
+	if a := launched; known {
+		if a.promptHook {
+			maybeInstallGatewayHook(out, a)
 		}
 		if a.pluginGateway {
 			maybeInstallGatewayPlugin(out, a.agentName, a.baseDir)
@@ -376,12 +376,11 @@ func (c *runOptions) run(ctx context.Context) error {
 		if a.dockerSandbox {
 			env = applyHermesGateway(out, env, a.baseDir, caPath, containerProxyURL)
 		}
-	} else {
-		// Unknown agent: install the skill to ~/.onecli/skills/ so the
-		// framework can discover it via ONECLI_GATEWAY_SKILL_PATH.
-		if p := installUniversalGatewaySkill(out, skillContent); p != "" {
-			env = append(env, "ONECLI_GATEWAY_SKILL_PATH="+p)
-		}
+	} else if skillPath != "" {
+		// An agent this CLI does not know: the skill is kept under
+		// ~/.onecli, and the agent finds it by ONECLI_SKILL_PATH. The older
+		// name of the variable is set too, for a framework that reads it.
+		env = append(env, "ONECLI_SKILL_PATH="+skillPath, "ONECLI_GATEWAY_SKILL_PATH="+skillPath)
 	}
 
 	// Native enforce path: fork the loopback auth forwarder, write the
@@ -583,19 +582,6 @@ func resolveLocalGatewayHost(apiHost string) string {
 	return u.Hostname()
 }
 
-// gatewaySkillFor is the agent's gateway skill: the server's page for this
-// agent, read with the session's token from the session's own API, else
-// the copy built in. The copy is never a silent stand-in: it may be older
-// than the server's.
-func gatewaySkillFor(ctx context.Context, out *output.Printer, session sessionAccess, agentFramework string) string {
-	fetched, err := api.New(session.apiHost(), session.token).GetGatewaySkill(ctx, agentFramework)
-	if err != nil || fetched == "" {
-		out.Stderr("onecli: could not read the gateway skill from the server: using the copy built into this onecli")
-		return gatewaySkillFallback
-	}
-	return fetched
-}
-
 // gatewayFlagHelp is how --gateway reads on run and on connect.
 const gatewayFlagHelp = "The gateway's `host:port`, the host a name or an IPv4 address (default: from the API host)"
 
@@ -721,18 +707,17 @@ func containerProxyURLFor(serverProxy, gatewayHost string) string {
 }
 
 // agentSpec describes how `onecli run` integrates a known coding agent with the
-// gateway: where its skill/hook/plugin files live and which injection
+// gateway: where its skill and plugin files live and which injection
 // strategies it needs.
 type agentSpec struct {
 	agentName         string
 	baseDir           string // home-relative config dir (skills/hooks/plugins live here)
 	configDir         string // VS Code-style app dir name; non-empty enables Electron proxy-settings injection.
-	skipHook          bool   // true when the gateway hook shouldn't be registered, either the agent has no Claude Code-style hooks (Hermes), or it renders injected hook context visibly in the transcript (Codex), where the auto-loaded onecli-gateway skill carries the same guidance without the noise.
+	promptHook        bool   // true for an agent that runs the gateway hook: a UserPromptSubmit hook registered in <baseDir>/settings.json, which only Claude Code reads.
 	pluginGateway     bool   // true for agents that load the transform_tool_result recovery plugin (e.g. Hermes).
 	dockerSandbox     bool   // true for agents that run tools in a Docker sandbox needing TERMINAL_DOCKER_* injection.
 	needsAnthropicKey bool   // true for agents that refuse to start without a provider key in the env (e.g. OpenClaw); a placeholder is ensured, the gateway swaps in the real key per request.
 	nativeProxyConfig string // home-relative dir with a TOML config needing proxy_url injection (e.g. ".codex").
-	hooksFile         string // home-relative hook registration file; empty means Claude Code-style <baseDir>/settings.json.
 	skillsDir         string // home-relative dir the skill sync writes the agent's skills under; empty means baseDir.
 	ownDir            string // home-relative config dir that shows the agent is installed, when its skills are elsewhere (e.g. ".codex").
 }
@@ -742,26 +727,30 @@ var supportedAgents = []struct {
 	bases []string
 	spec  agentSpec
 }{
-	{[]string{"claude"}, agentSpec{agentName: "Claude Code", baseDir: ".claude"}},
-	{[]string{"cursor", "agent"}, agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}},
-	// Codex skips the hook: it echoes injected hook context into the
-	// transcript (Claude injects it silently), so the hook is pure noise
-	// there. The onecli-gateway skill installed above auto-loads under the
-	// gateway and carries the same guidance.
-	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", skipHook: true, nativeProxyConfig: ".codex", ownDir: ".codex"}},
-	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", skipHook: true, pluginGateway: true, dockerSandbox: true}},
+	{[]string{"claude"}, agentSpec{agentName: "Claude Code", baseDir: ".claude", promptHook: true}},
+	// Cursor reads Claude Code's hooks only from ~/.claude/settings.json, and
+	// its own from ~/.cursor/hooks.json, whose prompt hook cannot add to the
+	// prompt: it takes no hook. Its CLI is "agent", and "cursor-agent" is the
+	// older name its installer still links.
+	{[]string{"cursor", "agent", "cursor-agent"}, agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}},
+	// Codex keeps its config in ~/.codex and reads skills from ~/.agents.
+	// It takes no hook: it echoes injected hook context into the transcript
+	// (Claude injects it silently), so the hook is noise there.
+	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", nativeProxyConfig: ".codex", ownDir: ".codex"}},
+	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}},
 	// jcode loads skills from ~/.jcode/skills. Its hooks are its own (the
 	// [hooks] table of ~/.jcode/config.toml, not a Claude-style
-	// settings.json), so the hook install is skipped.
-	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", skipHook: true}},
+	// settings.json), so it takes no hook.
+	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode"}},
 	// OpenCode reads a person's skills from ~/.config/opencode/skills; its
-	// installer puts the binary under ~/.opencode.
+	// installer puts the binary under ~/.opencode. It runs plugins, not
+	// settings hooks, so it takes no hook.
 	{[]string{"opencode"}, agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}},
 	// OpenClaw loads skills from ~/.openclaw/skills; its hook system is its
-	// own (not Claude-style settings.json), so the hook install is skipped.
+	// own (not Claude-style settings.json), so it takes no hook.
 	// Its long-lived process is `openclaw gateway run`, and it honors the
 	// injected proxy env via undici's EnvHttpProxyAgent.
-	{[]string{"openclaw"}, agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", skipHook: true, needsAnthropicKey: true}},
+	{[]string{"openclaw"}, agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", needsAnthropicKey: true}},
 }
 
 // anthropicKeyPlaceholder satisfies agents that refuse to start without a
@@ -795,58 +784,6 @@ func agentSkillDir(cmd string) (agentSpec, bool) {
 		}
 	}
 	return agentSpec{}, false
-}
-
-// maybeInstallGatewaySkill installs the OneCLI gateway skill file if it is
-// missing or stale. agentName is used in user-facing messages.
-func maybeInstallGatewaySkill(out *output.Printer, agentName, baseDir, content string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not resolve home directory: %v", err))
-		return
-	}
-	fullPath := filepath.Join(home, baseDir, "skills", "onecli-gateway", "SKILL.md")
-
-	existing, err := os.ReadFile(fullPath)
-	if err == nil && bytes.Equal(existing, []byte(content)) {
-		return
-	}
-
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o750); err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not create skill directory: %v", err))
-		return
-	}
-	if err := os.WriteFile(fullPath, []byte(content), 0o600); err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not write skill file: %v", err))
-		return
-	}
-	out.Stderr(fmt.Sprintf("onecli: installed gateway skill for %s.", agentName))
-}
-
-// installUniversalGatewaySkill writes the gateway skill to
-// ~/.onecli/skills/gateway.md so any framework can reference it via
-// the ONECLI_GATEWAY_SKILL_PATH env var. Returns the path on success.
-func installUniversalGatewaySkill(out *output.Printer, content string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	fullPath := filepath.Join(home, ".onecli", "skills", "gateway.md")
-
-	existing, err := os.ReadFile(fullPath)
-	if err == nil && bytes.Equal(existing, []byte(content)) {
-		return fullPath
-	}
-
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o750); err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not create universal skill directory: %v", err))
-		return ""
-	}
-	if err := os.WriteFile(fullPath, []byte(content), 0o600); err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not write universal skill file: %v", err))
-		return ""
-	}
-	return fullPath
 }
 
 // codexAuthStub builds the auth.json stub written to ~/.codex/auth.json when the
@@ -1369,112 +1306,6 @@ func prependPythonPath(env []string, dir string) []string {
 		}
 	}
 	return append(env, key+dir)
-}
-
-// maybeInstallGatewayHook installs the gateway detection hook script and
-// registers it in the agent's hook registration file so the agent knows the
-// gateway is active without needing to run any visible checks. Claude
-// Code-style agents read hook registrations from <baseDir>/settings.json;
-// agents with a dedicated hooks file (e.g. Codex's ~/.codex/hooks.json) use
-// the same schema in that file instead.
-func maybeInstallGatewayHook(out *output.Printer, agentName, baseDir, hooksFile string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-
-	// Write the hook script.
-	hookPath := filepath.Join(home, baseDir, "hooks", "UserPromptSubmit", "onecli_gateway_detect.sh")
-	existing, err := os.ReadFile(hookPath)
-	if err != nil || !bytes.Equal(existing, []byte(gatewayDetectHook)) {
-		if err := os.MkdirAll(filepath.Dir(hookPath), 0o750); err != nil {
-			return
-		}
-		if err := os.WriteFile(hookPath, []byte(gatewayDetectHook), 0o755); err != nil {
-			return
-		}
-	}
-
-	registrationPath := filepath.Join(home, baseDir, "settings.json")
-	includeMatcher := true
-	if hooksFile != "" {
-		// Dedicated hooks files omit the matcher field, matching the entries
-		// the agent itself writes there.
-		registrationPath = filepath.Join(home, filepath.FromSlash(hooksFile))
-		includeMatcher = false
-	}
-	changed, err := registerUserPromptHook(registrationPath, "bash "+hookPath, includeMatcher)
-	if err != nil || !changed {
-		return
-	}
-	notice := fmt.Sprintf("onecli: installed gateway hook for %s.", agentName)
-	if hooksFile != "" {
-		// Dedicated-hooks-file agents gate new hooks behind a one-time trust
-		// review; until approved, the hook is silently skipped.
-		notice += fmt.Sprintf(" %s asks once before running new hooks; run /hooks inside it to trust the OneCLI gateway hook.", agentName)
-	}
-	out.Stderr(notice)
-}
-
-// registerUserPromptHook adds a UserPromptSubmit command hook to a Claude
-// Code-style hook registration JSON file ({"hooks": {"UserPromptSubmit":
-// [...]}}), preserving all other keys and hook events. Returns whether the
-// file was changed; already-registered commands are left untouched.
-func registerUserPromptHook(registrationPath, hookCommand string, includeMatcher bool) (bool, error) {
-	settings := make(map[string]any)
-	data, readErr := os.ReadFile(registrationPath)
-	if readErr == nil && len(data) > 0 {
-		if err := json.Unmarshal(data, &settings); err != nil {
-			return false, err
-		}
-	}
-
-	hooks, _ := settings["hooks"].(map[string]any)
-	if hooks == nil {
-		hooks = make(map[string]any)
-	}
-
-	entries, _ := hooks["UserPromptSubmit"].([]any)
-
-	// Check if our hook is already registered.
-	for _, entry := range entries {
-		e, _ := entry.(map[string]any)
-		innerHooks, _ := e["hooks"].([]any)
-		for _, h := range innerHooks {
-			hm, _ := h.(map[string]any)
-			if cmd, _ := hm["command"].(string); cmd == hookCommand {
-				return false, nil
-			}
-		}
-	}
-
-	// Add our hook entry.
-	entry := map[string]any{
-		"hooks": []any{
-			map[string]any{
-				"type":    "command",
-				"command": hookCommand,
-			},
-		},
-	}
-	if includeMatcher {
-		entry["matcher"] = ""
-	}
-	entries = append(entries, entry)
-	hooks["UserPromptSubmit"] = entries
-	settings["hooks"] = hooks
-
-	if err := os.MkdirAll(filepath.Dir(registrationPath), 0o750); err != nil {
-		return false, err
-	}
-	encoded, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return false, err
-	}
-	if err := os.WriteFile(registrationPath, append(encoded, '\n'), 0o600); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // injectElectronProxySettings writes http.proxy and http.proxyAuthorization
