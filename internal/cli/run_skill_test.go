@@ -262,6 +262,9 @@ func TestARunRemovesTheOldGatewaySkillAndKeepsTheHook(t *testing.T) {
 	// The old skill for an agent the CLI did not know.
 	universal := filepath.Join(home, ".onecli", "skills", "gateway.md")
 	write(t, universal, oldSkill)
+	// The onecli skill that replaces it, for Claude Code and other agents.
+	write(t, skillFile(home, ".claude", "SKILL.md"), "the onecli skill")
+	write(t, skillFile(home, ".onecli", "SKILL.md"), "the onecli skill")
 
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())
@@ -289,6 +292,33 @@ func TestARunRemovesTheOldGatewaySkillAndKeepsTheHook(t *testing.T) {
 	}
 }
 
+// The old skill stays, and works, until the onecli skill is there to take
+// its place: a run that could not read the new one, or a person who turned
+// the skill sync off, keeps the old setup whole.
+func TestTheOldSkillStaysUntilTheOneSkillReplacesIt(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	script := oldInstall(t, home, ".claude")
+	cursorSkill := filepath.Join(home, ".cursor", "skills", "onecli-gateway", "SKILL.md")
+	write(t, cursorSkill, oldSkill)
+	universal := filepath.Join(home, ".onecli", "skills", "gateway.md")
+	write(t, universal, oldSkill)
+
+	f := h.factory()
+	removeOldGatewaySetup(f.Printer())
+	for _, kept := range []string{filepath.Join(home, ".claude", "skills", "onecli-gateway", "SKILL.md"), cursorSkill, universal} {
+		if !exists(kept) {
+			t.Errorf("%s went with no onecli skill to replace it", kept)
+		}
+	}
+	if data, _ := os.ReadFile(script); string(data) != oldHook {
+		t.Fatalf("Claude Code's old script was written over: %q", data)
+	}
+	if h.stderr.Len() != 0 {
+		t.Fatalf("stderr %q", h.stderr)
+	}
+}
+
 // An old hook script that cannot be written again still sends Claude Code
 // to the old skill, so that skill stays, and a person is told.
 func TestAnOldHookScriptThatCannotBeWrittenKeepsTheOldSkill(t *testing.T) {
@@ -301,6 +331,7 @@ func TestAnOldHookScriptThatCannotBeWrittenKeepsTheOldSkill(t *testing.T) {
 	if err := os.Chmod(script, 0o500); err != nil {
 		t.Fatal(err)
 	}
+	write(t, skillFile(home, ".claude", "SKILL.md"), "the onecli skill")
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())
 	if !exists(filepath.Join(home, ".claude", "skills", "onecli-gateway", "SKILL.md")) {
@@ -322,17 +353,17 @@ func TestAnAgentWithNoHookLosesTheOldOne(t *testing.T) {
 		other = `"Stop":[{"hooks":[{"type":"command","command":"bash done.sh"}]}]`
 	)
 	for _, tc := range []struct {
-		name, agent, baseDir, settings, before, after string
+		name, agent, baseDir, skills, settings, before, after string
 	}{
-		{"Cursor", "Cursor", ".cursor", ".cursor/settings.json",
+		{"Cursor", "Cursor", ".cursor", ".cursor", ".cursor/settings.json",
 			`{"theme":"dark","hooks":{"UserPromptSubmit":[` + ours + `]}}`, `{"theme":"dark"}`},
-		{"OpenCode", "OpenCode", ".opencode", ".opencode/settings.json",
+		{"OpenCode", "OpenCode", ".opencode", ".config/opencode", ".opencode/settings.json",
 			`{"hooks":{"UserPromptSubmit":[` + ours + `],` + other + `}}`, `{"hooks":{` + other + `}}`},
 		// Codex had its hook in ~/.codex/hooks.json, and the script and the
 		// skill under ~/.agents.
-		{"Codex", "Codex", ".agents", ".codex/hooks.json",
+		{"Codex", "Codex", ".agents", ".agents", ".codex/hooks.json",
 			`{"hooks":{"UserPromptSubmit":[` + ours + `]}}`, `{}`},
-		{"Codex beside a hook of theirs", "Codex", ".agents", ".codex/hooks.json",
+		{"Codex beside a hook of theirs", "Codex", ".agents", ".agents", ".codex/hooks.json",
 			`{"hooks":{"UserPromptSubmit":[{"hooks":[` + mine + `,{"type":"command","command":OLD}]}]}}`,
 			`{"hooks":{"UserPromptSubmit":[{"hooks":[` + mine + `]}]}}`},
 	} {
@@ -340,6 +371,7 @@ func TestAnAgentWithNoHookLosesTheOldOne(t *testing.T) {
 			home, _ := sessionHome(t)
 			h := newHarness(t)
 			script := oldInstall(t, home, tc.baseDir)
+			write(t, skillFile(home, filepath.FromSlash(tc.skills), "SKILL.md"), "the onecli skill")
 			settings := filepath.Join(home, filepath.FromSlash(tc.settings))
 			write(t, settings, strings.ReplaceAll(tc.before, "OLD", string(mustJSON(t, "bash "+script))))
 			f := h.factory()
@@ -380,6 +412,7 @@ func TestRemovingLeavesWhatIsNotOnecli(t *testing.T) {
 	kept := filepath.Join(home, ".cursor", "skills", "onecli-gateway", "notes.md")
 	write(t, filepath.Join(home, ".cursor", "skills", "onecli-gateway", "SKILL.md"), oldSkill)
 	write(t, kept, "mine")
+	write(t, skillFile(home, ".cursor", "SKILL.md"), "the onecli skill")
 
 	f := h.factory()
 	removeOldGatewaySetup(f.Printer())

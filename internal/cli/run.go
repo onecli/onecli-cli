@@ -330,7 +330,7 @@ func (c *runOptions) run(ctx context.Context) error {
 	removeOldGatewaySetup(out)
 	if a := launched; known {
 		if a.promptHook {
-			maybeInstallGatewayHook(out, a.agentName, a.baseDir)
+			maybeInstallGatewayHook(out, a)
 		}
 		if a.pluginGateway {
 			maybeInstallGatewayPlugin(out, a.agentName, a.baseDir)

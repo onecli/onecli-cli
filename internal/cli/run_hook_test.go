@@ -32,10 +32,11 @@ func TestARunInstallsTheHookForAnAgentThatTakesOne(t *testing.T) {
 	if err := os.Chmod(settings, 0o640); err != nil {
 		t.Fatal(err)
 	}
+	write(t, skillFile(home, ".claude", "SKILL.md"), "the onecli skill")
 
 	f := h.factory()
 	a := specOf(t, "claude")
-	maybeInstallGatewayHook(f.Printer(), a.agentName, a.baseDir)
+	maybeInstallGatewayHook(f.Printer(), a)
 
 	script := hookScriptPath(home, ".claude")
 	if data, err := os.ReadFile(script); err != nil || string(data) != gatewayDetectHook {
@@ -71,10 +72,27 @@ func TestARunInstallsTheHookForAnAgentThatTakesOne(t *testing.T) {
 	}
 
 	f = h.factory()
-	maybeInstallGatewayHook(f.Printer(), a.agentName, a.baseDir)
+	maybeInstallGatewayHook(f.Printer(), a)
 	after, _ := os.ReadFile(settings)
 	if h.stderr.Len() != 0 || !bytes.Equal(data, after) {
 		t.Fatalf("a second run: stderr %q", h.stderr)
+	}
+}
+
+// The hook tells the agent to load the onecli skill, so a run that could
+// not put the skill in place installs no hook, and leaves an old script,
+// which names the old skill, as it is.
+func TestNoHookWithoutTheSkillItNames(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	script := oldInstall(t, home, ".claude")
+	f := h.factory()
+	maybeInstallGatewayHook(f.Printer(), specOf(t, "claude"))
+	if data, _ := os.ReadFile(script); string(data) != oldHook {
+		t.Fatalf("the old script was written over: %q", data)
+	}
+	if exists(filepath.Join(home, ".claude", "settings.json")) || h.stderr.Len() != 0 {
+		t.Fatalf("a hook was registered: stderr %q", h.stderr)
 	}
 }
 
@@ -143,11 +161,29 @@ func TestRegisterUserPromptHookKeepsTheOtherHooks(t *testing.T) {
 	}
 }
 
+// What a run does not change is written back as it was written, deep in
+// the file too: a number of any size, and "<", ">" and "&" in a command.
+func TestRegisterUserPromptHookKeepsWhatItDoesNotChange(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "settings.json")
+	write(t, path, `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a < b && c > d","timeout":12345678901234567890}]}]}}`)
+	if changed, err := registerUserPromptHook(path, "bash detect.sh"); err != nil || !changed {
+		t.Fatalf("changed %v, %v", changed, err)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{`"a < b && c > d"`, `"timeout": 12345678901234567890`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("settings lost %s:\n%s", want, data)
+		}
+	}
+}
+
 // Settings that are not one JSON object (comments, say, or something after
-// it) are left as they are.
+// it), or whose hooks are not where a settings file keeps them, are left as
+// they are: written back, what is there would be lost.
 func TestRegisterUserPromptHookLeavesSettingsThatAreNotJSON(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{"{\n  // mine\n}\n", "{}\n// mine\n", "{} {}\n", "[]\n"} {
+	for _, text := range []string{"{\n  // mine\n}\n", "{}\n// mine\n", "{} {}\n", "[]\n", `{"hooks":"mine"}`, `{"hooks":{"UserPromptSubmit":{"mine":true}}}`} {
 		path := filepath.Join(t.TempDir(), "settings.json")
 		write(t, path, text)
 		if changed, err := registerUserPromptHook(path, "bash detect.sh"); err == nil || changed {
@@ -181,8 +217,9 @@ func TestARunSaysWhenItCannotRegisterTheHook(t *testing.T) {
 	h := newHarness(t)
 	settings := filepath.Join(home, ".claude", "settings.json")
 	write(t, settings, "{\n  // mine\n}\n")
+	write(t, skillFile(home, ".claude", "SKILL.md"), "the onecli skill")
 	f := h.factory()
-	maybeInstallGatewayHook(f.Printer(), "Claude Code", ".claude")
+	maybeInstallGatewayHook(f.Printer(), specOf(t, "claude"))
 	if got := h.stderr.String(); !strings.Contains(got, "could not register the gateway hook in "+settings) || !strings.Contains(got, "Claude Code may not load the onecli skill") {
 		t.Fatalf("stderr %q", got)
 	}
@@ -198,8 +235,9 @@ func TestARunSaysWhenItCannotWriteTheHook(t *testing.T) {
 	h := newHarness(t)
 	// A file where the hooks folder would be.
 	write(t, filepath.Join(home, ".claude", "hooks"), "mine")
+	write(t, skillFile(home, ".claude", "SKILL.md"), "the onecli skill")
 	f := h.factory()
-	maybeInstallGatewayHook(f.Printer(), "Claude Code", ".claude")
+	maybeInstallGatewayHook(f.Printer(), specOf(t, "claude"))
 	if got := h.stderr.String(); !strings.Contains(got, "could not write the gateway hook to "+hookScriptPath(home, ".claude")) || !strings.Contains(got, "Claude Code may not load the onecli skill") {
 		t.Fatalf("stderr %q", got)
 	}

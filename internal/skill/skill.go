@@ -40,6 +40,10 @@ const (
 	// claimTTL is how long a claimed sync may run before another run takes
 	// it over: longer than syncTimeout.
 	claimTTL = 5 * time.Minute
+	// fileWorkTime is the part of a sync's time kept for its file work:
+	// waiting for the lock on the skill files, and writing them and the
+	// stamp.
+	fileWorkTime = time.Second
 )
 
 // maxPageBytes is the largest page that is written. The page is a few
@@ -253,17 +257,23 @@ func (s *Syncer) Ensure(ctx context.Context, a Agent) (string, error) {
 // writes while it holds the lock on the skill files: the stamp is read,
 // the files written and the stamp written again in one step, so of two
 // syncs at once (a run's and the background one) neither loses what the
-// other wrote, or takes a file the other wrote for someone else's. The
-// lock is held for file work alone, so it is waited for even when the
-// reads ran out of time: the stamp still keeps the try.
+// other wrote, or takes a file the other wrote for someone else's.
+//
+// It ends within ctx's time. The reads stop fileWorkTime before that time
+// is up, so a sync whose reads ran out of time still keeps the try (a run
+// on an API that does not answer then waits for it once an hour, not on
+// every start); the wait for the lock ends with the time itself.
 func (s *Syncer) sync(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
-	page, files, fetchErr := s.fetch(ctx)
+	deadline, _ := ctx.Deadline()
+	reads, stopReads := context.WithDeadline(ctx, deadline.Add(-fileWorkTime))
+	page, files, fetchErr := s.fetch(reads)
+	stopReads()
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return errors.Join(fetchErr, err)
 	}
-	release, err := filelock.Acquire(filepath.Join(s.Dir, filesLock))
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.Dir, filesLock))
 	if err != nil {
 		return errors.Join(fetchErr, err)
 	}

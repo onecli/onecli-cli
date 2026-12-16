@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 )
 
 type clock struct{ now time.Time }
@@ -915,6 +917,60 @@ func TestSyncsAtOnceKeepEveryFileTheyWrite(t *testing.T) {
 		if data, err := os.ReadFile(Path(s.Home, dir)); err != nil || string(data) != Document("# OneCLI for agents\n") {
 			t.Errorf("%s was not updated after syncs at once: %q, %v", dir, data, err)
 		}
+	}
+}
+
+// A sync waits for the lock on the skill files only within its time, so a
+// run starts its agent on time even while another sync holds the files.
+func TestASyncWaitsForTheFilesOnlyWithinItsTime(t *testing.T) {
+	t.Parallel()
+	s, _ := syncing(t)
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := filelock.Acquire(filepath.Join(s.Dir, filesLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*fileWorkTime)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Ensure(ctx, Agent{Name: "jcode", Dir: ".jcode"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("ensure: %v, want its time to run out", err)
+		}
+	case <-time.After(10 * fileWorkTime):
+		t.Fatal("the sync waited for the lock past its time")
+	}
+	if _, err := os.Stat(Path(s.Home, ".jcode")); !os.IsNotExist(err) {
+		t.Fatal("a skill file was written without the lock")
+	}
+}
+
+// The reads stop before the sync's time is up, so a sync whose reads ran
+// out of time still keeps its try, and the next run does not wait again.
+func TestAReadThatRunsOutOfTimeStillKeepsTheTry(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	agentDir(t, s, ".jcode")
+	s.Fetch = func(ctx context.Context) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*fileWorkTime)
+	defer cancel()
+	if err := s.sync(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sync: %v, want the reads' time to run out", err)
+	}
+	if st := s.readStamp(); !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
+		t.Fatalf("stamp after reads that ran out of time: %+v", st)
 	}
 }
 

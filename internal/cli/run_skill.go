@@ -84,13 +84,17 @@ const (
 // script by its own first lines, and a hook entry whose command runs that
 // script. Everything else in a settings file stays.
 //
+// The old skill goes only from an agent whose onecli skill is in its skills
+// folder (see hasOneSkill): an agent with no new skill (it could not be
+// read, or the skill sync is off) keeps the old one, which still works.
+//
 // The hook follows the agent. One that takes the hook (Claude Code) keeps
-// its entry, and a script of an older version is written again here,
-// whatever agent this run starts: the old script told the agent to load
+// its entry, and a script of an older version is written again here once
+// the onecli skill is there for it: the old script told the agent to load
 // the skill this removes, so when it cannot be written again the old skill
 // stays too. An agent that takes no hook (Cursor, OpenCode and Codex once
-// had one) loses the entry and then the script: an entry left pointing at
-// a missing script would fail on every prompt.
+// had one) loses the entry and then the script, whatever skill it has: an
+// entry left pointing at a missing script would fail on every prompt.
 func removeOldGatewaySetup(out *output.Printer) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -99,16 +103,18 @@ func removeOldGatewaySetup(out *output.Printer) {
 	var cleaned []string
 	for _, known := range supportedAgents {
 		a := known.spec
-		did, keepSkill := false, false
-		if a.promptHook {
+		replaced := hasOneSkill(home, a.syncedSkillsDir())
+		did, keepSkill := false, !replaced
+		switch {
+		case !a.promptHook:
+			did = removeOldHook(out, home, a)
+		case replaced:
 			script := hookScriptPath(home, a.baseDir)
 			if err := refreshOwned(script, hookMark, gatewayDetectHook); err != nil {
 				keepSkill = true
 				out.Stderr(fmt.Sprintf("onecli: could not write %s's hook script again (%v), so its old %s skill stays.",
 					a.agentName, err, oldSkillName))
 			}
-		} else {
-			did = removeOldHook(out, home, a)
 		}
 		if !keepSkill && removeOwned(filepath.Join(home, a.baseDir, "skills", oldSkillName, "SKILL.md"), oldSkillMark, 1) {
 			did = true
@@ -117,11 +123,20 @@ func removeOldGatewaySetup(out *output.Printer) {
 			cleaned = append(cleaned, a.agentName)
 		}
 	}
-	removeOwned(filepath.Join(home, filepath.FromSlash(oldUniversalSkill)), oldSkillMark, 1)
+	if hasOneSkill(home, otherAgents.Dir) {
+		removeOwned(filepath.Join(home, filepath.FromSlash(oldUniversalSkill)), oldSkillMark, 1)
+	}
 	if len(cleaned) > 0 {
 		out.Stderr(fmt.Sprintf("onecli: removed the old %s setup from %s: the onecli skill replaces it.",
 			oldSkillName, strings.Join(cleaned, ", ")))
 	}
+}
+
+// hasOneSkill reports whether the onecli skill is in the skills folder in
+// dir, under home, whoever put it there.
+func hasOneSkill(home, dir string) bool {
+	fi, err := os.Stat(skill.Path(home, dir))
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // removeOldHook takes the hook an older version registered out of the
