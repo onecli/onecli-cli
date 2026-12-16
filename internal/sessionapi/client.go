@@ -315,6 +315,9 @@ type Self struct {
 	Vault     IDName  `json:"vault"`
 	ExpiresAt *string `json:"expiresAt"`
 	Gateway   Gateway `json:"gateway"`
+	// ApproveURL is the page where the session's person approves or denies
+	// a call the gateway holds. An older API sends none.
+	ApproveURL string `json:"approveUrl"`
 }
 
 // IDName is an id and a name.
@@ -398,6 +401,10 @@ type Check struct {
 	// Code is the error code the real call would be refused with, when a
 	// usage limit refuses it (for example limit_used_up).
 	Code *string `json:"code,omitempty"`
+	// ApproveURL is the page where the session's person answers this call,
+	// when the decision is needs_approval. It is nil for any other
+	// decision, and from an older API.
+	ApproveURL *string `json:"approveUrl,omitempty"`
 }
 
 // IDRef names a thing by id.

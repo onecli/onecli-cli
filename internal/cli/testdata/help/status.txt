@@ -5,6 +5,9 @@ Signed in with 'onecli login' and no session token here (or with
 --vault or ONECLI_VAULT), it shows the session your sign-in uses
 and until when.
 
+approve_url is the page where your person approves or denies a call the
+gateway holds.
+
 After 'onecli signup' it also shows how the account stands: unclaimed
 with the claim link and the code for your person, opened once they
 opened the link, or claimed, by whom, and each service you asked for as

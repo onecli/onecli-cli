@@ -120,6 +120,42 @@ func TestSessionCallsUseTheV2Routes(t *testing.T) {
 	}
 }
 
+// The approve link is read from both answers. An older API sends none, and
+// a check that is not held answers null.
+func TestApproveURLIsDecoded(t *testing.T) {
+	const link = "https://app.example.com/v/vlt_1?session=ses_1"
+	const me, check = "GET /v2/agent-sessions/me", "POST /v2/agent-sessions/me/check"
+	for _, tt := range []struct {
+		name, me, check string
+		self            string
+		held            *string
+	}{
+		{name: "sent", me: `{"id":"ses_1","approveUrl":"` + link + `"}`,
+			check: `{"decision":"needs_approval","reason":"","approveUrl":"` + link + `"}`, self: link, held: new(link)},
+		{name: "null for a call that is not held", me: `{"id":"ses_1","approveUrl":"` + link + `"}`,
+			check: `{"decision":"allowed","reason":"","approveUrl":null}`, self: link},
+		{name: "an older API sends none", me: `{"id":"ses_1"}`, check: `{"decision":"needs_approval","reason":""}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := recorder(t, map[string]string{me: tt.me, check: tt.check})
+			self, err := c.Me(t.Context(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if self.ApproveURL != tt.self {
+				t.Errorf("Self.ApproveURL = %q, want %q", self.ApproveURL, tt.self)
+			}
+			got, err := c.CheckCall(t.Context(), token, CheckRequest{Method: "GET", URL: "https://a.example/x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.ApproveURL == nil) != (tt.held == nil) || (tt.held != nil && *got.ApproveURL != *tt.held) {
+				t.Errorf("Check.ApproveURL = %v, want %v", got.ApproveURL, tt.held)
+			}
+		})
+	}
+}
+
 // An agent session request is started and polled with no bearer: the poll
 // token goes in the body. The answer that ends the wait carries the
 // session's token.
