@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.18.0](https://github.com/onecli/onecli-cli/compare/v3.17.0...v3.18.0) (2026-12-16)
+
+
+### Features
+
+* git and gh work through the gateway, and check --service-id ([#192](https://github.com/onecli/onecli-cli/issues/192)) ([d39f839](https://github.com/onecli/onecli-cli/commit/d39f8397c36a14bf35bdcf5b166beed60a091dca))
+
 ## [3.17.0](https://github.com/onecli/onecli-cli/compare/v3.16.0...v3.17.0) (2026-12-15)
 
 
