@@ -319,13 +319,15 @@ func (s *Syncer) fetch(ctx context.Context) (string, []file, error) {
 			if name != "" && errors.Is(err, ErrNoFile) {
 				return
 			}
-			if err == nil {
-				err = checkPage(text)
+			if name == "" {
+				name = "the skill page"
 			}
 			if err != nil {
-				if name != "" {
-					err = fmt.Errorf("%s: %w", name, err)
-				}
+				err = fmt.Errorf("%s: %w", name, err)
+			} else {
+				err = checkText(name, text)
+			}
+			if err != nil {
 				stop(err)
 				return
 			}
@@ -349,28 +351,29 @@ func (s *Syncer) fetch(ctx context.Context) (string, []file, error) {
 	return *page, files, nil
 }
 
-// checkPage refuses a page that must not become a skill file. An agent
-// follows what the file says, so the page is untrusted input: it must be
-// text, of a size a skill has, with nothing hidden in it. Hidden is a
-// control character, and a format character (Unicode Cf): one that shows
-// as nothing, such as a zero-width space, a direction override or a tag
-// character, which a model reads and a person reviewing the file does not
-// see.
-func checkPage(page string) error {
+// checkText refuses a text that must not become a skill file: the page or
+// a file beside it. An agent follows what the file says, so the text is
+// untrusted input: it must be text, of a size a skill has, with nothing
+// hidden in it. Hidden is a control character, and a format character
+// (Unicode Cf): one that shows as nothing, such as a zero-width space, a
+// direction override or a tag character, which a model reads and a person
+// reviewing the file does not see. name is how the text is named in the
+// error.
+func checkText(name, text string) error {
 	switch {
-	case strings.TrimSpace(page) == "":
-		return errors.New("the skill page is empty")
-	case len(page) > maxPageBytes:
-		return fmt.Errorf("the skill page is larger than %d KB", maxPageBytes>>10)
-	case !utf8.ValidString(page):
-		return errors.New("the skill page is not UTF-8 text")
+	case strings.TrimSpace(text) == "":
+		return fmt.Errorf("%s is empty", name)
+	case len(text) > maxPageBytes:
+		return fmt.Errorf("%s is larger than %d KB", name, maxPageBytes>>10)
+	case !utf8.ValidString(text):
+		return fmt.Errorf("%s is not UTF-8 text", name)
 	}
-	for _, r := range page {
+	for _, r := range text {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return fmt.Errorf("the skill page holds a control character (U+%04X)", r)
+			return fmt.Errorf("%s holds a control character (U+%04X)", name, r)
 		}
 		if unicode.Is(unicode.Cf, r) {
-			return fmt.Errorf("the skill page holds an invisible character (U+%04X)", r)
+			return fmt.Errorf("%s holds an invisible character (U+%04X)", name, r)
 		}
 	}
 	return nil

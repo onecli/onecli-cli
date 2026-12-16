@@ -476,8 +476,7 @@ var ErrNoSkillFile = errors.New("the skill has no file of that name")
 // /v2/skill/{name}, markdown.
 func (c *Client) SkillFile(ctx context.Context, name string) (string, error) {
 	text, err := c.skillText(ctx, "/v2/skill/"+url.PathEscape(name))
-	var refused *Error
-	if errors.As(err, &refused) && refused.StatusCode == http.StatusNotFound {
+	if refused, ok := errors.AsType[*Error](err); ok && refused.StatusCode == http.StatusNotFound {
 		return "", ErrNoSkillFile
 	}
 	return text, err

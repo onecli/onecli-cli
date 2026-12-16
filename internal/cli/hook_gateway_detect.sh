@@ -1,7 +1,7 @@
 #!/bin/bash
-# OneCLI gateway detection hook (UserPromptSubmit) for Claude Code-style agents.
+# OneCLI gateway detection hook (UserPromptSubmit) for Claude Code.
 # Injected by `onecli run`: outputs context only when the gateway proxy is
-# active, using the JSON hook-output envelope these agents accept.
+# active, using the JSON hook-output envelope Claude Code accepts.
 if [ "$ONECLI_GATEWAY" = "true" ]; then
   cat <<'EOF'
 {"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"OneCLI gateway active: load the onecli skill before any external service or API call. Use direct HTTP (curl); never MCP auth flows or browser automation."}}

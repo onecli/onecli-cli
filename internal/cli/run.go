@@ -730,8 +730,9 @@ var supportedAgents = []struct {
 	{[]string{"claude"}, agentSpec{agentName: "Claude Code", baseDir: ".claude", promptHook: true}},
 	// Cursor reads Claude Code's hooks only from ~/.claude/settings.json, and
 	// its own from ~/.cursor/hooks.json, whose prompt hook cannot add to the
-	// prompt: it takes no hook.
-	{[]string{"cursor", "agent"}, agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}},
+	// prompt: it takes no hook. Its CLI is "agent", and "cursor-agent" is the
+	// older name its installer still links.
+	{[]string{"cursor", "agent", "cursor-agent"}, agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}},
 	// Codex keeps its config in ~/.codex and reads skills from ~/.agents.
 	// It takes no hook: it echoes injected hook context into the transcript
 	// (Claude injects it silently), so the hook is noise there.

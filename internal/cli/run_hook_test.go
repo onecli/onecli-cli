@@ -191,6 +191,23 @@ func TestARunSaysWhenItCannotRegisterTheHook(t *testing.T) {
 	}
 }
 
+// A run that cannot write the hook script says so, and registers nothing:
+// an entry that runs no script would fail on every prompt.
+func TestARunSaysWhenItCannotWriteTheHook(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	// A file where the hooks folder would be.
+	write(t, filepath.Join(home, ".claude", "hooks"), "mine")
+	f := h.factory()
+	maybeInstallGatewayHook(f.Printer(), "Claude Code", ".claude")
+	if got := h.stderr.String(); !strings.Contains(got, "could not write the gateway hook to "+hookScriptPath(home, ".claude")) || !strings.Contains(got, "Claude Code may not load the onecli skill") {
+		t.Fatalf("stderr %q", got)
+	}
+	if exists(filepath.Join(home, ".claude", "settings.json")) {
+		t.Fatal("the hook was registered with no script")
+	}
+}
+
 // The script says something only under the gateway, in the envelope the
 // agents read.
 func TestTheHookScriptSpeaksOnlyUnderTheGateway(t *testing.T) {
@@ -236,7 +253,7 @@ func TestRunInstallsTheHookOnlyForAnAgentThatTakesOne(t *testing.T) {
 	// A run looks its command up before anything else, so the agents are
 	// here as programs that do nothing: the test must not pass only on a
 	// computer that has them installed.
-	others := map[string]string{"codex": ".agents", "cursor": ".cursor", "agent": ".cursor", "opencode": ".opencode"}
+	others := map[string]string{"codex": ".agents", "cursor": ".cursor", "agent": ".cursor", "cursor-agent": ".cursor", "opencode": ".opencode"}
 	bin := t.TempDir()
 	for _, name := range append(slices.Sorted(maps.Keys(others)), "claude") {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"), 0o700); err != nil {

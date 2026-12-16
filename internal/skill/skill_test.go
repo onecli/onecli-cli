@@ -431,7 +431,7 @@ func TestSyncRefusesAPageThatIsNotPlainText(t *testing.T) {
 func TestSkillAllowsNewlineTabAndUTF8(t *testing.T) {
 	t.Parallel()
 	for _, page := range []string{"# APIs\n\tCall an API.\n", "A person's café: 日本語", strings.Repeat("x", maxPageBytes)} {
-		if err := checkPage(page); err != nil {
+		if err := checkText("the page", page); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -712,7 +712,7 @@ func TestAFileThatFailsWritesNothing(t *testing.T) {
 			agentDir(t, s, ".jcode")
 			s.FetchFile = fetch
 			start := time.Now()
-			if err := s.Sync(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "writes.md: ") {
+			if err := s.Sync(t.Context()); err == nil || !strings.HasPrefix(err.Error(), "writes.md") {
 				t.Fatalf("sync: %v, want a failure that names writes.md", err)
 			}
 			if took := time.Since(start); took > syncTimeout/2 {

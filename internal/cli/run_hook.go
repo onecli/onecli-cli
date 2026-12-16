@@ -55,10 +55,13 @@ func maybeInstallGatewayHook(out *output.Printer, agentName, baseDir string) {
 	hookPath := hookScriptPath(home, baseDir)
 	existing, err := os.ReadFile(hookPath) //nolint:gosec // a fixed path under the home folder
 	if err != nil || !bytes.Equal(existing, []byte(gatewayDetectHook)) {
-		if err := os.MkdirAll(filepath.Dir(hookPath), 0o750); err != nil {
-			return
+		err := os.MkdirAll(filepath.Dir(hookPath), 0o750)
+		if err == nil {
+			err = os.WriteFile(hookPath, []byte(gatewayDetectHook), 0o755) //nolint:gosec // a script the agent runs
 		}
-		if err := os.WriteFile(hookPath, []byte(gatewayDetectHook), 0o755); err != nil { //nolint:gosec // a script the agent runs
+		if err != nil {
+			out.Stderr(fmt.Sprintf("onecli: could not write the gateway hook to %s (%v), so %s may not load the onecli skill on its own.",
+				hookPath, err, agentName))
 			return
 		}
 	}
