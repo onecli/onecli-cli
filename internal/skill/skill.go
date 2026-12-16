@@ -434,7 +434,7 @@ func (s *Syncer) installFor(a Agent, doc []byte, files []file, own map[string]st
 	for _, name := range Files {
 		var did bool
 		var err error
-		if i := indexOf(files, name); i >= 0 {
+		if i := slices.IndexFunc(files, func(f file) bool { return f.name == name }); i >= 0 {
 			did, err = put(dir, name, key(name), files[i].text, own)
 		} else {
 			err = drop(dir, name, key(name), own)
@@ -500,16 +500,6 @@ func drop(dir, name, key string, own map[string]string) error {
 	}
 	delete(own, key)
 	return nil
-}
-
-// indexOf is where the file called name is in files, or -1.
-func indexOf(files []file, name string) int {
-	for i, f := range files {
-		if f.name == name {
-			return i
-		}
-	}
-	return -1
 }
 
 // hashOf is the SHA-256 of data, in hex.
