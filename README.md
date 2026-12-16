@@ -401,9 +401,10 @@ session in agent.env, then the one you signed in at.
 `onecli run` makes sure the agent it starts has the skill before it starts,
 and a person is told when it could not. An agent onecli does not know gets
 it under `~/.onecli/skills/onecli`, named by `ONECLI_SKILL_PATH`. A run also
-removes the `onecli-gateway` skill older versions installed, and the hook
-they registered for agents that never ran it. Claude Code keeps its hook,
-which now tells it to load the `onecli` skill.
+removes the `onecli-gateway` skill older versions installed, once the
+`onecli` skill is there to replace it, and the hook they registered for
+agents that never ran it. Claude Code keeps its hook, which now tells it to
+load the `onecli` skill.
 
 The CLI overwrites a skill file only while it is byte for byte what the CLI
 last wrote there. A file someone else put there stays, also a OneCLI skill

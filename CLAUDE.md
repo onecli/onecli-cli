@@ -153,8 +153,8 @@ API serves at `GET /v2/skill`, with the files that page names
 `errors.md`, `connections.md`). `internal/skill` keeps it in each agent's
 skills folder as `skills/onecli/`, and `onecli run` makes sure it is there
 before the agent starts. There is one skill: `onecli run` installs no
-`onecli-gateway` skill, and removes the one older versions left
-(`internal/cli/run_skill.go`).
+`onecli-gateway` skill, and removes the one older versions left once the
+`onecli` skill is there to replace it (`internal/cli/run_skill.go`).
 
 `onecli run` still installs a `UserPromptSubmit` hook for Claude Code, the
 one agent that runs it (`internal/cli/run_hook.go`). Under the gateway it
