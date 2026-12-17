@@ -817,8 +817,10 @@ func holdingAPI(t *testing.T, h *harness) (seen string) {
 }
 
 // waitsFor is a command that prints to stdout, waits for the file $1 and
-// ends with 7. It writes nothing to stderr.
-var waitsFor = []string{"sh", "-c", `echo out; while [ ! -e "$1" ]; do sleep 0.01; done; exit 7`, "sh"}
+// ends with 7. It writes nothing to stderr. It gives up after about ten
+// seconds, so a watcher that never asks fails its test with what was not
+// said, instead of hanging it until the run's own timeout.
+var waitsFor = []string{"sh", "-c", `echo out; n=0; while [ ! -e "$1" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done; exit 7`, "sh"}
 
 // personAtAMac makes the next runs of h those of a person at a macOS
 // computer, whatever runs the tests.
