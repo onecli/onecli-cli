@@ -1,6 +1,7 @@
 Manage the password managers connected to a vault: 1Password and Bitwarden.
 A key of the vault reads its value from an item of one ('onecli vaults
-services add --from'), so the value stays in the password manager.
+services add --from'): the key holds a reference, and the gateway reads
+the value from the password manager when a call needs it.
 
 Usage:
   onecli vaults sources <command> [flags]

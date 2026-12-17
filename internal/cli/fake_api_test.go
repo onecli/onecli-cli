@@ -685,15 +685,13 @@ func (h *harness) mustNotContain(secrets ...string) {
 // fakeServiceSource is the source a written key answers with: the one the
 // body sent, as the API echoes it.
 func fakeServiceSource(b map[string]any) *api.ServiceSource {
-	src, ok := b["source"].(map[string]any)
-	if !ok {
+	raw, err := json.Marshal(b["source"])
+	if err != nil {
 		return nil
 	}
-	out := &api.ServiceSource{Provider: src["provider"].(string), Ref: src["ref"].(string)}
-	if l, ok := src["label"].([]any); ok {
-		for _, x := range l {
-			out.Label = append(out.Label, x.(string))
-		}
+	var src *api.ServiceSource
+	if json.Unmarshal(raw, &src) != nil {
+		return nil
 	}
-	return out
+	return src
 }

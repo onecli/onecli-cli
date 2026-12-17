@@ -82,8 +82,10 @@ type Injection struct {
 const Hidden = "[hidden]"
 
 // Redacted is the service as it may be shown: the value replaced by Hidden.
+// With a source and no value there is nothing to hide, and nothing is
+// shown in its place: any value at all is hidden.
 func (n NewService) Redacted() NewService {
-	if n.Source == nil {
+	if n.Source == nil || n.Value != "" {
 		n.Value = Hidden
 	}
 	return n
@@ -146,7 +148,7 @@ type ServiceValue struct {
 
 // Redacted is the new value as it may be shown: the value replaced by Hidden.
 func (v ServiceValue) Redacted() ServiceValue {
-	if v.Source == nil {
+	if v.Source == nil || v.Value != "" {
 		v.Value = Hidden
 	}
 	return v

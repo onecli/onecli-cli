@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
@@ -35,6 +36,7 @@ func TestServicesAddFromAPasswordManager(t *testing.T) {
 			h.in = canary
 			h.ok(append([]string{"vaults", "services", "add", "--vault", "Team", "--name", "S", "--host", "h.com"}, tc.args...)...)
 			h.mustNotContain(canary)
+			stdinUnread(t, h, canary)
 			adds := h.api.callsTo("POST /v2/vaults/vlt_1/services")
 			if len(adds) != 1 {
 				t.Fatalf("adds = %+v", adds)
@@ -120,6 +122,7 @@ func TestSourceFlagRefusals(t *testing.T) {
 
 func TestServicesAddFromDryRun(t *testing.T) {
 	h := ownerHarness(t)
+	h.in = canary
 	h.ok("vaults", "services", "add", "--vault", "Team", "--name", "S", "--host", "h.com", "--from", "bitwarden", "--find", "github.com", "--dry-run")
 	body := h.object()["payload"].(map[string]any)["body"].(map[string]any)
 	if _, has := body["value"]; has || !strings.HasPrefix(body["source"].(map[string]any)["ref"].(string), "bw://") {
@@ -127,6 +130,48 @@ func TestServicesAddFromDryRun(t *testing.T) {
 	}
 	if len(h.api.writes()) != 0 || len(h.api.callsTo("GET /v2/sources/src_1/entries")) != 0 {
 		t.Fatal("a dry run asked Bitwarden or wrote")
+	}
+	stdinUnread(t, h, canary)
+}
+
+// A key's source shows in the list and in the detail, in JSON and on a
+// terminal: a reference and its label, never a value.
+func TestServicesShowTheirSource(t *testing.T) {
+	src := &api.ServiceSource{Provider: "onepassword", Ref: "op://dev/stripe/key", Label: []string{"dev", "stripe", "key"}}
+	sv := api.Service{ID: "svc_src", VaultID: "vlt_1", Kind: "api_key", Name: "Stripe", State: "ready", Enabled: true,
+		Hosts: []string{"api.stripe.com"}, Version: 1, CreatedAt: "2026-12-01T10:00:00Z", RotatedAt: "2026-12-01T10:00:00Z", Source: src}
+	serve := func(h *harness) {
+		h.api.on("GET /v2/services/svc_src", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, sv) })
+		h.api.on("GET /v2/vaults/vlt_1/services", func(w http.ResponseWriter, _ *http.Request) { page(w, []api.Service{sv}) })
+	}
+	want := map[string]any{"provider": "onepassword", "ref": "op://dev/stripe/key", "label": []any{"dev", "stripe", "key"}}
+
+	h := ownerHarness(t)
+	serve(h)
+	h.ok("vaults", "services", "get", "svc_src")
+	if got := h.object()["source"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("get source = %v", got)
+	}
+	h = ownerHarness(t)
+	serve(h)
+	h.ok("vaults", "services", "list", "--vault", "Team")
+	if l := h.list(); len(l) != 1 || !reflect.DeepEqual(l[0]["source"], want) {
+		t.Fatalf("list = %v", l)
+	}
+
+	h = ownerHarness(t).terminal()
+	serve(h)
+	h.ok("vaults", "services", "get", "svc_src")
+	for _, s := range []string{"From", "onepassword", "Reference", "op://dev/stripe/key", "stripe"} {
+		if !strings.Contains(h.stdout.String(), s) {
+			t.Fatalf("detail lacks %q:\n%s", s, h.stdout)
+		}
+	}
+	h = ownerHarness(t).terminal()
+	serve(h)
+	h.ok("vaults", "services", "list", "--vault", "Team")
+	if out := h.stdout.String(); !strings.Contains(out, "FROM") || !strings.Contains(out, "onepassword") {
+		t.Fatalf("table lacks the source:\n%s", out)
 	}
 }
 
@@ -144,6 +189,7 @@ func TestServicesSetValue(t *testing.T) {
 	h.in = canary
 	h.ok("vaults", "services", "set-value", "svc_2", "--from", "1password", "--ref", "op://dev/stripe/key")
 	h.mustNotContain(canary)
+	stdinUnread(t, h, canary)
 	puts = h.api.callsTo("PUT /v2/services/svc_2/value")
 	if len(puts) != 1 || puts[0].Body["value"] != nil ||
 		!reflect.DeepEqual(puts[0].Body["source"], map[string]any{"provider": "onepassword", "ref": "op://dev/stripe/key"}) {
@@ -164,6 +210,7 @@ func TestServicesSetValue(t *testing.T) {
 	h.in = canary
 	h.ok("vaults", "services", "set-value", "svc_2", "--dry-run")
 	h.mustNotContain(canary)
+	stdinUnread(t, h, canary)
 	if body := h.object()["payload"].(map[string]any)["body"].(map[string]any); body["value"] != "[hidden]" {
 		t.Fatalf("body = %v", body)
 	}
@@ -354,6 +401,7 @@ func TestSourcesConnectRefusals(t *testing.T) {
 	h.in = canary
 	h.ok("vaults", "sources", "connect", "--vault", "Team", "--provider", "bitwarden", "--dry-run")
 	h.mustNotContain(canary)
+	stdinUnread(t, h, canary)
 	if body := h.object()["payload"].(map[string]any)["body"].(map[string]any); body["pairingCode"] != "[hidden]" {
 		t.Fatalf("body = %v", body)
 	}
@@ -395,5 +443,14 @@ func TestSourcesFlagIsGone(t *testing.T) {
 		if len(h.api.writes()) != 0 {
 			t.Fatalf("%v wrote", args)
 		}
+	}
+}
+
+// stdinUnread fails when the command read standard input: a key that reads
+// from a password manager, and a dry run, never hold a value.
+func stdinUnread(t *testing.T, h *harness, want string) {
+	t.Helper()
+	if rest, _ := io.ReadAll(h.streams.In); string(rest) != want {
+		t.Fatalf("standard input was read: %q left", rest)
 	}
 }

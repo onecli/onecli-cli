@@ -292,7 +292,8 @@ func newVaultSourcesCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("sources", "Manage the password managers a vault reads keys from")
 	cmd.Long = `Manage the password managers connected to a vault: 1Password and Bitwarden.
 A key of the vault reads its value from an item of one ('onecli vaults
-services add --from'), so the value stays in the password manager.`
+services add --from'): the key holds a reference, and the gateway reads
+the value from the password manager when a call needs it.`
 	cmd.Example = `  onecli vaults sources list --vault Production
   onecli vaults sources connect --vault Production --provider 1password \
     < token.txt

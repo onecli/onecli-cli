@@ -5,7 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 )
+
+// sourceSearchTimeout is how long a search of a source may take: Bitwarden
+// answers only once its person approves on their computer.
+const sourceSearchTimeout = 5 * time.Minute
 
 // Source is a password manager connected to a vault (1Password,
 // Bitwarden). A key of that vault can read its value from it: the key
@@ -88,12 +93,13 @@ func (c *Client) DisconnectSource(ctx context.Context, id string) error {
 }
 
 // SourceEntries searches a source: for a website, in a source that is
-// searched (Bitwarden). Names only, never a value.
+// searched (Bitwarden). Names only, never a value. It waits for the
+// person to approve, longer than the client's own timeout.
 func (c *Client) SourceEntries(ctx context.Context, id, search string) ([]SourceEntry, error) {
 	var page struct {
 		Data []SourceEntry `json:"data"`
 	}
 	q := url.Values{"search": {search}}
-	err := c.do(ctx, request{method: http.MethodGet, path: "/v2/sources/" + esc(id) + "/entries?" + q.Encode()}, &page)
+	err := c.do(ctx, request{method: http.MethodGet, path: "/v2/sources/" + esc(id) + "/entries?" + q.Encode(), timeout: sourceSearchTimeout}, &page)
 	return page.Data, err
 }

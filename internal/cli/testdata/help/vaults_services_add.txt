@@ -16,7 +16,8 @@ An API key is sent as "Authorization: Bearer <key>" unless you say:
   --path-template /bot{value}  in the URL path, where {value} is
 
 Or the key reads its value from a password manager connected to the vault
-('onecli vaults sources'), and the value never leaves it:
+('onecli vaults sources'): the key holds a reference, and the gateway
+reads the value from the password manager when a call needs it:
   --from 1password --ref op://<vault>/<item>/<field>
   --from bitwarden --item <id> [--field password|username]
   --from bitwarden --find <website>   asks Bitwarden on your computer
