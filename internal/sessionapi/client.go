@@ -342,6 +342,9 @@ type HeldCall struct {
 	Method string `json:"method"`
 	Host   string `json:"host"`
 	Path   string `json:"path"`
+	// CreatedAt is when the gateway began to hold the call, by its own
+	// clock, as RFC 3339. Empty when the API does not say.
+	CreatedAt string `json:"createdAt"`
 }
 
 // Held is the calls of the session the gateway holds right now, and the

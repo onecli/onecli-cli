@@ -33,7 +33,7 @@ const (
 // hour where a test must not get there.
 var testHoldTimes = holdTimes{
 	First: 5 * time.Millisecond, Fast: 2 * time.Millisecond, FastFor: time.Hour, Slow: 2 * time.Millisecond,
-	Ask: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute, Leave: 5 * time.Second,
+	Ask: 5 * time.Second, Burst: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute, Leave: 5 * time.Second,
 }
 
 // shortHoldTimes gives the watchers exec starts in this test short times.
@@ -540,7 +540,7 @@ func TestHoldWatchDoesNotOpen(t *testing.T) {
 		{name: "no display on Linux", set: func(_ *testing.T, w *watched) { w.goos = "linux" }},
 		{name: "no display on another Unix", set: func(_ *testing.T, w *watched) { w.goos = "freebsd" }},
 		{name: "the page was opened under 60 s ago", set: func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, testApproveLink, time.Now().Add(-59*time.Second), time.Minute, 10*time.Minute) {
+			if !claimPage(w.dir, testApproveLink, heldSpan{}, time.Now().Add(-59*time.Second), testHoldTimes) {
 				t.Fatal("the first claim was refused")
 			}
 		}},
@@ -575,12 +575,12 @@ func TestHoldWatchOpensWhereAPersonCanBe(t *testing.T) {
 		{"Linux with X", func(_ *testing.T, w *watched) { w.goos, w.env["DISPLAY"] = "linux", ":0" }},
 		{"Linux with Wayland", func(_ *testing.T, w *watched) { w.goos, w.env["WAYLAND_DISPLAY"] = "linux", "wayland-0" }},
 		{"the page was opened over 60 s ago", func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, testApproveLink, time.Now().Add(-61*time.Second), time.Minute, 10*time.Minute) {
+			if !claimPage(w.dir, testApproveLink, heldSpan{}, time.Now().Add(-61*time.Second), testHoldTimes) {
 				t.Fatal("the first claim was refused")
 			}
 		}},
 		{"another session's page was just opened", func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, "https://app.example.com/approve/vlt_1/ses_2", time.Now(), time.Minute, 10*time.Minute) {
+			if !claimPage(w.dir, "https://app.example.com/approve/vlt_1/ses_2", heldSpan{}, time.Now(), testHoldTimes) {
 				t.Fatal("the first claim was refused")
 			}
 		}},
@@ -756,17 +756,18 @@ func TestWatchersAtTheSameMomentOpenOnePage(t *testing.T) {
 	}
 }
 
-// The note of the pages opened: one claim a minute for a page, old
-// entries dropped, a file that does not read started again, and nothing
-// in it that names the page.
+// The note of the pages opened, for calls that do not say when they began
+// to wait: one claim a minute for a page, old entries dropped, a file
+// that does not read started again, and nothing in it that names the
+// page.
 func TestClaimPage(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "update")
 	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
 	const other = "https://app.example.com/approve/vlt_1/ses_2"
 	claim := func(link string, at time.Duration) bool {
-		return claimPage(dir, link, now.Add(at), time.Minute, 10*time.Minute)
+		return claimPage(dir, link, heldSpan{}, now.Add(at), testHoldTimes)
 	}
-	entries := func() map[string]time.Time {
+	entries := func() map[string]pageNote {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(dir, holdPagesFile))
 		if err != nil {
@@ -775,7 +776,7 @@ func TestClaimPage(t *testing.T) {
 		if strings.Contains(string(data), "ses_1") || strings.Contains(string(data), "app.example.com") {
 			t.Fatalf("the note names the page: %s", data)
 		}
-		var m map[string]time.Time
+		var m map[string]pageNote
 		if err := json.Unmarshal(data, &m); err != nil {
 			t.Fatal(err)
 		}
@@ -808,7 +809,8 @@ func TestClaimPage(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(dir, holdPagesFile)); err != nil || (info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/') {
 		t.Fatalf("the note's mode: %v, %v", info, err)
 	}
-	for _, broken := range []string{"not json", "null", `{"k":"not a time"}`, ""} {
+	// A file of another shape, an older onecli's included, is started again.
+	for _, broken := range []string{"not json", "null", `{"k":"not a time"}`, `{"k":"2026-12-17T14:00:00Z"}`, ""} {
 		if err := os.WriteFile(filepath.Join(dir, holdPagesFile), []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -821,9 +823,133 @@ func TestClaimPage(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if claimPage(filepath.Join(file, "update"), testApproveLink, now, time.Minute, 10*time.Minute) {
+	if claimPage(filepath.Join(file, "update"), testApproveLink, heldSpan{}, now, testHoldTimes) {
 		t.Fatal("a claim was taken with nowhere to note it")
 	}
+}
+
+// When the calls say when they began to wait, the page is opened again as
+// soon as nothing it was opened for still waits: its person answered what
+// it showed, and may have closed it. The API's times decide that, never
+// this computer's clock.
+func TestClaimPageOpensAgainOnceNothingElseWaits(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "update")
+	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	// The API's clock is an hour off this computer's: the two are never
+	// compared.
+	held := now.Add(-time.Hour)
+	span := func(oldest, newest int) heldSpan {
+		return heldSpan{held.Add(time.Duration(oldest) * time.Second), held.Add(time.Duration(newest) * time.Second)}
+	}
+	for _, step := range []struct {
+		what string
+		at   time.Duration
+		span heldSpan
+		want bool
+	}{
+		{"the first call", 0, span(0, 0), true},
+		{"a call 4 s on, after the first was answered: too soon after the opening", 4 * time.Second, span(3, 3), false},
+		{"a call that joins that one", 20 * time.Second, span(3, 15), false},
+		{"a call that began in the same instant as the newest one seen", 25 * time.Second, span(15, 15), false},
+		{"a call after all of them are gone, 26 s after the opening", 26 * time.Second, span(21, 21), true},
+		{"a call that joins it 59 s later", 85 * time.Second, span(21, 80), false},
+		{"one more a minute after the opening, though one still waits", 86 * time.Second, span(21, 81), true},
+		{"a call that does not say when it began, 30 s later", 116 * time.Second, heldSpan{}, false},
+		{"a call after all of them are gone, 34 s after that opening", 120 * time.Second, span(100, 100), true},
+	} {
+		if got := claimPage(dir, testApproveLink, step.span, now.Add(step.at), testHoldTimes); got != step.want {
+			t.Fatalf("%s: opened %v, want %v", step.what, got, step.want)
+		}
+	}
+
+	// A page opened for calls that did not say when they began: nothing is
+	// known of what it showed, so only the minute opens it again.
+	unknown := filepath.Join(t.TempDir(), "update")
+	for _, step := range []struct {
+		what string
+		at   time.Duration
+		span heldSpan
+		want bool
+	}{
+		{"the first call, which does not say", 0, heldSpan{}, true},
+		{"a call that says, 30 s later", 30 * time.Second, span(25, 25), false},
+		{"a call a minute after the opening", 60 * time.Second, span(25, 55), true},
+	} {
+		if got := claimPage(unknown, testApproveLink, step.span, now.Add(step.at), testHoldTimes); got != step.want {
+			t.Fatalf("after an opening that knew no times, %s: opened %v, want %v", step.what, got, step.want)
+		}
+	}
+}
+
+// One command that runs for long says the page again, and opens it again,
+// for a call that comes once the earlier ones are gone. A call that joins
+// one still waiting gets its own line and nothing more. Where nothing
+// opens, the link is said once a minute at most.
+func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
+	clock := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	call := func(id, path string, heldAt int) sessionapi.HeldCall {
+		return sessionapi.HeldCall{
+			ID: id, Method: "POST", Host: "api.example.com", Path: path,
+			CreatedAt: clock.Add(time.Duration(heldAt) * time.Second).Format(time.RFC3339Nano),
+		}
+	}
+	line := func(path string) string {
+		return "onecli: the gateway holds a call for your person's approval: POST api.example.com" + path + "\n"
+	}
+	answer := func(calls ...sessionapi.HeldCall) sessionapi.Held {
+		return sessionapi.Held{Calls: calls, ApproveURL: testApproveLink}
+	}
+	a, b, c, d := call("a", "/v1/a", 0), call("b", "/v1/b", 8), call("c", "/v1/c", 18), call("d", "/v1/d", 30)
+
+	t.Run("where the page opens", func(t *testing.T) {
+		now := clock
+		w := newWatched(t, nil)
+		w.now = func() time.Time { return now }
+		w.tell(answer(a))
+		now = clock.Add(10 * time.Second)
+		w.tell(answer(a, b))
+		want := line("/v1/a") + heldOpenedLine + line("/v1/b")
+		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 1 {
+			t.Fatalf("a call that joins one still waiting: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
+		}
+		now = clock.Add(20 * time.Second)
+		w.tell(answer(c))
+		want += line("/v1/c") + heldOpenedLine
+		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 2 {
+			t.Fatalf("a call once the earlier ones are gone: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
+		}
+		// Another command on this computer, a moment later, with a call of
+		// its own beside that one: it says both and the link, and the page
+		// that is open is left alone.
+		other := newWatched(t, nil)
+		other.dir, other.browser, other.open = w.dir, w.browser, w.browser.open
+		now = clock.Add(32 * time.Second)
+		other.now = func() time.Time { return now }
+		other.tell(answer(c, d))
+		if got, want := other.stderr.String(), line("/v1/c")+heldLinkLine+line("/v1/d"); got != want || len(w.browser.opened()) != 2 {
+			t.Fatalf("another command beside a call that still waits: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
+		}
+	})
+
+	t.Run("where nothing opens", func(t *testing.T) {
+		now := clock
+		w := newWatched(t, nil)
+		w.mode = config.BrowserOff
+		w.now = func() time.Time { return now }
+		w.tell(answer(a))
+		now = clock.Add(59 * time.Second)
+		w.tell(answer(c))
+		want := line("/v1/a") + heldLinkLine + line("/v1/c")
+		if got := w.stderr.String(); got != want {
+			t.Fatalf("inside a minute the link is not said again:\n%s\nwant:\n%s", got, want)
+		}
+		now = clock.Add(60 * time.Second)
+		w.tell(answer(d))
+		want += line("/v1/d") + heldLinkLine
+		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 0 {
+			t.Fatalf("a minute on the link is said again:\n%s\nwant:\n%s", got, want)
+		}
+	})
 }
 
 // ---- exec, end to end ----

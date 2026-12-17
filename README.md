@@ -323,9 +323,11 @@ onecli: the gateway holds a call for your person's approval: POST api.example.co
 onecli: opened the page where your person approves or denies: https://app.example.com/approve/...
 ```
 
-It opens that page in the browser too, once a minute at most, when a person
-can be at the computer: not in CI (`CI` set), not over SSH, and on Linux
-only with a display. Anywhere else the second line reads `your person
+It opens that page in the browser too, when a person can be at the
+computer: not in CI (`CI` set), not over SSH, and on Linux only with a
+display. Commands that run together open one page. A later call opens it
+again once the earlier ones are answered, and while one still waits, once a
+minute at most. Anywhere else the second line reads `your person
 approves or denies at:` and nothing opens. The page shows the request that
 waits and nothing else, so it reads on a phone too. To stop the opening, run
 `onecli config set browser off`. `ONECLI_BROWSER=auto|off` wins over the
