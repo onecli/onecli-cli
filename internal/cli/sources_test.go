@@ -196,6 +196,7 @@ func TestSourceRefusalsSayWhatToDo(t *testing.T) {
 		{"not_connected", 409, exitcode.CodeConflict, exitcode.Conflict, "onecli vaults sources connect"},
 		{"source_not_connected", 409, exitcode.CodeConflict, exitcode.Conflict, "onecli vaults sources connect"},
 		{"not_supported", 422, exitcode.CodeValidation, exitcode.Error, "not searched"},
+		{"value_or_source", 422, exitcode.CodeValidation, exitcode.Error, "not both"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.issue, func(t *testing.T) {
@@ -220,6 +221,20 @@ func TestSourceRefusalsSayWhatToDo(t *testing.T) {
 		t.Fatalf("e = %+v", e)
 	}
 	h.mustNotContain(canary)
+}
+
+// The API names a malformed reference on source.ref, on a key's new
+// value as on a new key: the same next step.
+func TestSetValueInvalidRefSaysWhatToDo(t *testing.T) {
+	h := ownerHarness(t)
+	h.api.on("PUT /v2/services/svc_2/value", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 422, "validation_failed", "Refused.", map[string]string{"field": "source.ref", "issue": "invalid_ref"})
+	})
+	e := h.fails(exitcode.CodeValidation, exitcode.Error, "vaults", "services", "set-value", "svc_2",
+		"--from", "1password", "--ref", "op://a/b/c")
+	if !strings.Contains(e.Action, "op://") {
+		t.Fatalf("e = %+v", e)
+	}
 }
 
 // A source issue's step is for a 409 or a 422 only: a 404 that names

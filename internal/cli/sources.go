@@ -222,6 +222,8 @@ var sourceIssueActions = map[string]string{
 	"source_key_not_movable": "a key that reads from a password manager stays in its vault: add it again in the other vault",
 	"source_not_listable":    "password managers are no longer added to agent sessions: point a key at an item instead",
 	"not_supported":          "this password manager is not searched that way",
+	// Not reached from the flags: they send a value or a source, never both.
+	"value_or_source": "give the value on standard input, or --from with its item, not both",
 }
 
 // sourceIssueAction is the next step for a refusal about a source, "" for
