@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -50,5 +51,15 @@ func TestSourceEntriesWaitsPastTheClientTimeout(t *testing.T) {
 	entries, err := c.SourceEntries(t.Context(), "src_1", "github.com")
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("entries = %v, err = %v", entries, err)
+	}
+}
+
+// A connection request hides its token and its pairing code from every %v.
+func TestNewSourceHidesItsSecrets(t *testing.T) {
+	n := NewSource{Provider: "onepassword", ServiceAccountToken: "ops_CANARY_token", PairingCode: "CANARY_pairing"}
+	for _, s := range []string{fmt.Sprintf("%v", n), fmt.Sprintf("%+v", n), fmt.Sprintf("%#v", n), fmt.Sprint(n)} {
+		if strings.Contains(s, "CANARY") || !strings.Contains(s, Hidden) {
+			t.Fatalf("shown: %s", s)
+		}
 	}
 }

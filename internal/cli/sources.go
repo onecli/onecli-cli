@@ -190,8 +190,8 @@ func (s sourceFlags) resolve(ctx context.Context, client *api.Client, vaultID st
 		}
 	}
 	return nil, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
-		msg:    "Bitwarden found no item for this website",
-		action: "check the website, or name the item: --item <id>"}
+		msg:    "No single login found for " + output.Clean(s.Find) + ". If several logins match it, use --item <id> instead.",
+		action: "check the website, or find the item's id in Bitwarden and name it: --item <id>"}
 }
 
 // notConnectedErr is a vault with no connection to the provider.
@@ -213,10 +213,11 @@ func fromWord(provider string) string {
 // from one, and the next step for each.
 var sourceIssueActions = map[string]string{
 	"connection_rejected": "the password manager refused the token or pairing code: check it, then connect again",
-	"not_found":           "the password manager has no such item or field: check the reference",
-	"not_header_safe":     "that field holds text that cannot be sent in an HTTP header: pick another field",
-	"invalid_ref":         "give a reference like op://<vault>/<item>/<field>, or bw://<item-id>/password",
-	"not_connected":       "connect it first: onecli vaults sources connect --vault <vault> --provider <1password|bitwarden>",
+	"not_found": "the password manager has no such item or field: check the reference " +
+		"(Bitwarden: also that its vault is unlocked and you approved the request; a miss is remembered about 30 s)",
+	"not_header_safe": "that field holds text that cannot be sent in an HTTP header: pick another field",
+	"invalid_ref":     "give a reference like op://<vault>/<item>/<field>, or bw://<item-id>/password",
+	"not_connected":   "connect it first: onecli vaults sources connect --vault <vault> --provider <1password|bitwarden>",
 	"source_not_connected": "connect the password manager again first: " +
 		"onecli vaults sources connect --vault <vault> --provider <1password|bitwarden>",
 	"source_key_not_movable": "a key that reads from a password manager stays in its vault: add it again in the other vault",
@@ -389,7 +390,7 @@ Give it access only to what agents need.
 			if p == providerBitwarden {
 				prompt = "Pairing code (input is hidden): "
 			}
-			secret, err := f.Streams.ReadSecret(prompt)
+			secret, err := readSecretInput(f, prompt)
 			if err != nil {
 				return err
 			}
@@ -412,7 +413,7 @@ Give it access only to what agents need.
 			replaced := slices.ContainsFunc(before, func(s api.Source) bool { return s.Provider == p })
 			src, err := client.ConnectSource(cmd.Context(), vaultID, in)
 			if err != nil {
-				return ownerFail(err)
+				return ownerFail(hideSent(err, secret))
 			}
 			return f.Printer().Print(connectedSourceOut{sourceOut: toSourceOut(vaultID)(src), Replaced: replaced}, connectedSourceView)
 		},

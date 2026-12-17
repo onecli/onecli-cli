@@ -454,3 +454,53 @@ func stdinUnread(t *testing.T, h *harness, want string) {
 		t.Fatalf("standard input was read: %q left", rest)
 	}
 }
+
+// A secret of any shape that the server echoes back is hidden: the exact
+// text the command sent.
+func TestConnectHidesAnEchoOfWhatItSent(t *testing.T) {
+	const pasted = "ghp_NOTATOKEN_CANARY_42"
+	h := ownerHarness(t)
+	h.api.on("POST /v2/vaults/vlt_1/sources", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 422, "validation_failed", "Not a token: "+pasted, map[string]string{"issue": "connection_rejected"})
+	})
+	h.in = pasted + "\n"
+	h.fails(exitcode.CodeValidation, exitcode.Error, "vaults", "sources", "connect", "--vault", "Team", "--provider", "1password")
+	h.mustNotContain(pasted)
+}
+
+// A terminal no one answers is refused, never waited on: the secret is
+// asked for on standard input instead.
+func TestSecretsAreNotPromptedForWhereNoOneAnswers(t *testing.T) {
+	for _, args := range [][]string{
+		{"vaults", "sources", "connect", "--vault", "Team", "--provider", "1password", "--json"},
+		{"vaults", "services", "add", "--vault", "Team", "--name", "S", "--host", "h.com", "--json"},
+		{"vaults", "services", "set-value", "svc_2", "--json"},
+	} {
+		h := ownerHarness(t).terminal()
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+		if !strings.Contains(e.Error, "standard input") || strings.Contains(h.stderr.String(), "input is hidden") || len(h.api.writes()) != 0 {
+			t.Fatalf("%v: e = %+v, stderr = %s", args, e, h.stderr)
+		}
+	}
+}
+
+// Bitwarden answers not_found for a denied request or a locked vault too:
+// the next step says so.
+func TestNotFoundStepNamesBitwardensOtherCauses(t *testing.T) {
+	a := sourceIssueAction(&api.APIError{StatusCode: 422, Issues: []string{"not_found"}})
+	for _, s := range []string{"check the reference", "unlocked", "approved", "30 s"} {
+		if !strings.Contains(a, s) || strings.Contains(a, "\n") {
+			t.Fatalf("action = %q", a)
+		}
+	}
+}
+
+// --find that finds no single login says several may match, and names --item.
+func TestFindNoSingleLogin(t *testing.T) {
+	h := ownerHarness(t)
+	e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "vaults", "services", "add", "--vault", "Team", "--name", "S", "--host", "h.com",
+		"--from", "bitwarden", "--find", "nothing.example")
+	if e.Error != "No single login found for nothing.example. If several logins match it, use --item <id> instead." {
+		t.Fatalf("e = %+v", e)
+	}
+}

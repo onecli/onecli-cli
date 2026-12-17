@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -344,7 +345,7 @@ func (o *addServiceOptions) run(cmd *cobra.Command) error {
 	}
 	it, err := client.AddService(cmd.Context(), vaultID, in)
 	if err != nil {
-		return ownerFail(err)
+		return ownerFail(hideSent(err, in.Value))
 	}
 	return f.Printer().Print(toServiceOut(it), changedService("Added"))
 }
@@ -466,7 +467,7 @@ It asks first. Where no one can be asked, it needs --yes.`,
 // readValue reads a key's value: asked for without echo from a terminal,
 // otherwise all of standard input. Never shown.
 func readValue(f *Factory) (string, error) {
-	value, err := f.Streams.ReadSecret("Value (input is hidden): ")
+	value, err := readSecretInput(f, "Value (input is hidden): ")
 	if err != nil {
 		return "", err
 	}
@@ -540,7 +541,7 @@ when you give it one.`,
 			}
 			it, err := client.SetServiceValue(cmd.Context(), id, in)
 			if err != nil {
-				return ownerFail(err)
+				return ownerFail(hideSent(err, in.Value))
 			}
 			return f.Printer().Print(toServiceOut(it), changedService("Set a new value for"))
 		},
@@ -548,4 +549,26 @@ when you give it one.`,
 	addSourceFlags(cmd, &src)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
+}
+
+// readSecretInput reads a secret: all of standard input, or asked for
+// without echo when a person watches the terminal. A terminal no one
+// answers (--json, CI, an agent) is refused, not waited on.
+func readSecretInput(f *Factory, prompt string) (string, error) {
+	if f.Streams.StdinIsTerminal() && !f.canPrompt() {
+		return "", validationErr("no one can be asked here: give the secret on standard input, for example < file")
+	}
+	return f.Streams.ReadSecret(prompt)
+}
+
+// hideSent hides a secret the command sent from a server's refusal that
+// echoes it, whatever its shape.
+func hideSent(err error, secret string) error {
+	if e, ok := errors.AsType[*api.APIError](err); ok && strings.TrimSpace(secret) != "" {
+		e.Message = strings.ReplaceAll(e.Message, secret, api.Hidden)
+		if t := strings.TrimSpace(secret); t != secret {
+			e.Message = strings.ReplaceAll(e.Message, t, api.Hidden)
+		}
+	}
+	return err
 }
