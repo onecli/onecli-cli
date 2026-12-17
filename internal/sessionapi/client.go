@@ -335,6 +335,34 @@ func (c *Client) Me(ctx context.Context, token string) (Self, error) {
 	return decode[Self](status, body)
 }
 
+// HeldCall is one call of the session the gateway holds for its person's
+// answer. The API sends more about it. Nothing else is read.
+type HeldCall struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	Path   string `json:"path"`
+}
+
+// Held is the calls of the session the gateway holds right now, and the
+// page where its person answers them.
+type Held struct {
+	Calls      []HeldCall `json:"data"`
+	ApproveURL string     `json:"approveUrl"`
+}
+
+// HeldCalls reads the calls of the calling session that wait for its
+// person: GET /v2/agent-sessions/me/approvals. An older API has no such
+// route and answers 404. A session a machine started answers 409. Both
+// come back as an *Error with the status.
+func (c *Client) HeldCalls(ctx context.Context, token string) (Held, error) {
+	status, body, err := c.do(ctx, request{method: http.MethodGet, path: "/v2/agent-sessions/me/approvals", bearer: token})
+	if err != nil {
+		return Held{}, err
+	}
+	return decode[Held](status, body)
+}
+
 // End ends the calling session: DELETE /v2/agent-sessions/me. Its token
 // stops working.
 func (c *Client) End(ctx context.Context, token string) error {

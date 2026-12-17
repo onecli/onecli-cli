@@ -281,3 +281,48 @@ func TestSkillFile(t *testing.T) {
 		}
 	}
 }
+
+// The calls the gateway holds for the session are read with its token.
+// Only what a line about a call needs is kept.
+func TestHeldCallsReadsTheCallsAndThePage(t *testing.T) {
+	c, calls := recorder(t, map[string]string{
+		"GET /v2/agent-sessions/me/approvals": `{"data":[{"id":"apr_1","method":"POST","host":"api.example.com",` +
+			`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:31:05Z"}],` +
+			`"nextCursor":null,"approveUrl":"https://app.example.com/v/vlt_1?session=ses_1"}`,
+	})
+	got, err := c.HeldCalls(t.Context(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Held{Calls: []HeldCall{{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds"}},
+		ApproveURL: "https://app.example.com/v/vlt_1?session=ses_1"}
+	if len(got.Calls) != 1 || got.Calls[0] != want.Calls[0] || got.ApproveURL != want.ApproveURL {
+		t.Fatalf("held = %+v, want %+v", got, want)
+	}
+	if sent := (*calls)[0]; sent.method != "GET" || sent.path != "/v2/agent-sessions/me/approvals" ||
+		sent.auth != "Bearer "+token || sent.body != "" {
+		t.Fatalf("sent %+v", sent)
+	}
+}
+
+// An answer that is not "these calls wait" is an error with its status: an
+// older API has no such route, a machine's session cannot be read, and a
+// gateway that did not answer is never "nothing waits".
+func TestHeldCallsErrorsCarryTheStatus(t *testing.T) {
+	for status, code := range map[int]string{404: "not_found", 409: "conflict", 503: "unavailable"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"code":"` + code + `","message":"No.","details":[]}}`))
+		}))
+		got, err := New(srv.URL).HeldCalls(t.Context(), token)
+		srv.Close()
+		e, ok := errors.AsType[*Error](err)
+		if !ok || e.StatusCode != status || e.Code != code {
+			t.Errorf("%d: err = %v, want an *Error with the status", status, err)
+		}
+		if len(got.Calls) != 0 || got.ApproveURL != "" {
+			t.Errorf("%d: held = %+v with an error", status, got)
+		}
+	}
+}

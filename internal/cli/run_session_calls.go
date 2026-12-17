@@ -4,7 +4,8 @@ package cli
 // starts holds no token: its proxy is the run's forwarder, which adds the
 // session's token. Its own `onecli status`, `services`, `check` and
 // `request` reach the same forwarder at a handle only this run knows
-// (ONECLI_RUN_SESSION), and the forwarder makes those calls with the
+// (ONECLI_RUN_SESSION), and so does the read of the calls the gateway holds
+// that `exec` makes. The forwarder makes those calls with the
 // session's token. So they speak for exactly the run's session, and the
 // token still never leaves the forwarder.
 
@@ -88,6 +89,7 @@ var sessionCallRoutes = []struct {
 	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me$`), nil},
 	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/services$`), []string{"limit", "cursor"}},
 	{http.MethodPost, regexp.MustCompile(`^/v2/agent-sessions/me/check$`), nil},
+	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/approvals$`), nil},
 }
 
 // sessionCalls answers the session's own calls at /<secret>/..., for the

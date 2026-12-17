@@ -225,6 +225,15 @@ func (s *sessionSource) cached() (sessionstore.Session, bool) {
 	return s.store.Lookup(s.id())
 }
 
+// held is the session held now, when it is still fresh. It makes no call
+// and changes nothing: no session is started and no end is moved. It is
+// for a reader that only looks, such as the watcher of held calls.
+func (s *sessionSource) held() (sessionstore.Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cur, s.cur.Fresh()
+}
+
 // Session is the current session, with its end moved forward when it runs
 // low. A shared one goes through the cache under its lock, so commands
 // running together end on one session.

@@ -364,3 +364,62 @@ func TestSetConfigValueSkillTakesOnlyAMode(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowser(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, file string
+		want            BrowserMode
+	}{
+		{"default", "", "", BrowserAuto},
+		{"from the config file", "", "off", BrowserOff},
+		{"the variable over the file", "auto", "off", BrowserAuto},
+		{"the variable turns it off", "off", "auto", BrowserOff},
+		{"a variable that is not a mode", "false", "auto", BrowserOff},
+		{"a file value that is not a mode", "", "notify", BrowserOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("ONECLI_ENV", "")
+			t.Setenv(BrowserVar, tc.env)
+			if tc.file != "" {
+				// Written by hand: config set takes only a mode.
+				path := filepath.Join(dir, ".onecli", "config.json")
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(`{"browser":"`+tc.file+`"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := Browser(); got != tc.want {
+				t.Errorf("Browser() = %q, want %q", got, tc.want)
+			}
+			if got, err := GetConfigValue("browser"); err != nil || got != string(tc.want) {
+				t.Errorf("GetConfigValue(browser) = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSetConfigValueBrowserTakesOnlyAMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ONECLI_ENV", "")
+	t.Setenv(BrowserVar, "")
+	for _, bad := range []string{"sometimes", "notify", "on", ""} {
+		if err := SetConfigValue("browser", bad); !errors.Is(err, ErrInvalidConfigValue) {
+			t.Fatalf("%q: err = %v, want ErrInvalidConfigValue", bad, err)
+		}
+	}
+	for _, mode := range []string{"off", "auto"} {
+		if err := SetConfigValue("browser", mode); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := GetConfigValue("browser"); err != nil || got != mode {
+			t.Fatalf("after set %s: %q, %v", mode, got, err)
+		}
+	}
+	if err := UnsetConfigValue("browser"); err != nil || Browser() != BrowserAuto {
+		t.Fatalf("unset: %v, mode %q", err, Browser())
+	}
+}
