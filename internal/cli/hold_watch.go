@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
@@ -100,10 +101,10 @@ type holdWatch struct {
 	said     map[string]bool
 	linkSaid bool
 
-	// mu makes a line and the stop one after the other: once stopped is
-	// set, nothing more is written.
-	mu      sync.Mutex
-	stopped bool
+	// stopped is set when the command ended: no line is started after it.
+	// A line being written then is not waited for longer than Leave, since
+	// a stderr nobody reads can block a write for good.
+	stopped atomic.Bool
 }
 
 // watchHolds starts the watcher for a command that has started and writes
@@ -126,9 +127,7 @@ func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer) (stop func()) {
 	}()
 	return func() {
 		cancel()
-		h.mu.Lock()
-		h.stopped = true
-		h.mu.Unlock()
+		h.stopped.Store(true)
 		leave := time.NewTimer(h.times.Leave)
 		defer leave.Stop()
 		select {
@@ -231,18 +230,13 @@ func (h *holdWatch) mayOpen(link string) bool {
 	if h.open == nil || h.mode != config.BrowserAuto || !personHere(h.getenv, h.goos) {
 		return false
 	}
-	h.mu.Lock()
-	stopped := h.stopped
-	h.mu.Unlock()
-	return !stopped && claimPage(h.dir, link, h.now(), h.times.Reopen, h.times.Forget)
+	return !h.stopped.Load() && claimPage(h.dir, link, h.now(), h.times.Reopen, h.times.Forget)
 }
 
 // say writes one line whole, in one write, never coloured: the command's
 // stderr may be an agent's log, and the command writes to it too.
 func (h *holdWatch) say(line string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.stopped {
+	if !h.stopped.Load() {
 		_, _ = io.WriteString(h.w, line+"\n")
 	}
 }

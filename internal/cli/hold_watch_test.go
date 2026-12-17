@@ -249,10 +249,49 @@ func TestHoldWatchAsksNothingForACommandThatEndsFast(t *testing.T) {
 	f.watchHolds(nil, f.Streams.Err)()
 }
 
+// stuckWriter is a stderr whose reader stopped reading: a write to it
+// waits until free is closed. began is closed when the first one starts.
+type stuckWriter struct {
+	began, free chan struct{}
+	once        sync.Once
+}
+
+func (s *stuckWriter) Write(p []byte) (int, error) {
+	s.once.Do(func() { close(s.began) })
+	<-s.free
+	return len(p), nil
+}
+
+// A line stuck in a stderr nobody reads does not keep exec alive: once
+// the command ended, the stop returns after Leave.
+func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
+	sessionHome(t)
+	shortHoldTimes(t)
+	api := newHoldAPI(t, holding(heldRefund))
+	stuck := &stuckWriter{began: make(chan struct{}), free: make(chan struct{})}
+	t.Cleanup(func() { close(stuck.free) })
+	stop := newHarness(t).factory().watchHolds(api.ask, stuck)
+	select {
+	case <-stuck.began:
+	case <-time.After(holdTestWait):
+		t.Fatal("the watcher never wrote its line")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop()
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(holdTestWait):
+		t.Fatal("the stop waited for a write that never ends")
+	}
+}
+
 // A watcher told to stop writes nothing more, even with an answer in hand.
 func TestHoldWatchSaysNothingOnceStopped(t *testing.T) {
 	w := newWatched(t, nil)
-	w.stopped = true
+	w.stopped.Store(true)
 	w.tell(sessionapi.Held{Calls: []sessionapi.HeldCall{heldRefund}, ApproveURL: testApproveLink})
 	if w.stderr.Len() != 0 || len(w.browser.opened()) != 0 {
 		t.Fatalf("stderr %q, opened %q", w.stderr, w.browser.opened())
