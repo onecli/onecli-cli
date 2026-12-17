@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -194,6 +195,7 @@ func TestSourceRefusalsSayWhatToDo(t *testing.T) {
 		{"source_key_not_movable", 422, exitcode.CodeValidation, exitcode.Error, "add it again"},
 		{"not_connected", 409, exitcode.CodeConflict, exitcode.Conflict, "onecli vaults sources connect"},
 		{"source_not_connected", 409, exitcode.CodeConflict, exitcode.Conflict, "onecli vaults sources connect"},
+		{"not_supported", 422, exitcode.CodeValidation, exitcode.Error, "not searched"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.issue, func(t *testing.T) {
@@ -218,6 +220,20 @@ func TestSourceRefusalsSayWhatToDo(t *testing.T) {
 		t.Fatalf("e = %+v", e)
 	}
 	h.mustNotContain(canary)
+}
+
+// A source issue's step is for a 409 or a 422 only: a 404 that names
+// not_found keeps the step of its status.
+func TestSourceIssueActionOnlyOnConflictOrValidation(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{{404, false}, {403, false}, {500, false}, {409, true}, {422, true}} {
+		got := sourceIssueAction(&api.APIError{StatusCode: tc.status, Issues: []string{"not_found"}}) != ""
+		if got != tc.want {
+			t.Errorf("status %d: action given = %v, want %v", tc.status, got, tc.want)
+		}
+	}
 }
 
 func TestSourcesList(t *testing.T) {

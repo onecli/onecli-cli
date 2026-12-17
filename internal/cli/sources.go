@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -224,8 +225,12 @@ var sourceIssueActions = map[string]string{
 }
 
 // sourceIssueAction is the next step for a refusal about a source, "" for
-// another refusal.
+// another refusal. The API names these issues on a 409 or a 422 only: an
+// issue of the same name on another answer (a 404) keeps its own step.
 func sourceIssueAction(e *api.APIError) string {
+	if e.StatusCode != http.StatusConflict && e.StatusCode != http.StatusUnprocessableEntity {
+		return ""
+	}
 	for _, issue := range e.Issues {
 		if a, ok := sourceIssueActions[issue]; ok {
 			return a
