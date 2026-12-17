@@ -177,6 +177,32 @@ func TestServicesSetValue(t *testing.T) {
 	}
 }
 
+// A server or a proxy that echoes the token or the pairing code back in an
+// error never has it printed: not in the message, not from a detail, in
+// JSON or on a terminal.
+func TestSourceSecretEchoedInErrorIsHidden(t *testing.T) {
+	const token = "ops_eyJGAKEtokenCANARY0123456789abcdef"
+	pairing := strings.Repeat("a1", 32) + "_" + strings.Repeat("b2", 32)
+	for _, tc := range []struct{ provider, secret string }{{"1password", token}, {"bitwarden", pairing}} {
+		for _, term := range []bool{false, true} {
+			h := ownerHarness(t)
+			h.api.on("POST /v2/vaults/vlt_1/sources", func(w http.ResponseWriter, _ *http.Request) {
+				writeV2Error(w, 422, "validation_failed", "Rejected "+tc.secret+".",
+					map[string]string{"field": "secret", "issue": "connection_rejected", "message": "bad " + tc.secret})
+			})
+			h.in = tc.secret
+			args := []string{"vaults", "sources", "connect", "--vault", "Team", "--provider", tc.provider}
+			if term {
+				h.outTTY, h.errTTY = true, true
+				h.failsText(exitcode.Error, args...)
+			} else {
+				h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+			}
+			h.mustNotContain(tc.secret, tc.secret[:20])
+		}
+	}
+}
+
 // Each refusal of a source names its next step, with the exit code of its
 // status.
 func TestSourceRefusalsSayWhatToDo(t *testing.T) {
