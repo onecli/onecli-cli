@@ -311,6 +311,30 @@ before the command runs. `onecli check --service-id` answers for that
 service, and blocked with the code `service_not_found` for an id the
 session does not have.
 
+## A call that waits for approval
+
+A rule can make the gateway hold a call until a person approves or denies
+it. The command that made the call only waits, so `onecli exec` says it:
+while its command runs, it prints on stderr each call the gateway holds,
+with the page where the person answers.
+
+```
+onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/refunds
+onecli: opened the page where your person approves or denies: https://app.example.com/approve/...
+```
+
+It opens that page in the browser too, when a person can be at the
+computer: not in CI (`CI` set), not over SSH, and on Linux only with a
+display. Commands that run together open one page. A later call opens it
+again once the earlier ones are answered, and while one still waits, once a
+minute at most. Anywhere else the second line reads `your person
+approves or denies at:` and nothing opens. The page shows the request that
+waits and nothing else, so it reads on a phone too. To stop the opening, run
+`onecli config set browser off`. `ONECLI_BROWSER=auto|off` wins over the
+setting, and any other value turns it off. `onecli login` and
+`onecli connect` open their pages as before. The command's stdout and exit
+code are never changed.
+
 ## git and gh
 
 agent.env, `onecli run` and `onecli exec` set what git and gh need to work
@@ -373,6 +397,7 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
+| `onecli exec` opens the page where a held call is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |
 
 The variable wins over the setting. A sign-in is stored in
 `~/.onecli/credentials` (mode 0700), each file mode 0600: `device-key`,

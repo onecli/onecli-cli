@@ -41,7 +41,10 @@ const (
 	// testUseOnlyDeviceKey is the device key of ada-phone, which signed in
 	// with --use-only: it only starts agent sessions.
 	testUseOnlyDeviceKey = "oc_device_adaphone_USEONLY456"
-	testPEM              = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	// testApproveLink is the page where a person answers the held calls of
+	// the session ses_1.
+	testApproveLink = "https://app.example.com/approve/vlt_1/ses_1"
+	testPEM         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 )
 
 // The two doors of the fake API. A person's calls and an agent's own calls
@@ -236,6 +239,10 @@ func (f *fakeAPI) defaults(route string) http.HandlerFunc {
 				return
 			}
 			writeJSON(w, 200, map[string]any{"data": []any{map[string]any{"id": "svc_2", "kind": "api_key", "name": "Key", "app": nil, "hosts": []string{"api.example.com"}, "allows": []string{}, "needsApproval": true, "state": "working", "example": nil}}, "nextCursor": nil})
+		})
+	case "GET /v2/agent-sessions/me/approvals":
+		return session(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, 200, map[string]any{"data": []any{}, "nextCursor": nil, "approveUrl": testApproveLink})
 		})
 	case "POST /v2/agent-sessions/me/check":
 		return session(func(w http.ResponseWriter, _ *http.Request) {
@@ -469,6 +476,7 @@ func sessionHome(t *testing.T) (home, dir string) {
 	t.Setenv("CI", "")
 	t.Setenv(update.ModeVar, "")
 	t.Setenv(skill.ModeVar, "")
+	t.Setenv(config.BrowserVar, "")
 	for _, k := range agentKindSigns {
 		for _, sign := range k.signs {
 			t.Setenv(sign, "")

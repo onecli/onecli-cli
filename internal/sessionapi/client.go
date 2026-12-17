@@ -315,6 +315,9 @@ type Self struct {
 	Vault     IDName  `json:"vault"`
 	ExpiresAt *string `json:"expiresAt"`
 	Gateway   Gateway `json:"gateway"`
+	// ApproveURL is the page where the session's person approves or denies
+	// a call the gateway holds. An older API sends none.
+	ApproveURL string `json:"approveUrl"`
 }
 
 // IDName is an id and a name.
@@ -330,6 +333,37 @@ func (c *Client) Me(ctx context.Context, token string) (Self, error) {
 		return Self{}, err
 	}
 	return decode[Self](status, body)
+}
+
+// HeldCall is one call of the session the gateway holds for its person's
+// answer. The API sends more about it. Nothing else is read.
+type HeldCall struct {
+	ID     string `json:"id"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	Path   string `json:"path"`
+	// CreatedAt is when the gateway began to hold the call, by its own
+	// clock, as RFC 3339. Empty when the API does not say.
+	CreatedAt string `json:"createdAt"`
+}
+
+// Held is the calls of the session the gateway holds right now, and the
+// page where its person answers them.
+type Held struct {
+	Calls      []HeldCall `json:"data"`
+	ApproveURL string     `json:"approveUrl"`
+}
+
+// HeldCalls reads the calls of the calling session that wait for its
+// person: GET /v2/agent-sessions/me/approvals. An older API has no such
+// route and answers 404. A session a machine started answers 409. Both
+// come back as an *Error with the status.
+func (c *Client) HeldCalls(ctx context.Context, token string) (Held, error) {
+	status, body, err := c.do(ctx, request{method: http.MethodGet, path: "/v2/agent-sessions/me/approvals", bearer: token})
+	if err != nil {
+		return Held{}, err
+	}
+	return decode[Held](status, body)
 }
 
 // End ends the calling session: DELETE /v2/agent-sessions/me. Its token
@@ -398,6 +432,10 @@ type Check struct {
 	// Code is the error code the real call would be refused with, when a
 	// usage limit refuses it (for example limit_used_up).
 	Code *string `json:"code,omitempty"`
+	// ApproveURL is the page where the session's person answers this call,
+	// when the decision is needs_approval. It is nil for any other
+	// decision, and from an older API.
+	ApproveURL *string `json:"approveUrl,omitempty"`
 }
 
 // IDRef names a thing by id.
