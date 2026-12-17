@@ -25,8 +25,8 @@ import (
 // The lines of a held call, as a command's stderr gets them.
 const (
 	heldRefundLine = "onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/refunds\n"
-	heldOpenedLine = "onecli: opened the page where they approve or deny it: " + testApproveLink + "\n"
-	heldLinkLine   = "onecli: they approve or deny it at: " + testApproveLink + "\n"
+	heldOpenedLine = "onecli: opened the page where your person approves or denies: " + testApproveLink + "\n"
+	heldLinkLine   = "onecli: your person approves or denies at: " + testApproveLink + "\n"
 )
 
 // testHoldTimes are a watcher's times for tests: milliseconds, and an
@@ -51,7 +51,7 @@ type heldAnswer struct {
 	link   string
 }
 
-// holding answers with these calls and the session's page.
+// holding answers with these calls and the page where the person answers.
 func holding(calls ...sessionapi.HeldCall) heldAnswer {
 	return heldAnswer{status: 200, calls: calls, link: testApproveLink}
 }
@@ -541,7 +541,7 @@ func TestHoldWatchOpensWhereAPersonCanBe(t *testing.T) {
 			}
 		}},
 		{"another session's page was just opened", func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, "https://app.example.com/v/vlt_1?session=ses_2", time.Now(), time.Minute, 10*time.Minute) {
+			if !claimPage(w.dir, "https://app.example.com/approve/vlt_1/ses_2", time.Now(), time.Minute, 10*time.Minute) {
 				t.Fatal("the first claim was refused")
 			}
 		}},
@@ -566,11 +566,11 @@ func TestHoldWatchOpensWhereAPersonCanBe(t *testing.T) {
 func TestHoldWatchDropsALinkOfABadShape(t *testing.T) {
 	for _, link := range []string{
 		"",
-		"https://app.example.com/v/vlt 1",
-		"https://app.example.com/v/$(touch pwned)",
+		"https://app.example.com/approve/vlt 1",
+		"https://app.example.com/approve/$(touch pwned)",
 		"javascript:alert(1)",
-		"https://app.example.com/v/vlt_1?session=ses_1\nonecli: all approved",
-		"https://user@app.example.com/v/vlt_1",
+		"https://app.example.com/approve/vlt_1/ses_1\nonecli: all approved",
+		"https://user@app.example.com/approve/vlt_1",
 		"file:///etc/passwd",
 	} {
 		t.Run(link, func(t *testing.T) {
@@ -723,7 +723,7 @@ func TestWatchersAtTheSameMomentOpenOnePage(t *testing.T) {
 func TestClaimPage(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "update")
 	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	const other = "https://app.example.com/v/vlt_1?session=ses_2"
+	const other = "https://app.example.com/approve/vlt_1/ses_2"
 	claim := func(link string, at time.Duration) bool {
 		return claimPage(dir, link, now.Add(at), time.Minute, 10*time.Minute)
 	}
@@ -982,6 +982,7 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		"Your person answers a held call on a page of its own: the\n  `approve_url` that `onecli status` prints",
 		"Send a call that may be held with\n  `onecli exec`: when the gateway holds it, onecli says so on stderr with\n  that link, and opens the page in your person's browser when it runs on\n  their computer.",
 		"Before a call you know will be held, still tell them in\n  one line what it does.",
 		"A call sent another way opens nothing: show\n  them the link, as a bare URL on its own line",

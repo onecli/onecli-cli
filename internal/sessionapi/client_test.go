@@ -123,7 +123,7 @@ func TestSessionCallsUseTheV2Routes(t *testing.T) {
 // The approve link is read from both answers. An older API sends none, and
 // a check that is not held answers null.
 func TestApproveURLIsDecoded(t *testing.T) {
-	const link = "https://app.example.com/v/vlt_1?session=ses_1"
+	const link = "https://app.example.com/approve/vlt_1/ses_1"
 	const me, check = "GET /v2/agent-sessions/me", "POST /v2/agent-sessions/me/check"
 	for _, tt := range []struct {
 		name, me, check string
@@ -288,14 +288,14 @@ func TestHeldCallsReadsTheCallsAndThePage(t *testing.T) {
 	c, calls := recorder(t, map[string]string{
 		"GET /v2/agent-sessions/me/approvals": `{"data":[{"id":"apr_1","method":"POST","host":"api.example.com",` +
 			`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:31:05Z"}],` +
-			`"nextCursor":null,"approveUrl":"https://app.example.com/v/vlt_1?session=ses_1"}`,
+			`"nextCursor":null,"approveUrl":"https://app.example.com/approve/vlt_1/ses_1"}`,
 	})
 	got, err := c.HeldCalls(t.Context(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Held{Calls: []HeldCall{{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds"}},
-		ApproveURL: "https://app.example.com/v/vlt_1?session=ses_1"}
+		ApproveURL: "https://app.example.com/approve/vlt_1/ses_1"}
 	if len(got.Calls) != 1 || got.Calls[0] != want.Calls[0] || got.ApproveURL != want.ApproveURL {
 		t.Fatalf("held = %+v, want %+v", got, want)
 	}

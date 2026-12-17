@@ -136,7 +136,7 @@ onecli disconnect                 # end the session when you are done
   the answer. Do not retry, do not open a second call and do not look for
   another way round. `blocked` means a rule forbids the call: say so, and
   do not retry it.
-- Your person answers a held call on your session's page: the
+- Your person answers a held call on a page of its own: the
   `approve_url` that `onecli status` prints, and `onecli check` too when
   it answers `needs_approval`. Send a call that may be held with
   `onecli exec`: when the gateway holds it, onecli says so on stderr with

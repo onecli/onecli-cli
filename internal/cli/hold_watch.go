@@ -219,10 +219,10 @@ func (h *holdWatch) tell(held sessionapi.Held) {
 // browser that does not start is not an error: the link is still there.
 func (h *holdWatch) tellPage(link string) {
 	if h.mayOpen(link) && h.open(link) == nil {
-		h.say("onecli: opened the page where they approve or deny it: " + link)
+		h.say("onecli: opened the page where your person approves or denies: " + link)
 		return
 	}
-	h.say("onecli: they approve or deny it at: " + link)
+	h.say("onecli: your person approves or denies at: " + link)
 }
 
 // mayOpen reports whether this watcher opens link, a link that passed

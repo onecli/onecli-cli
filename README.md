@@ -320,13 +320,14 @@ with the page where the person answers.
 
 ```
 onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/refunds
-onecli: opened the page where they approve or deny it: https://app.example.com/v/...
+onecli: opened the page where your person approves or denies: https://app.example.com/approve/...
 ```
 
 It opens that page in the browser too, once a minute at most, when a person
 can be at the computer: not in CI (`CI` set), not over SSH, and on Linux
-only with a display. Anywhere else the second line reads `they approve or
-deny it at:` and nothing opens. To stop the opening, run
+only with a display. Anywhere else the second line reads `your person
+approves or denies at:` and nothing opens. The page shows the request that
+waits and nothing else, so it reads on a phone too. To stop the opening, run
 `onecli config set browser off`. `ONECLI_BROWSER=auto|off` wins over the
 setting, and any other value turns it off. `onecli login` and
 `onecli connect` open their pages as before. The command's stdout and exit

@@ -180,7 +180,7 @@ func TestCheckApproveURL(t *testing.T) {
 		{name: "not a web link", answer: held(map[string]any{"approveUrl": "file:///etc/hosts"}),
 			keys: []string{"decision", "reason", "rule", "service"}},
 		{name: "a character that reorders text",
-			answer: held(map[string]any{"approveUrl": "https://app.example.com/v/vlt_1?session=\u202eses_1"}),
+			answer: held(map[string]any{"approveUrl": "https://app.example.com/approve/vlt_1/\u202eses_1"}),
 			keys:   []string{"decision", "reason", "rule", "service"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

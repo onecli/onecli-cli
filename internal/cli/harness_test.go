@@ -43,7 +43,7 @@ const (
 	testUseOnlyDeviceKey = "oc_device_adaphone_USEONLY456"
 	// testApproveLink is the page where a person answers the held calls of
 	// the session ses_1.
-	testApproveLink = "https://app.example.com/v/vlt_1?session=ses_1"
+	testApproveLink = "https://app.example.com/approve/vlt_1/ses_1"
 	testPEM         = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 )
 

@@ -71,11 +71,11 @@ func selfAnswer(extra map[string]any) http.HandlerFunc {
 }
 
 const (
-	testApproveURL  = "https://app.example.com/v/vlt_1?session=ses_1"
-	localApproveURL = "http://[::1]:10254/v/vlt_1?session=ses-1"
+	testApproveURL  = "https://app.example.com/approve/vlt_1/ses_1"
+	localApproveURL = "http://[::1]:10254/approve/vlt_1/ses-1"
 	// An install set up long ago spells its address its own way.
-	spelledApproveURL = "HTTPS://OneCLI.Example.com:443/onecli/v/vlt_1?session=ses_1"
-	// The page a later API may name instead.
+	spelledApproveURL = "HTTPS://OneCLI.Example.com:443/onecli/approve/vlt_1/ses_1"
+	// The page a later API may name instead, with a query.
 	movedApproveURL = "https://app.example.com/o/org_1/v/vlt_1/sessions?open=ses_1"
 )
 
@@ -96,18 +96,18 @@ func TestStatusApproveURL(t *testing.T) {
 			want: spelledApproveURL, row: spelledApproveURL},
 		{name: "another page", extra: map[string]any{"approveUrl": movedApproveURL}, want: movedApproveURL, row: movedApproveURL},
 		{name: "shell substitution", extra: map[string]any{"approveUrl": testApproveURL + "$(example)"}},
-		{name: "a second parameter", extra: map[string]any{"approveUrl": testApproveURL + "&next=other"}},
+		{name: "a second parameter", extra: map[string]any{"approveUrl": movedApproveURL + "&next=other"}},
 		{name: "a percent sign", extra: map[string]any{"approveUrl": testApproveURL + "%PATH%"}},
 		{name: "a fragment", extra: map[string]any{"approveUrl": testApproveURL + "#top"}},
 		{name: "a space", extra: map[string]any{"approveUrl": testApproveURL + " example"}},
-		{name: "user info", extra: map[string]any{"approveUrl": "https://user@app.example.com/v/vlt_1?session=ses_1"}},
+		{name: "user info", extra: map[string]any{"approveUrl": "https://user@app.example.com/approve/vlt_1/ses_1"}},
 		{name: "no path", extra: map[string]any{"approveUrl": "https://app.example.com"}},
 		{name: "an older API sends none"},
 		{name: "empty", extra: map[string]any{"approveUrl": ""}},
 		{name: "not a web link", extra: map[string]any{"approveUrl": "javascript:alert(1)"}},
-		{name: "no host", extra: map[string]any{"approveUrl": "https:///v/vlt_1"}},
+		{name: "no host", extra: map[string]any{"approveUrl": "https:///approve/vlt_1"}},
 		{name: "a character that reorders text",
-			extra: map[string]any{"approveUrl": "https://app.example.com/v/vlt_1?session=\u202eses_1"}},
+			extra: map[string]any{"approveUrl": "https://app.example.com/approve/vlt_1/\u202eses_1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Run("json", func(t *testing.T) {
