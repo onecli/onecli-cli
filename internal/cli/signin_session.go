@@ -154,12 +154,6 @@ type sessionSource struct {
 	// services are the ids of the services a new session gets. nil means
 	// every service the vault has when it starts.
 	services []string
-	// sources are the ids of the paired password managers a new session
-	// may read from. None unless the person named them: never implied.
-	// sourceRows are the same ones as the vault listed them, for the
-	// line a run prints.
-	sources    []string
-	sourceRows []api.Source
 	// name is the name a new session gets (see sessionNames): this
 	// machine's for the shared one, the command's and the machine's for a
 	// run. "" lets the server pick.
@@ -485,7 +479,6 @@ func (s *sessionSource) start(ctx context.Context, stale sessionstore.Session) (
 	if s.services != nil {
 		in.Services = s.services
 	}
-	in.SourceIDs = s.sources
 	got, err := startNamedSession(ctx, client, in, s.name)
 	if err != nil {
 		return sessionstore.Session{}, ownerFail(err)

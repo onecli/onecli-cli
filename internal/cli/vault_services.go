@@ -17,6 +17,7 @@ var vaultServicesTable = output.Table(
 	output.Column{Title: "Kind", Key: "kind"},
 	output.Column{Title: "App", Key: "app"},
 	output.Column{Title: "Hosts", Key: "hosts"},
+	output.Column{Title: "From", Key: "source.provider"},
 	output.Column{Title: "State", Key: "state"},
 	output.Column{Title: "On", Key: "enabled"},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
@@ -30,6 +31,9 @@ var vaultServiceDetail = output.Detail(
 	output.Column{Title: "App", Key: "app"},
 	output.Column{Title: "Hosts", Key: "hosts"},
 	output.Column{Title: "Sent as", Key: "sent_as"},
+	output.Column{Title: "From", Key: "source.provider"},
+	output.Column{Title: "Item", Key: "source.label"},
+	output.Column{Title: "Reference", Key: "source.ref"},
 	output.Column{Title: "State", Key: "state"},
 	output.Column{Title: "On", Key: "enabled"},
 	output.Column{Title: "Plain http", Key: "allow_plain_http"},
@@ -60,6 +64,7 @@ Apps are connected on the vault's page, in the browser.`
 		newServicesListCmd(f),
 		newServicesGetCmd(f),
 		newServicesAddCmd(f),
+		newServicesSetValueCmd(f),
 		newServicesRenameCmd(f),
 		newServicesMoveCmd(f),
 		newServicesDeleteCmd(f),
@@ -139,6 +144,7 @@ type addServiceOptions struct {
 	Param        string
 	PathTemplate string
 	Provider     string
+	Source       sourceFlags
 	DryRun       bool
 }
 
@@ -180,16 +186,27 @@ An API key is sent as "Authorization: Bearer <key>" unless you say:
   --param key               as this URL parameter
   --path-template /bot{value}  in the URL path, where {value} is
 
+Or the key reads its value from a password manager connected to the vault
+('onecli vaults sources'), and the value never leaves it:
+  --from 1password --ref op://<vault>/<item>/<field>
+  --from bitwarden --item <id> [--field password|username]
+  --from bitwarden --find <website>   asks Bitwarden on your computer
+This needs a person who manages the vault.
+
 Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
 		Example: `  # Asks for the value without echo
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com
 
-  # Reads the value from a file, or from a password manager
+  # Reads the value from a file
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com < stripe.key
-  op read op://dev/stripe/key | onecli vaults services add --vault Production \
-    --name Stripe --host api.stripe.com
+
+  # Reads the value from a connected password manager, at each call
+  onecli vaults services add --vault Production --name Stripe \
+    --host api.stripe.com --from 1password --ref op://dev/stripe/key
+  onecli vaults services add --vault Production --name GitHub \
+    --host api.github.com --from bitwarden --find github.com
 
   # A key sent in its own header, or as a URL parameter
   onecli vaults services add --vault Production --name Resend \
@@ -216,6 +233,7 @@ Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
 	cmd.MarkFlagsOneRequired("host", "provider")
 	cmd.MarkFlagsMutuallyExclusive("header", "param", "path-template", "provider")
 	cmd.MarkFlagsMutuallyExclusive("path", "path-template", "provider")
+	addSourceFlags(cmd, &o.Source)
 	addDryRunFlag(cmd, &o.DryRun)
 	_ = cmd.RegisterFlagCompletionFunc("provider", cobra.FixedCompletions(llmProviders, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
@@ -279,7 +297,11 @@ func (o *addServiceOptions) injection() (*api.Injection, error) {
 
 func (o *addServiceOptions) run(cmd *cobra.Command) error {
 	f := o.f
-	if err := refuseEmpty(cmd, "name", "host", "path", "header", "param", "path-template", "provider"); err != nil {
+	if err := refuseEmpty(cmd, "name", "host", "path", "header", "param", "path-template", "provider",
+		"from", "ref", "item", "find", "field"); err != nil {
+		return err
+	}
+	if err := o.Source.check(); err != nil {
 		return err
 	}
 	in, err := o.newService()
@@ -295,25 +317,30 @@ func (o *addServiceOptions) run(cmd *cobra.Command) error {
 		return err
 	}
 	path := "/v2/vaults/" + vaultID + "/services"
+	if o.Source.set() {
+		if o.DryRun {
+			in.Source = o.Source.planned()
+			return f.Printer().DryRun("Would add the key, reading its value from "+providerName(in.Source.Provider),
+				map[string]any{"method": "POST", "path": path, "body": in})
+		}
+		if in.Source, err = o.Source.resolve(cmd.Context(), client, vaultID); err != nil {
+			return err
+		}
+		it, err := client.AddService(cmd.Context(), vaultID, in)
+		if err != nil {
+			return ownerFail(err)
+		}
+		return f.Printer().Print(toServiceOut(it), changedService("Added"))
+	}
 	if o.DryRun {
 		// The value is not even read: a dry run never holds it.
 		in.Value = api.Hidden
 		return f.Printer().DryRun("Would add the key, with the value read from standard input or a prompt",
 			map[string]any{"method": "POST", "path": path, "body": in})
 	}
-	// From a terminal the value is asked for without echo; otherwise it is
-	// all of standard input.
-	value, err := f.Streams.ReadSecret("Value (input is hidden): ")
-	if err != nil {
+	if in.Value, err = readValue(f); err != nil {
 		return err
 	}
-	switch {
-	case strings.TrimSpace(value) == "":
-		return validationErr("no value: give it on standard input, or type it at the prompt")
-	case len(value) > maxValueBytes:
-		return validationErr(fmt.Sprintf("the value is longer than %d bytes", maxValueBytes))
-	}
-	in.Value = value
 	it, err := client.AddService(cmd.Context(), vaultID, in)
 	if err != nil {
 		return ownerFail(err)
@@ -431,6 +458,93 @@ It asks first. Where no one can be asked, it needs --yes.`,
 		},
 	}
 	addYesFlag(cmd, &yes)
+	addDryRunFlag(cmd, &dryRun)
+	return cmd
+}
+
+// readValue reads a key's value: asked for without echo from a terminal,
+// otherwise all of standard input. Never shown.
+func readValue(f *Factory) (string, error) {
+	value, err := f.Streams.ReadSecret("Value (input is hidden): ")
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case strings.TrimSpace(value) == "":
+		return "", validationErr("no value: give it on standard input, or type it at the prompt")
+	case len(value) > maxValueBytes:
+		return "", validationErr(fmt.Sprintf("the value is longer than %d bytes", maxValueBytes))
+	}
+	return value, nil
+}
+
+func newServicesSetValueCmd(f *Factory) *cobra.Command {
+	var src sourceFlags
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "set-value <service>",
+		Short: "Give a key a new value",
+		Long: `Give a key a new value: a new version of it, used from the next call on.
+
+The value is read from standard input, or asked for without echo in a
+terminal. Or the key reads it from a password manager connected to its
+vault, with the same flags as 'onecli vaults services add':
+  --from 1password --ref op://<vault>/<item>/<field>
+  --from bitwarden --item <id> [--field password|username]
+  --from bitwarden --find <website>
+A key that read from a password manager goes back to a value of its own
+when you give it one.`,
+		Example: `  onecli vaults services set-value <service> < new.key
+  onecli vaults services set-value <service> --from 1password \
+    --ref op://dev/stripe/key
+  onecli vaults services set-value <service> --from bitwarden \
+    --item <item-id> --field username`,
+		Args: exactArgs("<service>"),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			if err := checkID(id); err != nil {
+				return err
+			}
+			if err := refuseEmpty(cmd, "from", "ref", "item", "find", "field"); err != nil {
+				return err
+			}
+			if err := src.check(); err != nil {
+				return err
+			}
+			client, err := f.ownerClient()
+			if err != nil {
+				return err
+			}
+			var in api.ServiceValue
+			path := "/v2/services/" + id + "/value"
+			if dryRun {
+				if src.set() {
+					in.Source = src.planned()
+				} else {
+					// The value is not even read: a dry run never holds it.
+					in.Value = api.Hidden
+				}
+				return f.Printer().DryRun("Would give the key a new value", map[string]any{"method": "PUT", "path": path, "body": in})
+			}
+			if src.set() {
+				sv, err := client.Service(cmd.Context(), id)
+				if err != nil {
+					return ownerFail(err)
+				}
+				if in.Source, err = src.resolve(cmd.Context(), client, sv.VaultID); err != nil {
+					return err
+				}
+			} else if in.Value, err = readValue(f); err != nil {
+				return err
+			}
+			it, err := client.SetServiceValue(cmd.Context(), id, in)
+			if err != nil {
+				return ownerFail(err)
+			}
+			return f.Printer().Print(toServiceOut(it), changedService("Set a new value for"))
+		},
+	}
+	addSourceFlags(cmd, &src)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }

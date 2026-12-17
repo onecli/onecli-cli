@@ -179,6 +179,9 @@ const (
 func apiFail(e *api.APIError) error {
 	ce := answerFail(e.StatusCode, e.Message, e.RetryAfter, refusedKeyAction(e.AuthKey))
 	ce.cause = e
+	if a := sourceIssueAction(e); a != "" {
+		ce.action = a
+	}
 	switch {
 	case e.StatusCode != http.StatusForbidden:
 	case e.DeviceKey && e.HasCode(codeKeyPermission):

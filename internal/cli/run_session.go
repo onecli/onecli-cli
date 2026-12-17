@@ -14,7 +14,6 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
-	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
@@ -83,7 +82,6 @@ type forwarderSession struct {
 	KeyVar   string               `json:"key_var,omitempty"`
 	Ref      string               `json:"ref"`
 	Services []string             `json:"services"`
-	Sources  []string             `json:"sources,omitempty"`
 	Name     string               `json:"name"`
 	Gateway  string               `json:"gateway"`
 	Session  sessionstore.Session `json:"session"`
@@ -116,7 +114,6 @@ func sessionForwarder(f *Factory, settings forwarderSettings) (*sessionSource, s
 	// is what its parent says.
 	src.keyVar = fs.KeyVar
 	src.own(fs.Services, fs.Name)
-	src.sources = fs.Sources
 	src.gateway = fs.Gateway
 	src.vaultID, src.vaultName, src.cur = fs.Session.VaultID, fs.Session.VaultName, fs.Session
 	src.warn = os.Stderr
@@ -147,10 +144,10 @@ func spawnSessionForwarder(src *sessionSource, sess sessionstore.Session, passwo
 
 // sessionForwarderSettings is what the session helper of a run is handed:
 // the session, and every choice a session that replaces it starts with
-// (the services, the password managers, the name, the gateway).
+// (the services, the name, the gateway).
 func sessionForwarderSettings(src *sessionSource, sess sessionstore.Session, password, secret string) forwarderSettings {
 	return forwarderSettings{Password: password, Key: src.key,
-		Session: &forwarderSession{Secret: secret, API: src.api, KeyVar: src.keyVar, Ref: src.ref, Services: src.services, Sources: src.sources,
+		Session: &forwarderSession{Secret: secret, API: src.api, KeyVar: src.keyVar, Ref: src.ref, Services: src.services,
 			Name: src.name, Gateway: src.gateway, Session: sess}}
 }
 
@@ -188,11 +185,6 @@ func (c *runOptions) runSource(ctx context.Context) (*sessionSource, error) {
 			return nil, err
 		}
 	}
-	if len(c.Sources) > 0 {
-		if src.sources, src.sourceRows, err = resolveSourceIDs(ctx, api.New(src.api, src.key), src.vaultID, c.Sources); err != nil {
-			return nil, err
-		}
-	}
 	name := ""
 	if len(c.Args) > 0 {
 		name = runSessionName(c.Args[0])
@@ -202,13 +194,9 @@ func (c *runOptions) runSource(ctx context.Context) (*sessionSource, error) {
 	return src, nil
 }
 
-// sayRunSession prints a run's first lines: the vault its session is on,
-// and each password manager the session was given.
+// sayRunSession prints a run's first line: the vault its session is on.
 func (c *runOptions) sayRunSession(src *sessionSource, sess sessionstore.Session) {
 	c.f.Printer().Stderr(usingVault(sess.VaultName, src.folder))
-	for _, s := range src.sourceRows {
-		c.f.Printer().Stderr("With the password manager " + output.Clean(sourceLabel(s)) + " (" + s.ID + ")")
-	}
 }
 
 // sessionConfig starts the agent session of this run and the detached

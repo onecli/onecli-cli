@@ -27,7 +27,6 @@ type connectOptions struct {
 	FromEnv  bool
 	Vault    string
 	Services []string
-	Sources  []string
 	// Gateway is the person's --gateway: where this place reaches the
 	// gateway, written to agent.env as given.
 	Gateway   string
@@ -109,7 +108,6 @@ For another service, ask whoever can manage your session to add it.`,
 	fl.BoolVar(&o.FromEnv, "from-env", false, "Like --token, with the token taken from ONECLI_AGENT_TOKEN")
 	fl.StringVar(&o.Vault, "vault", "", "With your sign-in: start the session on this `vault` (id, name or slug)")
 	fl.StringSliceVar(&o.Services, "services", nil, "With your sign-in: only these `services`, comma-separated (unset: all of them)")
-	fl.StringSliceVar(&o.Sources, "sources", nil, "With your sign-in: "+sourcesFlagHelp)
 	fl.StringVar(&o.Gateway, "gateway", "", gatewayFlagHelp)
 	addLifeFlags(cmd, &o.Life, "With your sign-in: ")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
@@ -136,9 +134,6 @@ var connectedView = output.Message(func(r connectedResult, st output.Style) stri
 	}
 	if r.ExpiresAt != nil {
 		b.WriteString("  " + st.Dim("ends     ") + " " + *r.ExpiresAt + "\n")
-	}
-	if line := sourcesLine(r.Sources); line != "" {
-		b.WriteString(line + "\n")
 	}
 	b.WriteString("\n" + r.Next + "\n")
 	return b.String()
@@ -202,11 +197,11 @@ func (o *connectOptions) run(ctx context.Context) error {
 			return err
 		}
 	}
-	if !signIn && (len(o.Services) > 0 || len(o.Sources) > 0 || o.Life.set()) {
+	if !signIn && (len(o.Services) > 0 || o.Life.set()) {
 		if held {
-			return validationErr("--services, --sources, --for and --no-expiry do not go with a token you already hold: its session has them already")
+			return validationErr("--services, --for and --no-expiry do not go with a token you already hold: its session has them already")
 		}
-		return validationErr("--services, --sources, --for and --no-expiry need a sign-in ('onecli login'): " +
+		return validationErr("--services, --for and --no-expiry need a sign-in ('onecli login'): " +
 			"with none, your person picks them on the page the link opens")
 	}
 	life, err := o.Life.read()
@@ -238,9 +233,6 @@ func (o *connectOptions) run(ctx context.Context) error {
 
 	// What each way sends, and the call that makes the session.
 	var start func(context.Context) (sessionapi.Session, error)
-	// gotSources are the password managers a session started here with
-	// the sign-in was given, as the API's answer listed them.
-	var gotSources []sessionServiceOut
 	switch {
 	case token != "":
 		if o.DryRun {
@@ -273,9 +265,6 @@ func (o *connectOptions) run(ctx context.Context) error {
 				return err
 			}
 		}
-		if in.SourceIDs, _, err = resolveSourceIDs(ctx, starter, vaultID, o.Sources); err != nil {
-			return err
-		}
 		life.apply(&in.ExpiresIn, &in.NoExpiry)
 		client = sessionapi.New(f.APIHost())
 		files["api"] = client.BaseURL()
@@ -288,7 +277,6 @@ func (o *connectOptions) run(ctx context.Context) error {
 			if err != nil {
 				return sessionapi.Session{}, namedSessionFail(err)
 			}
-			gotSources = sessionSources(toSessionOut(got.AgentSession).Services)
 			return sessionapi.Session{ID: got.ID, Name: got.Name, VaultID: got.VaultID, ExpiresAt: got.ExpiresAt,
 				Gateway: sessionapi.Gateway(got.Gateway), Token: got.Token}, nil
 		}
@@ -348,7 +336,6 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	res.Sources = gotSources
 	if res.SettingsWarning != "" {
 		f.Printer().Warn(res.SettingsWarning)
 	}

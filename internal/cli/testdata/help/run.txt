@@ -64,13 +64,6 @@ Flags:
       --no-ca               Do not write or set the OneCLI certificate
       --services services   With your sign-in: only these services,
                             comma-separated (unset: all of them)
-      --sources id          With your sign-in: Also let it read from these
-                            paired password managers, comma-separated:
-                            each by its id, its name, or its provider
-                            (bitwarden) when the vault has one of it.
-                            Never implied: 'all' services never includes a
-                            password manager. Only one a session can list:
-                            see 'onecli vaults get <vault>'
       --vault vault         Use this vault with your sign-in, not the
                             session connected here (id, name or slug)
 

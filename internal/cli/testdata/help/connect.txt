@@ -78,13 +78,6 @@ Flags:
                             your shell profile
       --services services   With your sign-in: only these services,
                             comma-separated (unset: all of them)
-      --sources id          With your sign-in: Also let it read from these
-                            paired password managers, comma-separated:
-                            each by its id, its name, or its provider
-                            (bitwarden) when the vault has one of it.
-                            Never implied: 'all' services never includes a
-                            password manager. Only one a session can list:
-                            see 'onecli vaults get <vault>'
       --timeout duration    How long to wait for your person when asking
                             them (default 15m0s)
       --token value         Use a session token you already hold: the only

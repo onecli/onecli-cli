@@ -12,6 +12,7 @@ Commands:
   rename    Rename a vault
   delete    Delete a vault, its services and its agent sessions
   services  Manage the services in a vault
+  sources   Manage the password managers a vault reads keys from
 
 Examples:
   onecli vaults list
