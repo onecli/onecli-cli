@@ -324,11 +324,6 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
 - Start a session for another agent with only the services it needs and
   the shortest time, such as `--for 2h`. `--services all` only when your
   person says all.
-- A password manager paired with a vault (`onecli vaults get <vault>`
-  lists them) is never part of `all`. Give one only when your person
-  names it: `--sources <id>`. One that `vaults get` shows as working for
-  every agent session cannot be listed: a key that points at it already
-  works for every agent session that has the key.
 - `sessions create` prints the session's token once. Running it twice
   makes two sessions. Pass the token to that agent's place through its
   environment or standard input
@@ -342,6 +337,9 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
 - A key's value goes in only through standard input
   (`onecli vaults services add --vault V --name N --host H < file`), never
   as an argument. Never ask the person to paste a key into the chat.
+  A key can instead read from a password manager connected to the vault
+  (`onecli vaults sources list --vault V`): `--from 1password --ref
+  op://...`, or `--from bitwarden --item <id>` or `--find <website>`.
 - On your person's own computer, where they signed in with `onecli login`
   and no session is connected, `onecli status`, `services`, `check`, `exec`
   and `onecli run` use a session the CLI starts with that sign-in, as that
