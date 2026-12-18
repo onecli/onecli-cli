@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
@@ -35,38 +34,7 @@ var vaultDetail = output.Detail(
 	output.Column{Title: "You manage", Key: "can_manage"},
 	output.Column{Title: "Created", Key: "created_at", Time: true},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
-).Footer(func(v any, st output.Style) string {
-	r, _ := v.(vaultDetailOut)
-	if len(r.Sources) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString(st.Bold("Password managers") + "\n")
-	listable, forAll := false, false
-	for _, s := range r.Sources {
-		label := s.Provider
-		if s.Name != nil && *s.Name != "" {
-			label = *s.Name
-		}
-		// Who it works for is said only when the API said it.
-		how := ""
-		switch {
-		case s.SessionsCanList == nil:
-		case *s.SessionsCanList:
-			how, listable = ", for the agent sessions given it", true
-		default:
-			how, forAll = ", for every agent session that has a key that points at it", true
-		}
-		b.WriteString("  " + output.Clean(label) + " " + st.Dim("("+s.ID+", "+output.Clean(s.Provider)+", "+output.Clean(s.Status)+how+")") + "\n")
-	}
-	if listable {
-		b.WriteString(st.Dim("An agent session reads from one only when it is given it: --sources <id>.") + "\n")
-	}
-	if forAll {
-		b.WriteString(st.Dim("One that works for every agent session cannot be listed with --sources.") + "\n")
-	}
-	return b.String()
-})
+)
 
 // changedVault is how a made or renamed vault reads.
 func changedVault(verb string) output.View {
@@ -96,6 +64,7 @@ func newVaultsCmd(f *Factory) *cobra.Command {
 		newVaultsRenameCmd(f),
 		newVaultsDeleteCmd(f),
 		newVaultServicesCmd(f),
+		newVaultSourcesCmd(f),
 	)
 	return cmd
 }
@@ -125,8 +94,8 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <vault>",
 		Short: "Show one vault",
-		Long: "Show one vault: how many services, live agent sessions and people it has,\n" +
-			"and the password managers paired with it, each with its id.\n" + vaultArgHelp,
+		Long: "Show one vault: how many services, live agent sessions and people it has.\n" +
+			"Its password managers: onecli vaults sources list --vault <vault>.\n" + vaultArgHelp,
 		Example: `  onecli vaults get Production
   onecli vaults get <vault> --json`,
 		Args: exactArgs("<vault>"),
@@ -139,11 +108,7 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			sources, err := client.Sources(cmd.Context(), v.ID)
-			if err != nil {
-				return ownerFail(err)
-			}
-			return f.Printer().Print(vaultDetailOut{vaultOut: toVaultOut(v), Sources: mapRows(sources, toSourceOut)}, vaultDetail)
+			return f.Printer().Print(toVaultOut(v), vaultDetail)
 		},
 	}
 }

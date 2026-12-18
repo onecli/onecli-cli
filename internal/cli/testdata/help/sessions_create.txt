@@ -27,8 +27,6 @@ Examples:
   onecli sessions create --services all
   onecli sessions create --vault Production --services all
   onecli sessions create --vault Production --services github,Stripe --for 7d
-  onecli sessions create --vault Production --services github \
-    --sources bitwarden
   onecli sessions create --vault Production --services <service> \
     --name "Release bot" --no-expiry
 
@@ -48,13 +46,6 @@ Flags:
                             provider
       --services services   The services it can use, comma-separated, or
                             the word all
-      --sources id          Also let it read from these paired password
-                            managers, comma-separated: each by its id, its
-                            name, or its provider (bitwarden) when the
-                            vault has one of it. Never implied: 'all'
-                            services never includes a password manager.
-                            Only one a session can list: see 'onecli
-                            vaults get <vault>'
       --vault vault         The vault the session is on (id, name or slug)
 
 Global flags:

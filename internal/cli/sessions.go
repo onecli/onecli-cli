@@ -48,34 +48,17 @@ var sessionDetail = output.Detail(
 	return paused + sessionServicesFooter(r, st)
 })
 
-// sessionSourceKind is the kind of an entry of a session's services that
-// is a paired password manager, not a service of the vault. Its app is
-// the password manager's provider.
-const sessionSourceKind = "source"
-
-// sessionServicesFooter lists what a session was given: its services,
-// then, apart, the password managers it may read from.
+// sessionServicesFooter lists the services a session was given.
 func sessionServicesFooter(r sessionOut, st output.Style) string {
-	var services, sources strings.Builder
+	if len(r.Services) == 0 {
+		return st.Dim("It can use no service: its calls go out with no credential.") + "\n"
+	}
+	var b strings.Builder
+	b.WriteString(st.Bold("Services") + "\n")
 	for _, sv := range r.Services {
-		if sv.Kind != sessionSourceKind {
-			services.WriteString("  " + output.Clean(sv.Name) + " " + st.Dim("("+sv.ID+", "+sv.Kind+")") + "\n")
-			continue
-		}
-		provider := ""
-		if sv.App != nil {
-			provider = ", " + output.Clean(*sv.App)
-		}
-		sources.WriteString("  " + output.Clean(sv.Name) + " " + st.Dim("("+sv.ID+provider+")") + "\n")
+		b.WriteString("  " + output.Clean(sv.Name) + " " + st.Dim("("+sv.ID+", "+sv.Kind+")") + "\n")
 	}
-	out := st.Dim("It can use no service: its calls go out with no credential.") + "\n"
-	if services.Len() > 0 {
-		out = st.Bold("Services") + "\n" + services.String()
-	}
-	if sources.Len() > 0 {
-		out += "\n" + st.Bold("Password managers") + "\n" + sources.String()
-	}
-	return out
+	return b.String()
 }
 
 // sessionPaused is the status of a session that is not over and whose
@@ -233,7 +216,6 @@ type createSessionOptions struct {
 
 	Vault    string
 	Services []string
-	Sources  []string
 	Life     lifeFlags
 	Name     string
 	Kind     string
@@ -258,9 +240,6 @@ func startedSessionText(s startedSessionOut, st output.Style) string {
 	}
 	b.WriteString(st.Success("Started agent session "+quote(output.Clean(s.Name))+" ("+s.ID+") on vault "+s.VaultID) +
 		st.Dim(", "+sessionCanUse(s.sessionOut)+", "+ends) + "\n")
-	if line := sourcesLine(sessionSources(s.Services)); line != "" {
-		b.WriteString(line + "\n")
-	}
 	b.WriteString("\n")
 	api := output.Clean(s.API)
 	b.WriteString("Its token, shown only now:\n  " + st.Cyan(s.Token) + "\n\n")
@@ -307,8 +286,6 @@ terminal picks one. Anyone else gets them listed and nothing starts.
 		Example: `  onecli sessions create --services all
   onecli sessions create --vault Production --services all
   onecli sessions create --vault Production --services github,Stripe --for 7d
-  onecli sessions create --vault Production --services github \
-    --sources bitwarden
   onecli sessions create --vault Production --services <service> \
     --name "Release bot" --no-expiry
 
@@ -326,7 +303,6 @@ terminal picks one. Anyone else gets them listed and nothing starts.
 	fl.StringVar(&o.Vault, "vault", "", "The `vault` the session is on (id, name or slug)")
 	fl.StringSliceVar(&o.Services, "services", nil, "The `services` it can use, comma-separated, or the word all")
 	_ = cmd.MarkFlagRequired("services")
-	fl.StringSliceVar(&o.Sources, "sources", nil, sourcesFlagHelp)
 	addLifeFlags(cmd, &o.Life, "")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent uses it: claude, codex, cursor, hermes, jcode, opencode, openclaw")
@@ -365,9 +341,6 @@ func (o *createSessionOptions) run(cmd *cobra.Command) error {
 		if in.Services, err = resolveServiceIDs(ctx, client, vaultID, o.Services); err != nil {
 			return err
 		}
-	}
-	if in.SourceIDs, _, err = resolveSourceIDs(ctx, client, vaultID, o.Sources); err != nil {
-		return err
 	}
 	life.apply(&in.ExpiresIn, &in.NoExpiry)
 	if o.DryRun {
@@ -488,10 +461,8 @@ cannot be extended: start a new one.`,
 type sessionServiceChange struct {
 	SessionID string `json:"session_id"`
 	ServiceID string `json:"service_id"`
-	// Source says the id is a paired password manager's, not a service's.
-	Source  bool `json:"source"`
-	Added   bool `json:"added"`
-	Removed bool `json:"removed"`
+	Added     bool   `json:"added"`
+	Removed   bool   `json:"removed"`
 }
 
 // newSessionServicesCmd is `sessions services`, shaped like `vaults services`.
@@ -519,11 +490,8 @@ func newSessionsServiceCmd(f *Factory, add bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   use + " <session> <service>",
 		Short: short,
-		Long: long + serviceArgHelp + "\n\nA paired password manager is given and taken away the same way: name it by\n" +
-			"its id, its name or its provider (see 'onecli vaults get <vault>'). A word that\n" +
-			"names both a service and a password manager is refused: use the id.",
+		Long:  long + serviceArgHelp,
 		Example: "  onecli sessions services " + use + " <session> github\n" +
-			"  onecli sessions services " + use + " <session> bitwarden\n" +
 			"  onecli sessions services " + use + " <session> <service> --dry-run",
 		Args: exactArgs("<session>", "<service>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -539,7 +507,7 @@ func newSessionsServiceCmd(f *Factory, add bool) *cobra.Command {
 			if err != nil {
 				return ownerFail(err)
 			}
-			sv, err := resolveServiceOrSource(cmd.Context(), client, s.VaultID, args[1], add)
+			sv, err := resolveService(cmd.Context(), client, s.VaultID, args[1])
 			if err != nil {
 				return err
 			}
@@ -555,15 +523,10 @@ func newSessionsServiceCmd(f *Factory, add bool) *cobra.Command {
 			if err != nil {
 				return liveOnly(ownerFail(err))
 			}
-			res := sessionServiceChange{SessionID: id, ServiceID: sv.ID, Source: sv.Source, Added: add, Removed: !add}
+			res := sessionServiceChange{SessionID: id, ServiceID: sv.ID, Added: add, Removed: !add}
 			return f.Printer().Print(res, output.Message(func(r sessionServiceChange, st output.Style) string {
 				what := quote(output.Clean(sv.Name)) + " (" + r.ServiceID + ")"
-				switch {
-				case r.Source && r.Added:
-					return st.Success("Agent session "+r.SessionID+" can now read from the password manager "+what) + "\n"
-				case r.Source:
-					return st.Success("Agent session "+r.SessionID+" can no longer read from the password manager "+what) + "\n"
-				case r.Added:
+				if r.Added {
 					return st.Success("Agent session "+r.SessionID+" can now use "+what) + "\n"
 				}
 				return st.Success("Agent session "+r.SessionID+" can no longer use "+what) + "\n"

@@ -114,10 +114,7 @@ type connectedResult struct {
 	// SettingsWarning says what failed without losing a session that was
 	// already started: agent.env is kept, and this says how to retry.
 	SettingsWarning string `json:"settings_warning,omitempty"`
-	// Sources are the password managers the session was given, when it
-	// was started here with --sources: as the API's answer listed them.
-	Sources []sessionServiceOut `json:"sources,omitempty"`
-	Next    string              `json:"next"`
+	Next            string `json:"next"`
 }
 
 // saveSession writes agent.env for a and the profile line. It never

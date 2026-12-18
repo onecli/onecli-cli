@@ -51,10 +51,7 @@ type runOptions struct {
 	// Services are the services the run's session gets, with a sign-in.
 	// None: every service the vault has.
 	Services []string
-	// Sources are the paired password managers the run's session may
-	// read from.
-	Sources []string
-	Args    []string
+	Args     []string
 }
 
 // runSource is where run's gateway configuration comes from, as a dry
@@ -139,7 +136,6 @@ Its calls through the gateway work.`,
 	fl.BoolVar(&c.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
 	addSessionVaultFlag(cmd, &c.Vault)
 	fl.StringSliceVar(&c.Services, "services", nil, "With your sign-in: only these `services`, comma-separated (unset: all of them)")
-	fl.StringSliceVar(&c.Sources, "sources", nil, "With your sign-in: "+sourcesFlagHelp)
 	return cmd
 }
 
@@ -180,8 +176,8 @@ func (c *runOptions) run(ctx context.Context) error {
 			return err
 		}
 		source = runFromSignIn
-	} else if len(c.Services) > 0 || len(c.Sources) > 0 {
-		return validationErr("--services and --sources go with your sign-in: this place holds an agent session, whose services are already picked")
+	} else if len(c.Services) > 0 {
+		return validationErr("--services goes with your sign-in: this place holds an agent session, whose services are already picked")
 	}
 	var cfg *api.GatewayConfig
 	// The API the agent's session belongs to: the skill is read from it.
@@ -259,9 +255,6 @@ func (c *runOptions) run(ctx context.Context) error {
 			payload["services"] = api.AllServices
 			if len(c.Services) > 0 {
 				payload["services"] = c.Services
-			}
-			if len(c.Sources) > 0 {
-				payload["sources"] = c.Sources
 			}
 		}
 		return out.DryRun("Would exec command with OneCLI gateway", payload)

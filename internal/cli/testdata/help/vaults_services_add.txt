@@ -15,6 +15,14 @@ An API key is sent as "Authorization: Bearer <key>" unless you say:
   --param key               as this URL parameter
   --path-template /bot{value}  in the URL path, where {value} is
 
+Or the key reads its value from a password manager connected to the vault
+('onecli vaults sources'): the key holds a reference, and the gateway
+reads the value from the password manager when a call needs it:
+  --from 1password --ref op://<vault>/<item>/<field>
+  --from bitwarden --item <id> [--field password|username]
+  --from bitwarden --find <website>   asks Bitwarden on your computer
+This needs a person who manages the vault.
+
 Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.
 
 Usage:
@@ -25,11 +33,15 @@ Examples:
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com
 
-  # Reads the value from a file, or from a password manager
+  # Reads the value from a file
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com < stripe.key
-  op read op://dev/stripe/key | onecli vaults services add --vault Production \
-    --name Stripe --host api.stripe.com
+
+  # Reads the value from a connected password manager, at each call
+  onecli vaults services add --vault Production --name Stripe \
+    --host api.stripe.com --from 1password --ref op://dev/stripe/key
+  onecli vaults services add --vault Production --name GitHub \
+    --host api.github.com --from bitwarden --find github.com
 
   # A key sent in its own header, or as a URL parameter
   onecli vaults services add --vault Production --name Resend \
@@ -44,10 +56,17 @@ Examples:
 Flags:
       --dry-run              Show the request that would be sent, without
                              sending it
+      --field field          With --from bitwarden: the field to read,
+                             password or username (unset: password)
+      --find website         With --from bitwarden: find the item for this
+                             website, approved on your computer
+      --from manager         Read the value from this connected password
+                             manager: 1password or bitwarden
       --header header        Send the key in this header, as it is, not as
                              a bearer token
       --host host            The host the key is for, for example
                              api.stripe.com (an API key)
+      --item id              With --from bitwarden: the item's id
       --name name            The key's name
       --param parameter      Send the key as this URL parameter
       --path path            Only calls under this path, for example /v1/*
@@ -55,6 +74,8 @@ Flags:
       --path-template path   Send the key in the URL path, where {value}
                              is: /bot{value}
       --provider provider    The LLM provider: anthropic or openai (an LLM key)
+      --ref reference        With --from 1password: the reference
+                             op://<vault>/<item>/<field>
       --vault vault          The vault to add the key to (id, name or slug)
 
 Global flags:

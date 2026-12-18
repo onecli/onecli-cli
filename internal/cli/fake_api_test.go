@@ -19,17 +19,15 @@ var (
 		{ID: "vlt_3", Name: "Shared", Slug: new("shared-a"), CreatedAt: "2026-11-03T10:00:00Z"},
 		{ID: "vlt_4", Name: "Shared", Slug: new("shared-b"), CreatedAt: "2026-11-04T10:00:00Z"},
 	}
-	// The password managers paired with each vault. The one of vlt_2 has
-	// the name of a service there: that word names neither. A session can
-	// list a Bitwarden, and never a 1Password.
+	// The password managers connected to each vault.
 	fixSources = map[string][]api.Source{
 		"vlt_1": {
-			{ID: "src_1", Provider: "bitwarden", Name: new("Team passwords"), Status: "paired", SessionsCanList: new(true), CreatedAt: "2026-11-08T10:00:00Z"},
-			{ID: "src_2", Provider: "onepassword", Status: "paired", SessionsCanList: new(false), CreatedAt: "2026-11-09T10:00:00Z"},
+			{ID: "src_1", Provider: "bitwarden", Name: new("Team passwords"), Status: "paired", Capabilities: api.SourceCapabilities{Search: true}, UsedBy: 1, CreatedAt: "2026-11-08T10:00:00Z"},
+			{ID: "src_2", Provider: "onepassword", Status: "paired", Capabilities: api.SourceCapabilities{Browse: true}, CreatedAt: "2026-11-09T10:00:00Z"},
 		},
 		"vlt_2": {
-			{ID: "src_3", Provider: "bitwarden", Name: new("Gmail work"), Status: "paired", SessionsCanList: new(true), CreatedAt: "2026-11-08T10:00:00Z"},
-			{ID: "src_4", Provider: "bitwarden", Status: "paired", SessionsCanList: new(true), CreatedAt: "2026-11-08T10:00:00Z"},
+			{ID: "src_3", Provider: "bitwarden", Name: new("Gmail work"), Status: "paired", Capabilities: api.SourceCapabilities{Search: true}, UsedBy: 1, CreatedAt: "2026-11-08T10:00:00Z"},
+			{ID: "src_4", Provider: "bitwarden", Status: "paired", Capabilities: api.SourceCapabilities{Search: true}, UsedBy: 1, CreatedAt: "2026-11-08T10:00:00Z"},
 		},
 	}
 	fixServices = []api.Service{
@@ -229,10 +227,6 @@ func signInAnswer(deviceKey string, manages bool) string {
 }
 
 // page answers a /v2 list: one page, no cursor.
-// notListableByAPI is the API's own words for a source no session can
-// list, as seen on the live stack.
-const notListableByAPI = "1Password is used through keys that point at it, so an agent session cannot list it."
-
 func page[T any](w http.ResponseWriter, data []T) {
 	if data == nil {
 		data = []T{}
@@ -315,7 +309,35 @@ func (f *fakeAPI) serveOwner() {
 		if host, ok := b["hostPattern"].(string); ok {
 			sv.Hosts = []string{host}
 		}
+		sv.Source = fakeServiceSource(b)
 		writeJSON(w, 201, sv)
+	})
+	handle("PUT /v2/services/{id}/value", func(w http.ResponseWriter, r *http.Request) {
+		sv, ok := findBy(fixServices, func(sv api.Service) bool { return sv.ID == r.PathValue("id") })
+		if !ok {
+			notFound(w)
+			return
+		}
+		sv.Version++
+		sv.Source = fakeServiceSource(body(r))
+		writeJSON(w, 200, sv)
+	})
+	handle("POST /v2/vaults/{id}/sources", func(w http.ResponseWriter, r *http.Request) {
+		b := body(r)
+		p, _ := b["provider"].(string)
+		writeJSON(w, 201, api.Source{ID: "src_new", Provider: p, Status: "connected", CreatedAt: "2026-12-01T10:00:00Z"})
+	})
+	handle("DELETE /v2/sources/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	handle("GET /v2/sources/{id}/entries", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("search") != "github.com" {
+			page(w, []api.SourceEntry{})
+			return
+		}
+		detail := "ada · github.com"
+		page(w, []api.SourceEntry{
+			{ID: "password", Kind: "field", Name: "Password", Detail: &detail, Ref: new("bw://item-9/password")},
+			{ID: "username", Kind: "field", Name: "Username", Detail: &detail, Ref: new("bw://item-9/username")},
+		})
 	})
 	handle("GET /v2/services/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if sv, ok := findBy(fixServices, func(sv api.Service) bool { return sv.ID == r.PathValue("id") }); ok {
@@ -407,21 +429,6 @@ func (f *fakeAPI) serveOwner() {
 				a.Services = append(a.Services, api.SessionService{ID: sv.ID, Kind: sv.Kind, Name: sv.Name, App: sv.App})
 			}
 		}
-		// A password manager the session was given is listed among its
-		// services with the kind source, its provider as the app.
-		given, _ := b["sourceIds"].([]any)
-		for _, id := range given {
-			if src, ok := findBy(fixSources[vault], func(s api.Source) bool { return s.ID == id }); ok && !*src.SessionsCanList {
-				writeV2Error(w, 422, "validation_failed", notListableByAPI, map[string]string{"field": "sources", "issue": "source_not_listable"})
-				return
-			}
-		}
-		for _, id := range given {
-			if src, ok := findBy(fixSources[vault], func(s api.Source) bool { return s.ID == id }); ok {
-				a.Services = append(a.Services, api.SessionService{ID: src.ID, Kind: "source", Name: sourceLabel(src), App: new(src.Provider)})
-			}
-		}
-		// The API's count is of that list: services and sources together.
 		a.ServiceCount = len(a.Services)
 		if b["noExpiry"] != true {
 			seconds := 3600.0
@@ -465,11 +472,8 @@ func (f *fakeAPI) serveOwner() {
 	changeServices := func(w http.ResponseWriter, r *http.Request) {
 		a, ok := session(r)
 		sv, found := findBy(fixServices, func(sv api.Service) bool { return sv.ID == r.PathValue("sid") })
-		src, source := findBy(fixSources[a.VaultID], func(s api.Source) bool { return s.ID == r.PathValue("sid") })
 		switch {
-		case ok && source && !*src.SessionsCanList && r.Method == http.MethodPut:
-			writeV2Error(w, 422, "validation_failed", notListableByAPI, map[string]string{"field": "sources", "issue": "source_not_listable"})
-		case !ok, !source && (!found || sv.VaultID != a.VaultID):
+		case !ok, !found || sv.VaultID != a.VaultID:
 			notFound(w)
 		case a.Status != "live":
 			writeV2Error(w, 409, "conflict", "This agent session has ended.")
@@ -676,4 +680,18 @@ func (h *harness) mustNotContain(secrets ...string) {
 			h.t.Fatalf("the output holds %q:\nstdout: %s\nstderr: %s", s, h.stdout, h.stderr)
 		}
 	}
+}
+
+// fakeServiceSource is the source a written key answers with: the one the
+// body sent, as the API echoes it.
+func fakeServiceSource(b map[string]any) *api.ServiceSource {
+	raw, err := json.Marshal(b["source"])
+	if err != nil {
+		return nil
+	}
+	var src *api.ServiceSource
+	if json.Unmarshal(raw, &src) != nil {
+		return nil
+	}
+	return src
 }

@@ -429,19 +429,19 @@ func TestPlainConnectWithSeveralVaultsListsThemAndAsksNobody(t *testing.T) {
 	}
 }
 
-// With a sign-in, the services, the password managers and the end go
+// With a sign-in, the services and the end go
 // with plain connect too: the vault is the one the sign-in picks.
 func TestPlainConnectWithASignInTakesServicesAndAnEnd(t *testing.T) {
 	h := ownerHarness(t)
 	t.Chdir(t.TempDir())
 	t.Setenv(vaultEnvVar, "Team")
-	h.ok("connect", "--no-profile", "--services", "github,Stripe", "--sources", "bitwarden", "--for", "7d")
+	h.ok("connect", "--no-profile", "--services", "github,Stripe", "--for", "7d")
 	calls := h.api.callsTo("POST /v2/agent-sessions")
 	if len(calls) != 1 || calls[0].Body["vaultId"] != "vlt_1" || calls[0].Body["expiresIn"] != 604800.0 {
 		t.Fatalf("calls = %+v", calls)
 	}
-	if got := string(mustJSON(t, calls[0].Body["services"])) + string(mustJSON(t, calls[0].Body["sourceIds"])); got != `["svc_1","svc_2"]["src_1"]` {
-		t.Fatalf("services and sources = %s", got)
+	if got := string(mustJSON(t, calls[0].Body["services"])); got != `["svc_1","svc_2"]` || calls[0].Body["sourceIds"] != nil {
+		t.Fatalf("services = %s, body = %v", got, calls[0].Body)
 	}
 	h.mustNotContain(sessionCanary, testKey)
 }
@@ -456,9 +456,9 @@ func TestConnectSaysWhyServicesAndAnEndAreRefused(t *testing.T) {
 		want string
 	}{
 		{name: "no sign-in", args: []string{"connect", "--services", "github"},
-			want: "--services, --sources, --for and --no-expiry need a sign-in ('onecli login'): with none, your person picks them on the page the link opens"},
+			want: "--services, --for and --no-expiry need a sign-in ('onecli login'): with none, your person picks them on the page the link opens"},
 		{name: "a held token", args: []string{"connect", "--from-env", "--for", "7d"}, env: testToken,
-			want: "--services, --sources, --for and --no-expiry do not go with a token you already hold: its session has them already"},
+			want: "--services, --for and --no-expiry do not go with a token you already hold: its session has them already"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
