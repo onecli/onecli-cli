@@ -337,7 +337,7 @@ onecli run --vault <vault> -- <agent>     # your person runs this: an agent with
 - A key's value goes in only through standard input
   (`onecli vaults services add --vault V --name N --host H < file`), never
   as an argument. Never ask the person to paste a key into the chat.
-  A key can instead read from a password manager connected to the vault
+  A key can instead read from a secret manager connected to the vault
   (`onecli vaults sources list --vault V`): `--from 1password --ref
   op://...`, or `--from bitwarden --item <id>` or `--find <website>`.
 - On your person's own computer, where they signed in with `onecli login`

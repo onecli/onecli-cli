@@ -15,9 +15,9 @@ An API key is sent as "Authorization: Bearer <key>" unless you say:
   --param key               as this URL parameter
   --path-template /bot{value}  in the URL path, where {value} is
 
-Or the key reads its value from a password manager connected to the vault
+Or the key reads its value from a secret manager connected to the vault
 ('onecli vaults sources'): the key holds a reference, and the gateway
-reads the value from the password manager when a call needs it:
+reads the value from the secret manager when a call needs it:
   --from 1password --ref op://<vault>/<item>/<field>
   --from bitwarden --item <id> [--field password|username]
   --from bitwarden --find <website>   asks Bitwarden on your computer
@@ -37,7 +37,7 @@ Examples:
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com < stripe.key
 
-  # Reads the value from a connected password manager, at each call
+  # Reads the value from a connected secret manager, at each call
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com --from 1password --ref op://dev/stripe/key
   onecli vaults services add --vault Production --name GitHub \
@@ -60,7 +60,7 @@ Flags:
                              password or username (unset: password)
       --find website         With --from bitwarden: find the item for this
                              website, approved on your computer
-      --from manager         Read the value from this connected password
+      --from manager         Read the value from this connected secret
                              manager: 1password or bitwarden
       --header header        Send the key in this header, as it is, not as
                              a bearer token

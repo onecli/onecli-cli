@@ -93,7 +93,7 @@ const AllServices = "all"
 type NewSession struct {
 	VaultID  string `json:"vaultId"`
 	Services any    `json:"services"`
-	// SourceIDs are the paired password managers the session may read
+	// SourceIDs are the paired secret managers the session may read
 	// from. "all" services never includes one.
 	SourceIDs []string `json:"sourceIds,omitempty"`
 	Name      string   `json:"name,omitempty"`

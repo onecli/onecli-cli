@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The password managers a vault connects to: the word a person types
+// The secret managers a vault connects to: the word a person types
 // (--from, --provider), and the provider the API names.
 const (
 	fromOnePassword     = "1password"
@@ -88,7 +88,7 @@ type sourceFlags struct {
 // addSourceFlags adds --from, --ref, --item, --field and --find.
 func addSourceFlags(cmd *cobra.Command, s *sourceFlags) {
 	fl := cmd.Flags()
-	fl.StringVar(&s.From, "from", "", "Read the value from this connected password `manager`: 1password or bitwarden")
+	fl.StringVar(&s.From, "from", "", "Read the value from this connected secret `manager`: 1password or bitwarden")
 	fl.StringVar(&s.Ref, "ref", "", "With --from 1password: the `reference` op://<vault>/<item>/<field>")
 	fl.StringVar(&s.Item, "item", "", "With --from bitwarden: the item's `id`")
 	fl.StringVar(&s.Find, "find", "", "With --from bitwarden: find the item for this `website`, approved on your computer")
@@ -98,7 +98,7 @@ func addSourceFlags(cmd *cobra.Command, s *sourceFlags) {
 	_ = cmd.RegisterFlagCompletionFunc("field", cobra.FixedCompletions(bitwardenFields, cobra.ShellCompDirectiveNoFileComp))
 }
 
-// set reports whether the value comes from a password manager.
+// set reports whether the value comes from a secret manager.
 func (s sourceFlags) set() bool { return s.From != "" }
 
 // check refuses flags that do not go together, before any call.
@@ -212,17 +212,17 @@ func fromWord(provider string) string {
 // The issues the API names when it refuses a source or a key that reads
 // from one, and the next step for each.
 var sourceIssueActions = map[string]string{
-	"connection_rejected": "the password manager refused the token or pairing code: check it, then connect again",
-	"not_found": "the password manager has no such item or field: check the reference " +
+	"connection_rejected": "the secret manager refused the token or pairing code: check it, then connect again",
+	"not_found": "the secret manager has no such item or field: check the reference " +
 		"(Bitwarden: also that its vault is unlocked and you approved the request; a miss is remembered about 30 s)",
 	"not_header_safe": "that field holds text that cannot be sent in an HTTP header: pick another field",
 	"invalid_ref":     "give a reference like op://<vault>/<item>/<field>, or bw://<item-id>/password",
 	"not_connected":   "connect it first: onecli vaults sources connect --vault <vault> --provider <1password|bitwarden>",
-	"source_not_connected": "connect the password manager again first: " +
+	"source_not_connected": "connect the secret manager again first: " +
 		"onecli vaults sources connect --vault <vault> --provider <1password|bitwarden>",
-	"source_key_not_movable": "a key that reads from a password manager stays in its vault: add it again in the other vault",
-	"source_not_listable":    "password managers are no longer added to agent sessions: point a key at an item instead",
-	"not_supported":          "this password manager is not searched that way",
+	"source_key_not_movable": "a key that reads from a secret manager stays in its vault: add it again in the other vault",
+	"source_not_listable":    "secret managers are no longer added to agent sessions: point a key at an item instead",
+	"not_supported":          "this secret manager is not searched that way",
 	// Not reached from the flags: they send a value or a source, never both.
 	"value_or_source": "give the value on standard input, or --from with its item, not both",
 }
@@ -242,7 +242,7 @@ func sourceIssueAction(e *api.APIError) string {
 	return ""
 }
 
-// sourceOut is a password manager connected to a vault.
+// sourceOut is a secret manager connected to a vault.
 type sourceOut struct {
 	ID              string  `json:"id"`
 	VaultID         string  `json:"vault_id"`
@@ -278,7 +278,7 @@ var sourcesTable = output.Table(
 	output.Column{Title: "Status", Key: "status"},
 	output.Column{Title: "Keys", Key: "used_by"},
 	output.Column{Title: "Last connected", Key: "last_connected_at", Time: true},
-).Empty("No password manager connected to this vault. Connect one: onecli vaults sources connect --help")
+).Empty("No secret manager connected to this vault. Connect one: onecli vaults sources connect --help")
 
 var connectedSourceView = output.Message(func(s connectedSourceOut, st output.Style) string {
 	verb := "Connected "
@@ -290,11 +290,10 @@ var connectedSourceView = output.Message(func(s connectedSourceOut, st output.St
 })
 
 func newVaultSourcesCmd(f *Factory) *cobra.Command {
-	cmd := newGroupCmd("sources", "Manage the password managers a vault reads keys from")
-	cmd.Long = `Manage the password managers connected to a vault: 1Password and Bitwarden.
-A key of the vault reads its value from an item of one ('onecli vaults
-services add --from'): the key holds a reference, and the gateway reads
-the value from the password manager when a call needs it.`
+	cmd := newGroupCmd("sources", "Manage the secret managers a vault reads keys from")
+	cmd.Long = `Manage the secret managers connected to a vault: 1Password and Bitwarden.
+A key can read its value from an item in one ('onecli vaults services
+add --from'). The gateway reads the value when a call needs it.`
 	cmd.Example = `  onecli vaults sources list --vault Production
   onecli vaults sources connect --vault Production --provider 1password \
     < token.txt
@@ -307,8 +306,8 @@ func newSourcesListCmd(f *Factory) *cobra.Command {
 	var vault string
 	cmd := &cobra.Command{
 		Use:   "list --vault <vault>",
-		Short: "List the password managers connected to a vault",
-		Long:  "List the password managers connected to a vault, and how many keys read\nfrom each.\n" + vaultArgHelp,
+		Short: "List the secret managers connected to a vault",
+		Long:  "List the secret managers connected to a vault, and how many keys read\nfrom each.\n" + vaultArgHelp,
 		Example: `  onecli vaults sources list --vault Production
   onecli vaults sources list --vault <vault> --fields id,provider`,
 		Args: exactArgs(),
@@ -337,7 +336,7 @@ func newSourcesConnectCmd(f *Factory) *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "connect --vault <vault> --provider <provider>",
-		Short: "Connect a password manager to a vault",
+		Short: "Connect a secret manager to a vault",
 		Long: `Connect 1Password or Bitwarden to a vault, or replace the vault's
 connection to it. Keys of the vault can then read their values from it.
 
@@ -419,7 +418,7 @@ Give it access only to what agents need.
 		},
 	}
 	addVaultFlag(cmd, &vault, "The `vault` to connect it to")
-	cmd.Flags().StringVar(&provider, "provider", "", "The password `manager`: 1password or bitwarden")
+	cmd.Flags().StringVar(&provider, "provider", "", "The secret `manager`: 1password or bitwarden")
 	_ = cmd.MarkFlagRequired("provider")
 	_ = cmd.RegisterFlagCompletionFunc("provider", cobra.FixedCompletions(sourceWords, cobra.ShellCompDirectiveNoFileComp))
 	addDryRunFlag(cmd, &dryRun)
@@ -431,8 +430,8 @@ func newSourcesDisconnectCmd(f *Factory) *cobra.Command {
 	var yes, dryRun bool
 	cmd := &cobra.Command{
 		Use:   "disconnect <source>",
-		Short: "Disconnect a password manager from a vault",
-		Long: `Disconnect a password manager from its vault. Every key that reads from it
+		Short: "Disconnect a secret manager from a vault",
+		Long: `Disconnect a secret manager from its vault. Every key that reads from it
 stops working until it is connected again.
 
 A <source> is its id, or its provider (1password, bitwarden) with --vault.
@@ -463,7 +462,7 @@ It asks first. Where no one can be asked, it needs --yes.`,
 				if i < 0 {
 					return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
 						msg:    "this vault has no " + providerName(p) + " connected",
-						action: "see its password managers: onecli vaults sources list --vault <vault>"}
+						action: "see its secret managers: onecli vaults sources list --vault <vault>"}
 				}
 				id = sources[i].ID
 			case vault != "":
@@ -474,15 +473,15 @@ It asks first. Where no one can be asked, it needs --yes.`,
 				}
 			}
 			if dryRun {
-				return f.Printer().DryRun("Would disconnect the password manager", map[string]any{"method": "DELETE", "path": "/v2/sources/" + id})
+				return f.Printer().DryRun("Would disconnect the secret manager", map[string]any{"method": "DELETE", "path": "/v2/sources/" + id})
 			}
-			if err := f.confirm(yes, "Disconnect password manager "+id+"? Every key that reads from it stops working."); err != nil {
+			if err := f.confirm(yes, "Disconnect secret manager "+id+"? Every key that reads from it stops working."); err != nil {
 				return err
 			}
 			if err := client.DisconnectSource(cmd.Context(), id); err != nil {
 				return ownerFail(err)
 			}
-			return f.Printer().Print(deletedOut{ID: id, Deleted: true}, deletedView("Disconnected password manager"))
+			return f.Printer().Print(deletedOut{ID: id, Deleted: true}, deletedView("Disconnected secret manager"))
 		},
 	}
 	cmd.Flags().StringVar(&vault, "vault", "", "With a provider: the `vault` it is connected to (id, name or slug)")

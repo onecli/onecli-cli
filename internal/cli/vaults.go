@@ -95,7 +95,7 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
 		Use:   "get <vault>",
 		Short: "Show one vault",
 		Long: "Show one vault: how many services, live agent sessions and people it has.\n" +
-			"Its password managers: onecli vaults sources list --vault <vault>.\n" + vaultArgHelp,
+			"Its secret managers: onecli vaults sources list --vault <vault>.\n" + vaultArgHelp,
 		Example: `  onecli vaults get Production
   onecli vaults get <vault> --json`,
 		Args: exactArgs("<vault>"),

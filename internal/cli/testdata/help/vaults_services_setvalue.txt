@@ -1,12 +1,12 @@
 Give a key a new value: a new version of it, used from the next call on.
 
 The value is read from standard input, or asked for without echo in a
-terminal. Or the key reads it from a password manager connected to its
+terminal. Or the key reads it from a secret manager connected to its
 vault, with the same flags as 'onecli vaults services add':
   --from 1password --ref op://<vault>/<item>/<field>
   --from bitwarden --item <id> [--field password|username]
   --from bitwarden --find <website>
-A key that read from a password manager goes back to a value of its own
+A key that read from a secret manager goes back to a value of its own
 when you give it one.
 
 Usage:
@@ -25,8 +25,8 @@ Flags:
                         or username (unset: password)
       --find website    With --from bitwarden: find the item for this
                         website, approved on your computer
-      --from manager    Read the value from this connected password
-                        manager: 1password or bitwarden
+      --from manager    Read the value from this connected secret manager:
+                        1password or bitwarden
       --item id         With --from bitwarden: the item's id
       --ref reference   With --from 1password: the reference
                         op://<vault>/<item>/<field>

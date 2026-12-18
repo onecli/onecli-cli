@@ -193,7 +193,7 @@ type serviceOut struct {
 	LastUsedAt     *string         `json:"last_used_at"`
 	SentAs         *string         `json:"sent_as,omitempty"`
 	AddedBy        *string         `json:"added_by,omitempty"`
-	// Source is the password manager item the key reads its value from:
+	// Source is the secret manager item the key reads its value from:
 	// null for a value of its own, and for an app.
 	Source *serviceSourceOut `json:"source"`
 }

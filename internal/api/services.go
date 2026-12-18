@@ -44,7 +44,7 @@ type Service struct {
 	Source *ServiceSource `json:"source,omitempty"`
 }
 
-// ServiceSource is the item of a connected password manager a key reads
+// ServiceSource is the item of a connected secret manager a key reads
 // its value from. Ref names the item, never holds the value. Label is the
 // item's path in names (vault, item, field), when the API knows it.
 type ServiceSource struct {

@@ -19,7 +19,7 @@ var (
 		{ID: "vlt_3", Name: "Shared", Slug: new("shared-a"), CreatedAt: "2026-11-03T10:00:00Z"},
 		{ID: "vlt_4", Name: "Shared", Slug: new("shared-b"), CreatedAt: "2026-11-04T10:00:00Z"},
 	}
-	// The password managers connected to each vault.
+	// The secret managers connected to each vault.
 	fixSources = map[string][]api.Source{
 		"vlt_1": {
 			{ID: "src_1", Provider: "bitwarden", Name: new("Team passwords"), Status: "paired", Capabilities: api.SourceCapabilities{Search: true}, UsedBy: 1, CreatedAt: "2026-11-08T10:00:00Z"},
