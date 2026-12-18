@@ -60,7 +60,7 @@ Flags:
                              password or username (unset: password)
       --find website         With --from bitwarden: find the item for this
                              website, approved on your computer
-      --from manager         Read the value from this connected password
+      --from manager         Read the value from this connected secret
                              manager: 1password or bitwarden
       --header header        Send the key in this header, as it is, not as
                              a bearer token

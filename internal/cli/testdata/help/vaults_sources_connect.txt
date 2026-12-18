@@ -29,7 +29,7 @@ Examples:
 Flags:
       --dry-run            Show the request that would be sent, without
                            sending it
-      --provider manager   The password manager: 1password or bitwarden
+      --provider manager   The secret manager: 1password or bitwarden
       --vault vault        The vault to connect it to (id, name or slug)
 
 Global flags:

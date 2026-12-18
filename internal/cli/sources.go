@@ -88,7 +88,7 @@ type sourceFlags struct {
 // addSourceFlags adds --from, --ref, --item, --field and --find.
 func addSourceFlags(cmd *cobra.Command, s *sourceFlags) {
 	fl := cmd.Flags()
-	fl.StringVar(&s.From, "from", "", "Read the value from this connected password `manager`: 1password or bitwarden")
+	fl.StringVar(&s.From, "from", "", "Read the value from this connected secret `manager`: 1password or bitwarden")
 	fl.StringVar(&s.Ref, "ref", "", "With --from 1password: the `reference` op://<vault>/<item>/<field>")
 	fl.StringVar(&s.Item, "item", "", "With --from bitwarden: the item's `id`")
 	fl.StringVar(&s.Find, "find", "", "With --from bitwarden: find the item for this `website`, approved on your computer")
@@ -418,7 +418,7 @@ Give it access only to what agents need.
 		},
 	}
 	addVaultFlag(cmd, &vault, "The `vault` to connect it to")
-	cmd.Flags().StringVar(&provider, "provider", "", "The password `manager`: 1password or bitwarden")
+	cmd.Flags().StringVar(&provider, "provider", "", "The secret `manager`: 1password or bitwarden")
 	_ = cmd.MarkFlagRequired("provider")
 	_ = cmd.RegisterFlagCompletionFunc("provider", cobra.FixedCompletions(sourceWords, cobra.ShellCompDirectiveNoFileComp))
 	addDryRunFlag(cmd, &dryRun)
