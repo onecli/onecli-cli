@@ -11,7 +11,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
-// A key that reads from a password manager sends a source, never a
+// A key that reads from a secret manager sends a source, never a
 // value, and reads nothing from standard input.
 func TestServicesAddFromAPasswordManager(t *testing.T) {
 	cases := []struct {
@@ -447,7 +447,7 @@ func TestSourcesFlagIsGone(t *testing.T) {
 }
 
 // stdinUnread fails when the command read standard input: a key that reads
-// from a password manager, and a dry run, never hold a value.
+// from a secret manager, and a dry run, never hold a value.
 func stdinUnread(t *testing.T, h *harness, want string) {
 	t.Helper()
 	if rest, _ := io.ReadAll(h.streams.In); string(rest) != want {

@@ -12,14 +12,14 @@ import (
 // answers only once its person approves on their computer.
 const sourceSearchTimeout = 5 * time.Minute
 
-// Source is a password manager connected to a vault (1Password,
+// Source is a secret manager connected to a vault (1Password,
 // Bitwarden). A key of that vault can read its value from it: the key
 // holds a reference, never the value.
 type Source struct {
 	ID string `json:"id"`
-	// Provider is the password manager: onepassword or bitwarden.
+	// Provider is the secret manager: onepassword or bitwarden.
 	Provider string `json:"provider"`
-	// Name is the name the password manager gave, when it gave one.
+	// Name is the name the secret manager gave, when it gave one.
 	Name         *string            `json:"name"`
 	Status       string             `json:"status"`
 	Capabilities SourceCapabilities `json:"capabilities"`
@@ -46,7 +46,7 @@ type SourceEntry struct {
 	Ref    *string `json:"ref"`
 }
 
-// NewSource connects a password manager to a vault. The token or the
+// NewSource connects a secret manager to a vault. The token or the
 // pairing code is a secret: sent in the body once, never printed. String
 // and GoString hide it from any %v.
 type NewSource struct {
@@ -74,12 +74,12 @@ func (n NewSource) GoString() string { return n.String() }
 
 type newSourceShown NewSource
 
-// Sources lists the password managers connected to a vault.
+// Sources lists the secret managers connected to a vault.
 func (c *Client) Sources(ctx context.Context, vaultID string) ([]Source, error) {
 	return listAll[Source](ctx, c, "/v2/vaults/"+esc(vaultID)+"/sources", nil)
 }
 
-// ConnectSource connects a password manager to a vault, or replaces the
+// ConnectSource connects a secret manager to a vault, or replaces the
 // vault's connection to it. Never retried: the secret is sent once.
 func (c *Client) ConnectSource(ctx context.Context, vaultID string, in NewSource) (Source, error) {
 	var src Source
@@ -87,7 +87,7 @@ func (c *Client) ConnectSource(ctx context.Context, vaultID string, in NewSource
 	return src, err
 }
 
-// DisconnectSource disconnects a password manager from its vault.
+// DisconnectSource disconnects a secret manager from its vault.
 func (c *Client) DisconnectSource(ctx context.Context, id string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/sources/" + esc(id)}, nil)
 }

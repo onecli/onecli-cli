@@ -279,11 +279,11 @@ onecli vaults services add --vault Production --provider anthropic < claude.key
 onecli vaults services set-value <service> < new.key
 ```
 
-### From a password manager
+### From a secret manager
 
 A key can read its value from 1Password or Bitwarden instead: it holds a
 reference to an item, and the gateway reads the value when a call needs it.
-Connect the password manager to the vault once. The token or pairing code
+Connect the secret manager to the vault once. The token or pairing code
 is read from standard input or a hidden prompt, never a flag:
 
 ```bash

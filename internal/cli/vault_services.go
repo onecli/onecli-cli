@@ -187,9 +187,9 @@ An API key is sent as "Authorization: Bearer <key>" unless you say:
   --param key               as this URL parameter
   --path-template /bot{value}  in the URL path, where {value} is
 
-Or the key reads its value from a password manager connected to the vault
+Or the key reads its value from a secret manager connected to the vault
 ('onecli vaults sources'): the key holds a reference, and the gateway
-reads the value from the password manager when a call needs it:
+reads the value from the secret manager when a call needs it:
   --from 1password --ref op://<vault>/<item>/<field>
   --from bitwarden --item <id> [--field password|username]
   --from bitwarden --find <website>   asks Bitwarden on your computer
@@ -204,7 +204,7 @@ Apps (GitHub, Gmail...) are connected on the vault's page, in the browser.`,
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com < stripe.key
 
-  # Reads the value from a connected password manager, at each call
+  # Reads the value from a connected secret manager, at each call
   onecli vaults services add --vault Production --name Stripe \
     --host api.stripe.com --from 1password --ref op://dev/stripe/key
   onecli vaults services add --vault Production --name GitHub \
@@ -489,12 +489,12 @@ func newServicesSetValueCmd(f *Factory) *cobra.Command {
 		Long: `Give a key a new value: a new version of it, used from the next call on.
 
 The value is read from standard input, or asked for without echo in a
-terminal. Or the key reads it from a password manager connected to its
+terminal. Or the key reads it from a secret manager connected to its
 vault, with the same flags as 'onecli vaults services add':
   --from 1password --ref op://<vault>/<item>/<field>
   --from bitwarden --item <id> [--field password|username]
   --from bitwarden --find <website>
-A key that read from a password manager goes back to a value of its own
+A key that read from a secret manager goes back to a value of its own
 when you give it one.`,
 		Example: `  onecli vaults services set-value <service> < new.key
   onecli vaults services set-value <service> --from 1password \
