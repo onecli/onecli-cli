@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -70,6 +71,11 @@ or two keys for one host), the gateway refuses it with multiple_services
 and lists their ids. --service-id names the one to use for every call the
 command makes, for a tool that cannot send the x-onecli-service-id
 header. Its id comes from 'onecli services' or that answer.
+
+Where the gateway cannot be used as a proxy (a platform's own proxy
+refuses it), exec sends each call to the gateway's address instead, by
+itself: the command trusts a certificate made for this run only, removed
+when it ends. HTTP/1.1 only, no WebSockets. --dry-run says which way.
 
 While the command runs, onecli says on stderr each call the gateway holds
 for your person's approval, with the page where they answer. On their own
@@ -280,9 +286,14 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	up, err := enforceUpstream(cfg.Env["HTTPS_PROXY"])
+	if err != nil {
+		return err
+	}
+	callWay := o.detectWay(ctx, up, f.SessionAPI().BaseURL())
 	if o.DryRun {
 		return f.Printer().DryRun("Would run the command with this agent session's proxy settings", o.dryRunDetail(map[string]any{
-			"binary": binary, "args": args, "env_set": envNames(cfg, !o.NoCA),
+			"binary": binary, "args": args, "env_set": envNames(cfg, !o.NoCA), "way": callWay.String(),
 		}))
 	}
 	// The token the command gets: the services it can use are the ones
@@ -290,12 +301,19 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err := o.checkService(ctx, f.SessionAPI(), cfg.Env[sessionenv.TokenVar]); err != nil {
 		return err
 	}
+	client, token := f.SessionAPI(), cfg.Env[sessionenv.TokenVar]
+	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, token) }
+	if callWay == localproxy.WayAddress {
+		srv := &localproxy.Server{Upstream: func(context.Context) (localproxy.Upstream, error) { return up, nil }}
+		// The command holds no token in the address form: its own onecli
+		// commands reach the session at a handle of this forwarder.
+		srv.Local = newTokenCalls(client, token, rand.Text())
+		return o.runAddressForm(binary, args, srv, sessionstore.Session{Key: sessionstore.Key{API: client.BaseURL()}})
+	}
 	caPath, err := o.caPath(cfg)
 	if err != nil {
 		return err
 	}
-	client, token := f.SessionAPI(), cfg.Env[sessionenv.TokenVar]
-	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, token) }
 	return o.start(binary, args, o.f.childEnv(cfg, caPath, true))
 }
 
@@ -313,6 +331,8 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 		return f.Printer().DryRun("Would run the command through an agent session your sign-in starts", o.dryRunDetail(map[string]any{
 			"binary": binary, "args": args, "vault": src.vaultLabel(),
 			"env_set": envNames(forwarderRunConfig(sessionstore.Session{}, "", false), !o.NoCA),
+			// The session that would be probed starts only when it runs.
+			"way": "proxy, or address when the proxy is blocked here (checked when it runs)",
 		}))
 	}
 	src, sess, err := f.openSession(ctx, o.Vault, false)
@@ -325,18 +345,25 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	}
 	o.held = signInHeldAsk(src, client)
 	src.proxyUser = o.proxyUser()
+	src.warn = f.Streams.Err
+	notices := &gatewayNotices{w: f.Streams.Err}
+	srv := &localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted,
+		Throttled: notices.Throttled, ClaimRequired: notices.ClaimRequired}
+	up, err := src.Upstream(ctx)
+	if err != nil {
+		return err
+	}
+	if o.detectWay(ctx, up, sess.API) == localproxy.WayAddress {
+		return o.runAddressForm(binary, args, srv, sess)
+	}
 	ln, err := localproxy.Listen()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
-	src.warn = f.Streams.Err
-	notices := &gatewayNotices{w: f.Streams.Err}
-	go func() {
-		_ = (&localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted, Password: password,
-			Throttled: notices.Throttled, ClaimRequired: notices.ClaimRequired}).Serve(ln)
-	}()
+	srv.Password = password
+	go func() { _ = srv.Serve(ln) }()
 
 	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
 	caPath, err := o.caPath(cfg)
@@ -528,4 +555,100 @@ func (o *execOptions) start(binary string, args, env []string) error {
 		return fmt.Errorf("could not start %s: %w", args[0], err)
 	}
 	return nil
+}
+
+// detectWay is how the command's calls reach the gateway at up: through
+// it as a proxy, or, where that path is blocked here, in its address form
+// (see localproxy.Detect). The probe's tunnel names the API's host, which
+// the gateway accepts and sends nothing to. --no-ca keeps the proxy: the
+// address form needs the command to trust the run's certificate.
+func (o *execOptions) detectWay(ctx context.Context, up localproxy.Upstream, api string) localproxy.Way {
+	u, err := url.Parse(api)
+	if o.NoCA || err != nil || u.Hostname() == "" {
+		return localproxy.WayProxy
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+		if u.Scheme == "http" {
+			port = "80"
+		}
+	}
+	return o.f.CallWay(ctx, up, net.JoinHostPort(u.Hostname(), port))
+}
+
+// addressFormNote is the one line exec says when it switches.
+const addressFormNote = "The proxy is blocked here: using the gateway's address form."
+
+// runAddressForm runs the command through a forwarder in this process
+// that sends each of its calls in the gateway's address form, with srv's
+// upstream. The command's TLS ends at the forwarder, with a certificate
+// authority made for this run: its key stays in memory, and its
+// certificate, in a private temporary folder, is trusted by the command
+// alone and removed when the command ends. The command holds no token.
+// With srv.Local set to a session's calls, it gets their handle
+// (ONECLI_RUN_SESSION), so its own onecli commands speak for the session.
+func (o *execOptions) runAddressForm(binary string, args []string, srv *localproxy.Server, sess sessionstore.Session) error {
+	f := o.f
+	ca, err := localproxy.NewRunCA()
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "onecli-exec-")
+	if err != nil {
+		return fmt.Errorf("making the run's certificate folder: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	caPath, err := writeRunCA(dir, ca.PEM())
+	if err != nil {
+		return err
+	}
+	ln, err := localproxy.Listen()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ln.Close() }()
+	password := rand.Text()
+	srv.Password = password
+	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, ServiceID: o.ServiceID}
+	calls, handle := srv.Local.(*sessionCalls)
+	if handle {
+		// A nested exec --service-id reaches this forwarder through the
+		// handle and names its service by the proxy user name, as with a
+		// run's forwarder: each of its requests carries that service.
+		srv.Users = sessionenv.IsServiceProxyUser
+		srv.Address.UserService = sessionenv.ServiceIDOf
+	}
+	go func() { _ = srv.Serve(ln) }()
+
+	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
+	if sess.VaultID == "" {
+		delete(cfg.Env, vaultEnvVar)
+	}
+	if handle {
+		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
+	}
+	f.Printer().Stderr(addressFormNote)
+	return o.start(binary, args, f.sessionChildEnv(cfg, caPath))
+}
+
+// writeRunCA writes the bundle a command in the address form trusts in
+// dir (private, 0700): the system roots, since a host it reaches past the
+// forwarder keeps its own certificate, then the run's CA. 0600.
+func writeRunCA(dir string, caPEM []byte) (string, error) {
+	roots, err := sessionenv.ReadSystemCAs()
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	buf.Write(roots)
+	if len(roots) > 0 && roots[len(roots)-1] != '\n' {
+		buf.WriteByte('\n')
+	}
+	buf.Write(caPEM)
+	path := filepath.Join(dir, sessionenv.CABundleFileName)
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		return "", fmt.Errorf("writing the run's certificate: %w", err)
+	}
+	return path, nil
 }

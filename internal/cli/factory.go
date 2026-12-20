@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/skill"
@@ -55,6 +58,11 @@ type Factory struct {
 	// read from the API at apiHost (see syncSkill and ensureSkill).
 	Skills func(apiHost string) (*skill.Syncer, error)
 
+	// CallWay tells, before exec runs a command, how its calls reach the
+	// gateway at u: as a proxy, or in its address form where the proxy
+	// path is blocked here. target is the host:port its probe names.
+	CallWay func(ctx context.Context, u localproxy.Upstream, target string) localproxy.Way
+
 	// stored reads the stored sign-in, once for the run (see
 	// storedSignIn).
 	stored  func() storedSignIn
@@ -89,6 +97,9 @@ func NewFactory(version string) *Factory {
 	f.APIHost, f.SignIn = f.personAPIHost, f.currentSignIn
 	f.SessionAPI = func() *sessionapi.Client { return sessionapi.New(f.sessionAPIHost()) }
 	f.Skills = func(apiHost string) (*skill.Syncer, error) { return newSkillSyncer(version, apiHost) }
+	f.CallWay = func(ctx context.Context, u localproxy.Upstream, target string) localproxy.Way {
+		return localproxy.Detect(ctx, u, target, http.ProxyFromEnvironment)
+	}
 	return f
 }
 
@@ -276,7 +287,7 @@ func (f *Factory) notSignedIn() *cliError {
 	if !st.in.Empty() && st.host == "" {
 		return fail("this sign-in was made by an older onecli and does not say which API it is for: the key was not sent", "onecli login")
 	}
-	return fail("you are not signed in", actionLoginOrSignup)
+	return fail("you are not signed in", actionSignIn)
 }
 
 // canPrompt reports whether a question may be asked: a person watches the
@@ -380,4 +391,18 @@ func (f *Factory) signInElsewhere() (signedIn, named string, elsewhere bool) {
 // sameAPI reports whether a and b name the same API address.
 func sameAPI(a, b string) bool {
 	return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
+}
+
+// useSignIn makes in the stored sign-in of the rest of this run: a sign-up
+// replaced its key in the credentials folder, and the commands after
+// must not send the old one, which works nowhere now.
+func (f *Factory) useSignIn(in auth.SignIn) {
+	st := f.storedSignIn()
+	st.in = in
+	f.stored = func() storedSignIn { return st }
+	// The run's sign-in held the old key: it holds the new one in its
+	// place, and keeps a person's API key it held beside it.
+	now := f.SignIn()
+	now.DeviceKey, now.DeviceID, now.AuthKey = in.DeviceKey, in.DeviceID, in.AuthKey
+	f.SignIn = func() auth.SignIn { return now }
 }

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
@@ -264,6 +266,10 @@ type harness struct {
 	t   *testing.T
 	api *fakeAPI
 
+	// detect, when set, is exec's probe of the way to the gateway. Not
+	// set: the proxy, with nothing dialed.
+	detect func(ctx context.Context, u localproxy.Upstream, target string) localproxy.Way
+
 	// key is the person's stored API key ("" for none), and authKey the
 	// auth key of a machine ("" for none).
 	key, authKey string
@@ -357,7 +363,17 @@ func (h *harness) factory() *Factory {
 			h.detached = append(h.detached, args)
 			return nil
 		},
+		CallWay: h.callWay,
 	}
+}
+
+// callWay stands in for the probe of exec: the proxy, unless the test
+// set h.detect to probe for real.
+func (h *harness) callWay(ctx context.Context, u localproxy.Upstream, target string) localproxy.Way {
+	if h.detect == nil {
+		return localproxy.WayProxy
+	}
+	return h.detect(ctx, u, target)
 }
 
 // reachedAs is the stand-in's address as this run names it: with apiAs

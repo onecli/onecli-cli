@@ -2,19 +2,16 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
-	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +30,6 @@ type connectOptions struct {
 	Life      lifeFlags
 	Name      string
 	Kind      string
-	Timeout   time.Duration
 	NoProfile bool
 	DryRun    bool
 }
@@ -49,7 +45,7 @@ session's token and the gateway's address, and a line that reads it in
 ~/.profile, and in the file zsh or bash reads in its place: ~/.zprofile,
 and ~/.bash_profile or ~/.bash_login when you have one.
 
-Three ways to connect. Use the first one that fits:
+Two ways to connect. Use the first one that fits:
   a token you were      with --token - or --from-env: the token whoever
   handed                manages your session gave you ('onecli sessions
                         create' prints one), read from standard input or
@@ -64,16 +60,14 @@ Three ways to connect. Use the first one that fits:
                         asked. It is for all the vault's services, or
                         the ones --services names, and lasts one hour
                         unless --for or --no-expiry says otherwise
-  asking a person       with no token and no sign-in, it prints a link
-                        and a code, then waits. Your person opens the
-                        link, checks that the page shows the same code,
-                        and picks the vault, the services and the end
-                        date
+
+With neither it starts nothing. On your own computer, sign up with
+'onecli signup --computer agent'. With your person here, 'onecli login'.
 
 The vault your sign-in uses is the one --vault names, else ONECLI_VAULT,
 else the nearest .onecli.json, else the default from 'onecli vaults use',
 else the only vault the sign-in reaches. With several and none named, it
-lists them and starts nothing: it never falls back to asking a person.
+lists them and starts nothing.
 
 A session ends at its end date, or when 'onecli disconnect' ends it. To
 connect this place again, disconnect it first.
@@ -84,13 +78,13 @@ API's own host. Where this place reaches the gateway somewhere else, say
 so: --gateway <host:port>, the host a name or an IPv4 address.
 
 Inside 'onecli run' it is refused: the run has its own agent session.
-For another service, ask whoever can manage your session to add it.`,
+For another service, 'onecli request <app>' gives the line to send your
+person.`,
 		Example: `  # With a token you were handed, kept out of shell history
   printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
   ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env
 
-  # Signed in: starts the session itself. Not signed in: prints a link
-  # and a code for your person, then waits
+  # Signed in: starts the session itself
   onecli connect
 
   # Signed in, for two services of a vault, for a week
@@ -112,8 +106,6 @@ For another service, ask whoever can manage your session to add it.`,
 	addLifeFlags(cmd, &o.Life, "With your sign-in: ")
 	fl.StringVar(&o.Name, "name", "", "The session's `name` (unset: the server picks one)")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent you are: claude, codex, cursor, hermes, jcode, opencode, openclaw (unset: guessed)")
-	fl.DurationVar(&o.Timeout, "timeout", 15*time.Minute, "How long to wait for your person when asking them")
-	fl.Bool("no-open", false, "Open no browser. connect never opens one: it prints the link, so this changes nothing")
 	fl.BoolVar(&o.NoProfile, "no-profile", false, "Do not add the line that reads agent.env to your shell profile")
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would be sent and written, without doing it")
 	cmd.MarkFlagsMutuallyExclusive("token", "from-env", "vault")
@@ -176,7 +168,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if insideRun() {
 		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
 			msg:    "this is already inside onecli run, which has its own agent session",
-			action: "to use another service, ask whoever can manage your session to add it. If the run's session is over, " + actionRunAgain}
+			action: "to use another service, run 'onecli request <app>' and send your person its line. If the run's session is over, " + actionRunAgain}
 	}
 	if err := checkSessionName(o.Name); err != nil {
 		return err
@@ -188,28 +180,24 @@ func (o *connectOptions) run(ctx context.Context) error {
 		return err
 	}
 	// The way to connect: a token already held, else this computer's
-	// sign-in, else asking a person. A vault named asks for the sign-in
-	// outright, and with none the refusal is the sign-in's own.
+	// sign-in. A vault named asks for the sign-in outright, and with none
+	// the refusal is the sign-in's own.
 	held := o.Token != "" || o.FromEnv
 	signIn := !held && (o.Vault != "" || f.hasSignIn())
+	if !held && !signIn {
+		return f.notSignedIn()
+	}
 	if signIn {
 		if err := f.claimRequired("connect"); err != nil {
 			return err
 		}
 	}
-	if !signIn && (len(o.Services) > 0 || o.Life.set()) {
-		if held {
-			return validationErr("--services, --for and --no-expiry do not go with a token you already hold: its session has them already")
-		}
-		return validationErr("--services, --for and --no-expiry need a sign-in ('onecli login'): " +
-			"with none, your person picks them on the page the link opens")
+	if held && (len(o.Services) > 0 || o.Life.set()) {
+		return validationErr("--services, --for and --no-expiry do not go with a token you already hold: its session has them already")
 	}
 	life, err := o.Life.read()
 	if err != nil {
 		return err
-	}
-	if o.Timeout <= 0 {
-		return validationErr("--timeout must be positive")
 	}
 	token, err := o.heldToken()
 	if err != nil {
@@ -247,7 +235,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 			return sessionapi.Session{ID: self.ID, Name: self.Name, VaultID: self.Vault.ID,
 				ExpiresAt: self.ExpiresAt, Gateway: self.Gateway, Token: token}, nil
 		}
-	case signIn:
+	default:
 		// With this computer's sign-in, and nobody asked: on the vault
 		// --vault names, else the one the sign-in's commands use.
 		starter, err := f.starterClient()
@@ -280,13 +268,6 @@ func (o *connectOptions) run(ctx context.Context) error {
 			return sessionapi.Session{ID: got.ID, Name: got.Name, VaultID: got.VaultID, ExpiresAt: got.ExpiresAt,
 				Gateway: sessionapi.Gateway(got.Gateway), Token: got.Token}, nil
 		}
-	default:
-		in := sessionapi.SessionRequestInput{Name: o.Name, Runtime: f.detectRuntime(), Kind: f.agentKind(o.Kind)}
-		if o.DryRun {
-			files["request"] = map[string]any{"method": "POST", "path": "/v2/agent-session-requests", "body": in}
-			return f.Printer().DryRun("Would ask your person for an agent session, wait for them, then write agent.env (mode 0600)", files)
-		}
-		start = func(ctx context.Context) (sessionapi.Session, error) { return o.ask(ctx, client, in) }
 	}
 
 	// One session per place: the one held is never dropped by surprise.
@@ -373,116 +354,3 @@ func (o *connectOptions) signInVault(ctx context.Context) (string, error) {
 // the session held here is over.
 const actionHeldUnknown = "This place holds an agent session and the server did not say it is over, so no other was started: " +
 	"run 'onecli connect' again later. To end it and connect again now, run 'onecli disconnect' first"
-
-// minPollInterval is the floor between two polls, whatever the server says.
-const minPollInterval = time.Second
-
-// connectWaiting is the line connect writes while it waits for a person.
-type connectWaiting struct {
-	Status          string `json:"status"`
-	VerificationURL string `json:"verification_url"`
-	UserCode        string `json:"user_code"`
-	ExpiresAt       string `json:"expires_at"`
-	Message         string `json:"message"`
-}
-
-// ask starts an agent session request, shows the link and the code, and
-// waits for the person to start the session.
-func (o *connectOptions) ask(ctx context.Context, client *sessionapi.Client, in sessionapi.SessionRequestInput) (sessionapi.Session, error) {
-	f := o.f
-	started, err := client.RequestSession(ctx, in)
-	if err != nil {
-		if e, ok := errors.AsType[*sessionapi.Error](err); ok && e.StatusCode == http.StatusTooManyRequests {
-			// Too many requests came from this address (an office shares
-			// one). The server's words say the wait and that a person can
-			// start the session instead: they are shown as they are, and
-			// the action adds only the commands.
-			return sessionapi.Session{}, &cliError{code: exitcode.CodeRateLimited, exit: exitcode.Error, msg: e.Message,
-				action: waitAction(e.RetryAfter, "wait") + ", then run 'onecli connect' again. " +
-					"With a token from whoever can manage your session, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"}
-		}
-		return sessionapi.Session{}, sessionFail(err)
-	}
-	if started.ID == "" || started.PollToken == "" {
-		return sessionapi.Session{}, errors.New("the server's answer had no request id or poll token")
-	}
-	if err := validate.ResourceID(started.ID); err != nil {
-		return sessionapi.Session{}, fmt.Errorf("the server's request id is not safe to use: %w", err)
-	}
-	// The person needs the link and the code now, while this waits. They go
-	// to stderr; stdout keeps the one final answer. A program reads one JSON
-	// line, a person reads plain words.
-	waiting := connectWaiting{
-		Status:          "waiting_for_person",
-		VerificationURL: started.VerificationURL,
-		UserCode:        started.UserCode,
-		ExpiresAt:       started.ExpiresAt,
-		Message:         "Show your person this link and this code. They open the link, sign in, check that the page shows the same code, pick a vault, its services and an end date, and start the session. If the page shows another code, they should not go on.",
-	}
-	if f.Streams.StderrIsTerminal() && !f.Printer().ForcedJSON() {
-		st := f.Streams.ErrStyle()
-		f.Printer().Stderr("Ask your person to open this link and sign in:\n  " + st.Cyan(output.Clean(waiting.VerificationURL)) +
-			"\nThe page shows a code. It must be " + st.Bold(output.Clean(waiting.UserCode)) + ": if it shows another, they should not go on." +
-			"\nThen they pick the vault, its services and an end date.\nWaiting for them...")
-	} else if line, err := json.Marshal(waiting); err == nil {
-		f.Printer().Stderr(string(line))
-	}
-	return o.pollUntilDone(ctx, client, started)
-}
-
-func (o *connectOptions) pollUntilDone(ctx context.Context, client *sessionapi.Client, s sessionapi.SessionRequest) (sessionapi.Session, error) {
-	interval := time.Duration(s.Interval) * time.Second
-	if interval < minPollInterval {
-		interval = 5 * time.Second
-	}
-	limit := o.Timeout
-	if exp, err := time.Parse(time.RFC3339, s.ExpiresAt); err == nil {
-		if left := time.Until(exp) + interval; left < limit {
-			limit = left
-		}
-	}
-	// Time waited is counted from the sleeps, so a test's fake sleep ends too.
-	var waited time.Duration
-	for {
-		if waited >= limit {
-			return sessionapi.Session{}, &cliError{code: exitcode.CodeExpired, exit: exitcode.Error,
-				msg: "stopped waiting: your person did not start the session in time", action: "run 'onecli connect' again"}
-		}
-		o.f.Sleep(interval)
-		if err := ctx.Err(); err != nil {
-			return sessionapi.Session{}, err
-		}
-		waited += interval
-		session, err := client.PollSessionRequest(ctx, s.ID, s.PollToken)
-		if err == nil {
-			return session, nil
-		}
-		e, ok := errors.AsType[*sessionapi.Error](err)
-		if !ok {
-			return sessionapi.Session{}, err
-		}
-		switch e.Code {
-		case "authorization_pending":
-			continue
-		case "slow_down":
-			interval += 5 * time.Second
-			if ra := time.Duration(e.RetryAfter) * time.Second; ra > interval {
-				interval = ra
-			}
-			continue
-		case "access_denied":
-			return sessionapi.Session{}, &cliError{code: exitcode.CodeAccessDenied, exit: exitcode.Forbidden,
-				msg: "your person did not start the session", action: "ask again only if your person wants to connect you"}
-		case "expired_token":
-			return sessionapi.Session{}, &cliError{code: exitcode.CodeExpired, exit: exitcode.Error,
-				msg: "the request is over", action: "run 'onecli connect' again"}
-		}
-		if e.StatusCode == http.StatusTooManyRequests {
-			if ra := time.Duration(e.RetryAfter) * time.Second; ra > interval {
-				interval = ra
-			}
-			continue
-		}
-		return sessionapi.Session{}, sessionFail(err)
-	}
-}

@@ -71,9 +71,12 @@ Usage: curl -fsSL https://onecli.sh/start | sh [-s -- OPTIONS]
   --signup           Sign up with no person (an agent alone). Prints the
                      answer of onecli signup as JSON, and nothing else,
                      on standard output
+  --computer WHOSE   With a sign-up: agent (the agent's own computer, a
+                     machine on one vault; the default) or person (your
+                     person's computer, one of their devices)
   --services A,B     With a sign-up: the apps or hosts the agent needs
   --email ADDRESS    With a sign-up: only this address can claim
-  --use-only         With a sign-up: this machine never manages
+  --use-only         With a sign-up as a person's computer: it never manages
   --name NAME        With a sign-up: this machine's name on the claim page
 
 Examples:
@@ -225,6 +228,7 @@ main() {
   EMAIL=""
   USE_ONLY=""
   NAME=""
+  COMPUTER=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --api-host)
@@ -252,6 +256,11 @@ main() {
         ;;
       --email=*) EMAIL=$(option_value --email "${1#--email=}") || exit 1 ;;
       --use-only) USE_ONLY=1 ;;
+      --computer)
+        COMPUTER=$(option_value "$@") || exit 1
+        shift
+        ;;
+      --computer=*) COMPUTER=$(option_value --computer "${1#--computer=}") || exit 1 ;;
       --name)
         NAME=$(option_value "$@") || exit 1
         shift
@@ -366,7 +375,10 @@ main() {
     say "     account later, with the link in the answer."
     echo ""
     SIGNUP=0
-    "$ONECLI" signup --json ${SERVICES:+--services "$SERVICES"} ${EMAIL:+--email "$EMAIL"} \
+    # The computer is the agent's own unless said: --use-only is for a
+    # person's computer only.
+    [ -n "$COMPUTER" ] || { [ -n "$USE_ONLY" ] && COMPUTER=person; } || COMPUTER=agent
+    "$ONECLI" signup --json --computer "$COMPUTER" ${SERVICES:+--services "$SERVICES"} ${EMAIL:+--email "$EMAIL"} \
       ${USE_ONLY:+--use-only} ${NAME:+--name "$NAME"} >&3 || SIGNUP=$?
     case "$WAY:$SIGNUP" in
       *:0) WAY=signup ;;

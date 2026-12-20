@@ -4,7 +4,7 @@ session's token and the gateway's address, and a line that reads it in
 ~/.profile, and in the file zsh or bash reads in its place: ~/.zprofile,
 and ~/.bash_profile or ~/.bash_login when you have one.
 
-Three ways to connect. Use the first one that fits:
+Two ways to connect. Use the first one that fits:
   a token you were      with --token - or --from-env: the token whoever
   handed                manages your session gave you ('onecli sessions
                         create' prints one), read from standard input or
@@ -19,16 +19,14 @@ Three ways to connect. Use the first one that fits:
                         asked. It is for all the vault's services, or
                         the ones --services names, and lasts one hour
                         unless --for or --no-expiry says otherwise
-  asking a person       with no token and no sign-in, it prints a link
-                        and a code, then waits. Your person opens the
-                        link, checks that the page shows the same code,
-                        and picks the vault, the services and the end
-                        date
+
+With neither it starts nothing. On your own computer, sign up with
+'onecli signup --computer agent'. With your person here, 'onecli login'.
 
 The vault your sign-in uses is the one --vault names, else ONECLI_VAULT,
 else the nearest .onecli.json, else the default from 'onecli vaults use',
 else the only vault the sign-in reaches. With several and none named, it
-lists them and starts nothing: it never falls back to asking a person.
+lists them and starts nothing.
 
 A session ends at its end date, or when 'onecli disconnect' ends it. To
 connect this place again, disconnect it first.
@@ -39,7 +37,8 @@ API's own host. Where this place reaches the gateway somewhere else, say
 so: --gateway <host:port>, the host a name or an IPv4 address.
 
 Inside 'onecli run' it is refused: the run has its own agent session.
-For another service, ask whoever can manage your session to add it.
+For another service, 'onecli request <app>' gives the line to send your
+person.
 
 Usage:
   onecli connect [flags]
@@ -49,8 +48,7 @@ Examples:
   printf '%s' "$TOKEN" | ONECLI_API_HOST=<api> onecli connect --token -
   ONECLI_API_HOST=<api> ONECLI_AGENT_TOKEN=... onecli connect --from-env
 
-  # Signed in: starts the session itself. Not signed in: prints a link
-  # and a code for your person, then waits
+  # Signed in: starts the session itself
   onecli connect
 
   # Signed in, for two services of a vault, for a week
@@ -72,14 +70,10 @@ Flags:
       --name name           The session's name (unset: the server picks one)
       --no-expiry           With your sign-in: the session lasts until
                             someone ends it
-      --no-open             Open no browser. connect never opens one: it
-                            prints the link, so this changes nothing
       --no-profile          Do not add the line that reads agent.env to
                             your shell profile
       --services services   With your sign-in: only these services,
                             comma-separated (unset: all of them)
-      --timeout duration    How long to wait for your person when asking
-                            them (default 15m0s)
       --token value         Use a session token you already hold: the only
                             value taken is -, which reads standard input
       --vault vault         With your sign-in: start the session on this

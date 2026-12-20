@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -142,6 +143,27 @@ func TestCheckServiceID(t *testing.T) {
 				t.Fatalf("body = %v, want serviceId %q", calls[0].Body, tc.want)
 			}
 		})
+	}
+}
+
+// check passes on the link a person opens to fix the call, and the app
+// it is for, and shows both to a person.
+func TestCheckShowsTheLinkAndTheApp(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	h.api.on(routeCheck, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, sessionapi.Check{Decision: "no_service", Reason: "None.", Code: new("not_in_session"),
+			App: &sessionapi.App{ID: "gmail", Name: "Gmail"}, URL: new(testAddLink)})
+	})
+	h.ok("check", "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
+	res := h.object()
+	if app, _ := res["app"].(map[string]any); res["url"] != testAddLink || app["name"] != "Gmail" {
+		t.Fatalf("result = %v", res)
+	}
+	h.terminal().ok("check", "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
+	if out := h.stdout.String(); !strings.Contains(out, testAddLink) || !strings.Contains(out, "Gmail") {
+		t.Fatalf("text:\n%s", out)
 	}
 }
 

@@ -15,8 +15,8 @@ they ran.
 
 Error codes, the "code" of a JSON error:
 
-  AUTH_REQUIRED           sign in ('onecli login', or 'onecli signup' with no
-                          person here) or connect ('onecli connect')
+  AUTH_REQUIRED           sign in ('onecli signup --computer agent' on your
+                          own computer, 'onecli login' with your person here)
                           a key that no longer works: sign in again, or put
                           a new one in the variable that held it
   SESSION_PAUSED          the agent session is paused, not over: tell your
@@ -39,9 +39,5 @@ Error codes, the "code" of a JSON error:
   CANCELLED               a person said no at the prompt
   RATE_LIMITED            too many calls: wait, then try again
   UNAVAILABLE             the server could not answer: try again later
-  EXPIRED                 'connect' asked for a session and no person
-                          answered in time
-  ACCESS_DENIED           your person did not start the session 'connect'
-                          asked for
   INTERRUPTED             stopped with Ctrl+C
   ERROR                   anything else

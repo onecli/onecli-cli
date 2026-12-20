@@ -130,7 +130,9 @@ func TestStartPicksTheWayIn(t *testing.T) {
 		{name: "--signup on a signed-in machine asks onecli", signedIn: true, args: []string{"--signup"}, want: "[signup]", never: []string{"[login]"}},
 		{name: "what the agent needs is passed on",
 			args: []string{"--services", "github,linear", "--email=ada@example.com", "--use-only", "--name", "agent box"},
-			want: "[signup][--json][--services][github,linear][--email][ada@example.com][--use-only][--name][agent box]"},
+			want: "[signup][--json][--computer][person][--services][github,linear][--email][ada@example.com][--use-only][--name][agent box]"},
+		{name: "a sign-up is for the agent's own computer unless said", args: []string{"--signup"}, want: "[signup][--json][--computer][agent]"},
+		{name: "the computer is passed on", args: []string{"--signup", "--computer", "person"}, want: "[signup][--json][--computer][person]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := runStart(t, tc.terminal, tc.signedIn, tc.env, tc.args...)

@@ -21,6 +21,7 @@ func TestHelpGolden(t *testing.T) {
 	for _, args := range [][]string{
 		{"--help"},
 		{"connect", "--help"},
+		{"request", "--help"},
 		{"run", "--help"},
 		{"vaults", "--help"},
 		{"vaults", "services", "add", "--help"},
@@ -164,8 +165,8 @@ func TestUsageErrors(t *testing.T) {
 // may be a secret never reaches the error, but the flag's name does.
 func TestFlagErrorsHideValues(t *testing.T) {
 	cases := [][]string{
-		{"connect", "--timeout=" + canary},
-		{"connect", "--timeout", canary},
+		{"login", "--timeout=" + canary},
+		{"login", "--timeout", canary},
 		{"vaults", "list", "--json=" + canary},
 		{"sessions", "end", "ses_1", "--yes=" + canary},
 		{"vaults", "list", "-" + canary},
@@ -180,7 +181,7 @@ func TestFlagErrorsHideValues(t *testing.T) {
 		}
 	}
 	h := newHarness(t)
-	if e := h.fails(exitcode.CodeUsage, exitcode.Error, "connect", "--timeout", "soon"); !strings.Contains(e.Error, `"soon" for "--timeout"`) {
+	if e := h.fails(exitcode.CodeUsage, exitcode.Error, "login", "--timeout", "soon"); !strings.Contains(e.Error, `"soon" for "--timeout"`) {
 		t.Errorf("a plain value and the flag's name should stay: %q", e.Error)
 	}
 }

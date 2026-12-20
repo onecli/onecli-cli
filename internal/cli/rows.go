@@ -269,6 +269,7 @@ func mapRows[T, U any](in []T, fn func(T) U) []U {
 type machineAuthorOut struct {
 	Person  *string `json:"person"`
 	KeyName *string `json:"key_name"`
+	Left    bool    `json:"left"`
 }
 
 // machineOut is a machine as the machines commands print it. It
@@ -292,17 +293,18 @@ func toMachineOut(m api.Machine) machineOut {
 		Paused: m.Paused, CanChange: m.CanChange, AuthKeyCount: m.AuthKeyCount, LiveSessionCount: m.LiveSessionCount,
 		CreatedAt: m.CreatedAt, LastUsedAt: m.LastUsedAt}
 	if m.CreatedBy != nil {
-		out.CreatedBy = &machineAuthorOut{Person: m.CreatedBy.Person, KeyName: m.CreatedBy.KeyName}
+		out.CreatedBy = &machineAuthorOut{Person: m.CreatedBy.Person, KeyName: m.CreatedBy.KeyName, Left: m.CreatedBy.Left}
 	}
 	return out
 }
 
 // authKeyOut is one auth key of a machine: never the key itself.
 type authKeyOut struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	CreatedAt  string  `json:"created_at"`
-	ExpiresAt  string  `json:"expires_at"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+	// ExpiresAt is null for a key with no end (see noKeyEnd).
+	ExpiresAt  *string `json:"expires_at"`
 	LastUsedAt *string `json:"last_used_at"`
 }
 
@@ -325,3 +327,7 @@ type createdMachineOut struct {
 	machineOut
 	AuthKey createdAuthKeyOut `json:"auth_key"`
 }
+
+// noKeyEnd is how a key with no end date reads: it stops by itself after
+// 90 days unused.
+const noKeyEnd = "none (stops after 90 days unused)"

@@ -48,7 +48,7 @@ func TestNoTextHasAnEmOrEnDash(t *testing.T) {
 // The hint the Hermes plugin adds to a failed tool call sends the agent to
 // the gateway's answer, and names what that answer carries.
 func TestHermesHintNamesWhatTheGatewayAnswers(t *testing.T) {
-	for _, want := range []string{"connect_url", "manage_url", "onecli skill's errors.md"} {
+	for _, want := range []string{"its url", "onecli skill's errors.md"} {
 		if !strings.Contains(hermesPluginHandler, want) {
 			t.Errorf("the Hermes hint lacks %q", want)
 		}
@@ -98,7 +98,8 @@ func TestRepoSkillSaysHowConnectChoosesAndHowToRecover(t *testing.T) {
 	text := string(data)
 	for _, want := range []string{
 		"With a sign-in here, plain `connect` starts a session with it. Nobody is\n  asked.",
-		"With no sign-in, `connect` asks a person with a link and a code.",
+		"With no sign-in and no token it starts nothing",
+		"run `onecli request <app>` and send your\n  person the one line it prints",
 		"whoever manages your session",
 		"`onecli connect --from-env` or `--token -`",
 		"`onecli disconnect` takes proxy",

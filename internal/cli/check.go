@@ -36,13 +36,18 @@ type checkResult struct {
 	Reason   string             `json:"reason"`
 	// Code is the error code the real call would be refused with.
 	Code *string `json:"code,omitempty"`
+	// URL is the link a person opens to make the call work, and App the
+	// app the call is for: both as the API sent them.
+	URL *string         `json:"url,omitempty"`
+	App *sessionapi.App `json:"app,omitempty"`
 	// ApproveURL is the page where the session's person answers the call,
 	// when the decision is needs_approval.
 	ApproveURL string `json:"approve_url,omitempty"`
 }
 
 func newCheckResult(c sessionapi.Check) checkResult {
-	res := checkResult{Decision: c.Decision, Service: c.Service, Rule: c.Rule, Reason: c.Reason, Code: c.Code}
+	res := checkResult{Decision: c.Decision, Service: c.Service, Rule: c.Rule, Reason: c.Reason, Code: c.Code,
+		URL: c.URL, App: c.App}
 	if c.Decision == "needs_approval" && c.ApproveURL != nil {
 		res.ApproveURL = approveLink(*c.ApproveURL)
 	}
@@ -70,6 +75,12 @@ var checkView = output.Message(func(c checkResult, st output.Style) string {
 	if c.Rule != nil {
 		b.WriteString(st.Dim("Rule:    ") + " " + c.Rule.Name + "\n")
 	}
+	if c.App != nil {
+		b.WriteString(st.Dim("App:     ") + " " + output.Clean(c.App.Name) + "\n")
+	}
+	if c.URL != nil {
+		b.WriteString(st.Dim("Link:    ") + " " + st.Cyan(output.Clean(*c.URL)) + "\n")
+	}
 	if c.ApproveURL != "" {
 		b.WriteString(st.Dim("Approve: ") + " " + c.ApproveURL + "\n")
 	}
@@ -88,12 +99,14 @@ func newCheckCmd(f *Factory) *cobra.Command {
 			"approves or denies the call once the gateway holds it.\n\n" +
 			"When the vault has a service for the call and this session does not\n" +
 			"list it, the answer is no_service with the code not_in_session.\n" +
-			"Whoever can manage your session can add the service.\n" +
+			"'onecli request <app>' gives the line to send your person to add it.\n" +
 			"When the session lists the service and the vault does not give it to\n" +
 			"agents, the answer is no_service with the code permission_not_set\n" +
 			"(nobody set what agents may do with it) or permission_never (it is set\n" +
-			"to never). Only your person can change that, so there is nothing to\n" +
-			"ask for, and the call would go out with no credential.\n\n" +
+			"to never). Only your person can change that, and the call would go\n" +
+			"out with no credential.\n\n" +
+			"When a person can fix it, the answer's url is the one link they open\n" +
+			"(and app the app the call is for): send it as it is, and nothing else.\n\n" +
 			"When more than one service of the session could serve the call,\n" +
 			"--service-id answers for the one the call would name with its\n" +
 			"x-onecli-service-id header (as 'onecli exec --service-id' does).\n" +

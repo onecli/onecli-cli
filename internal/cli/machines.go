@@ -33,10 +33,7 @@ const firstAuthKeyName = "First key"
 
 // The limits the API sets, checked here so a bad value is never sent.
 const (
-	maxDescription     = 200
-	minAuthKeyDays     = 1
-	maxAuthKeyDays     = 365
-	defaultAuthKeyDays = 90
+	maxDescription = 200
 )
 
 var machinesTable = output.Table(
@@ -58,6 +55,7 @@ var machineDetail = output.Detail(
 	output.Column{Title: "Auth keys", Key: "auth_key_count"},
 	output.Column{Title: "Live sessions", Key: "live_session_count"},
 	output.Column{Title: "Made by", Key: "created_by.person"},
+	output.Column{Title: "Maker left", Key: "created_by.left"},
 	output.Column{Title: "Created", Key: "created_at", Time: true},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
 )
@@ -66,7 +64,7 @@ var authKeysTable = output.Table(
 	output.Column{Title: "Name", Key: "name"},
 	output.Column{Title: "Id", Key: "id"},
 	output.Column{Title: "Created", Key: "created_at", Time: true},
-	output.Column{Title: "Ends", Key: "expires_at", Time: true},
+	output.Column{Title: "Ends", Key: "expires_at", Time: true, Null: noKeyEnd},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
 ).Empty("No auth keys. Make one: onecli machines keys create <machine> --name <name>")
 
@@ -74,13 +72,17 @@ var authKeysTable = output.Table(
 // that starts the agents.
 func authKeyText(k createdAuthKeyOut, st output.Style) string {
 	var b strings.Builder
-	b.WriteString("Its auth key " + st.Dim("("+quote(k.Name)+", "+k.ID+", ends "+k.ExpiresAt+")") + ":\n  " + st.Cyan(k.Key) + "\n")
+	ends := noKeyEnd
+	if k.ExpiresAt != nil {
+		ends = "ends " + *k.ExpiresAt
+	}
+	b.WriteString("Its auth key " + st.Dim("("+quote(k.Name)+", "+k.ID+", "+ends+")") + ":\n  " + st.Cyan(k.Key) + "\n")
 	b.WriteString("The API that made it, the only one it is good at:\n  " + st.Cyan(output.Clean(k.API)) + "\n\n")
 	b.WriteString("Where the agents start, give it to onecli without typing it on a command line:\n")
 	b.WriteString("  " + st.Dim("set "+config.AuthKeyVar+" from the secret store of the CI job or the server, then:") + "\n")
 	b.WriteString("  " + st.Cyan("onecli run -- <agent>") + "\n")
 	b.WriteString("  " + st.Cyan("onecli login --auth-key -") + st.Dim("   (reads the key from standard input and stores it)") + "\n\n")
-	b.WriteString(st.Dim("The key is shown only now. Anyone who holds it can start agent sessions as this machine until it ends or is revoked.") + "\n")
+	b.WriteString(st.Dim("The key is shown only now. Anyone who holds it can start agent sessions as this machine until it stops or is revoked.") + "\n")
 	return b.String()
 }
 
@@ -196,32 +198,6 @@ func checkDescription(d string) error {
 	return nil
 }
 
-// addKeyLifeFlag adds --for, the life of a new auth key: the flag a
-// session's life is given with, in whole days.
-func addKeyLifeFlag(cmd *cobra.Command, life *string) {
-	cmd.Flags().StringVar(life, "for", "", "The auth key ends this `long` from now, in whole days: 30d, 180d ("+
-		strconv.Itoa(minAuthKeyDays)+"d to "+strconv.Itoa(maxAuthKeyDays)+"d; unset: "+strconv.Itoa(defaultAuthKeyDays)+"d)")
-}
-
-// parseKeyLife reads --for as the days an auth key lasts. Unset is the
-// default. There is no "never", and nothing shorter than a day: minutes
-// and hours, which a session's --for takes, are refused in words that
-// say so.
-func parseKeyLife(s string) (int, error) {
-	if s == "" {
-		return defaultAuthKeyDays, nil
-	}
-	limits := "from " + strconv.Itoa(minAuthKeyDays) + "d to " + strconv.Itoa(maxAuthKeyDays) + "d. An auth key always ends"
-	d, err := parseLength(s, maxAuthKeyDays)
-	switch {
-	case err != nil:
-		return 0, validationErr("invalid --for: give a number of days like 30d or 180d, " + limits)
-	case !strings.HasSuffix(s, "d"):
-		return 0, validationErr("invalid --for: an auth key lasts whole days, not minutes or hours. Give a number of days like 30d or 180d, " + limits)
-	}
-	return int(d.Hours()) / 24, nil
-}
-
 // makeAuthKey makes an auth key for the machine and returns it as it is
 // printed, once. A key of the wrong shape is never printed as one.
 func (f *Factory) makeAuthKey(ctx context.Context, client *api.Client, machineID string, in api.NewAuthKey) (createdAuthKeyOut, error) {
@@ -236,7 +212,7 @@ func (f *Factory) makeAuthKey(ctx context.Context, client *api.Client, machineID
 }
 
 func newMachinesCreateCmd(f *Factory) *cobra.Command {
-	var vault, name, description, life string
+	var vault, name, description string
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "create --vault <vault> --name <name>",
@@ -249,17 +225,16 @@ That place sets ` + config.AuthKeyVar + ` from its secret store, then runs:
 
   onecli run -- <agent>
 
-The key always ends: after --for, in whole days (` + strconv.Itoa(defaultAuthKeyDays) + `d unless said).
-Before it does, make the next with 'onecli machines keys create',
-switch, and revoke the old one: a machine can hold several keys at
-once.
+The key has no end date: it stops by itself after 90 days unused. To
+replace it, make the next with 'onecli machines keys create', switch,
+and revoke the old one: a machine can hold several keys at once.
 
 You need to manage the vault.
 
 ` + vaultArgHelp,
 		Example: `  onecli machines create --vault Production --name ci-runner
   onecli machines create --vault Production --name nightly \
-    --description "Runs the nightly agents" --for 30d
+    --description "Runs the nightly agents"
   onecli machines create --vault Production --name ci-runner --dry-run`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -267,10 +242,6 @@ You need to manage the vault.
 				return err
 			}
 			if err := checkDescription(description); err != nil {
-				return err
-			}
-			days, err := parseKeyLife(life)
-			if err != nil {
 				return err
 			}
 			client, err := f.ownerClient()
@@ -283,7 +254,7 @@ You need to manage the vault.
 				return err
 			}
 			in := api.NewMachine{Name: name, Description: description}
-			key := api.NewAuthKey{Name: firstAuthKeyName, ExpiresInDays: days}
+			key := api.NewAuthKey{Name: firstAuthKeyName}
 			if dryRun {
 				return f.Printer().DryRun("Would make the machine and its first auth key, and print the key once", map[string]any{
 					"requests": []map[string]any{
@@ -320,7 +291,6 @@ You need to manage the vault.
 	cmd.Flags().StringVar(&name, "name", "", "A `name` for the machine, like ci-runner")
 	_ = cmd.MarkFlagRequired("name")
 	cmd.Flags().StringVar(&description, "description", "", "What the machine is for, in a few `words`")
-	addKeyLifeFlag(cmd, &life)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }
@@ -478,7 +448,8 @@ func newMachineKeysCmd(f *Factory) *cobra.Command {
 	cmd := newGroupCmd("keys", "Manage a machine's auth keys")
 	cmd.Long = `Manage the auth keys of a machine. An auth key is what the
 machine proves itself with. It is shown once, when it is made,
-and never again. It always ends, and a machine can hold several
+and never again. It has no end date and stops by itself after 90 days
+unused, and a machine can hold several
 at once, so one is replaced with no downtime: make the next, switch,
 revoke the old one.`
 	cmd.Example = `  onecli machines keys list <machine>
@@ -514,7 +485,7 @@ func newMachineKeysListCmd(f *Factory) *cobra.Command {
 }
 
 func newMachineKeysCreateCmd(f *Factory) *cobra.Command {
-	var name, life string
+	var name string
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "create <machine> --name <name>",
@@ -524,12 +495,12 @@ and never again: give it to the place that starts the agents, never a
 chat, a file in a repository or a command line. The keys the machine
 already has keep working.
 
-The key always ends: after --for, in whole days (` + strconv.Itoa(defaultAuthKeyDays) + `d unless said).
+The key has no end date: it stops by itself after 90 days unused.
 
 The call is never sent twice: its answer holds the key. If it fails
 half way, list the keys and revoke one you do not hold.`,
 		Example: `  onecli machines keys create <machine> --name 2027-q1
-  onecli machines keys create <machine> --name short --for 7d`,
+  onecli machines keys create <machine> --name ci-2027 --dry-run`,
 		Args: exactArgs("<machine>"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -539,15 +510,11 @@ half way, list the keys and revoke one you do not hold.`,
 			if err := checkMachineName(name); err != nil {
 				return err
 			}
-			days, err := parseKeyLife(life)
-			if err != nil {
-				return err
-			}
 			client, err := f.ownerClient()
 			if err != nil {
 				return err
 			}
-			in := api.NewAuthKey{Name: name, ExpiresInDays: days}
+			in := api.NewAuthKey{Name: name}
 			if dryRun {
 				return f.Printer().DryRun("Would make an auth key and print it once", map[string]any{
 					"method": "POST", "path": "/v2/machines/" + id + "/auth-keys", "body": in})
@@ -561,7 +528,6 @@ half way, list the keys and revoke one you do not hold.`,
 	}
 	cmd.Flags().StringVar(&name, "name", "", "A `name` for the auth key, like 2027-q1")
 	_ = cmd.MarkFlagRequired("name")
-	addKeyLifeFlag(cmd, &life)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }

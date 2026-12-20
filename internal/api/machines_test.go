@@ -88,7 +88,7 @@ func TestMachineAndDeviceRoutes(t *testing.T) {
 			answer: `{"data":[{"id":"akey_1","name":"nightly","createdAt":"2026-11-20T10:00:00Z","expiresAt":"2027-02-18T10:00:00Z","lastUsedAt":null}],"nextCursor":null}`,
 			call: func(c *Client) error {
 				l, err := c.AuthKeys(t.Context(), "mch_1")
-				if err == nil && (len(l) != 1 || l[0].ExpiresAt != "2027-02-18T10:00:00Z") {
+				if err == nil && (len(l) != 1 || *l[0].ExpiresAt != "2027-02-18T10:00:00Z") {
 					err = fmt.Errorf("keys = %+v", l)
 				}
 				return err
@@ -104,7 +104,7 @@ func TestMachineAndDeviceRoutes(t *testing.T) {
 			call: func(c *Client) error {
 				s, err := c.Self(t.Context())
 				if err == nil && (s.Identity.ID != "dev_1" || s.Identity.Kind != SelfKindDevice || s.Identity.VaultID != nil ||
-					s.Organization.Slug != "acme" || s.Key.ExpiresAt != "2027-03-10T14:00:00.000Z") {
+					s.Organization.Slug != "acme" || *s.Key.ExpiresAt != "2027-03-10T14:00:00.000Z") {
 					err = fmt.Errorf("self = %+v", s)
 				}
 				return err
@@ -148,13 +148,13 @@ func TestMachineAndDeviceRoutes(t *testing.T) {
 // no Idempotency-Key, is sent once even when the server fails, and the
 // key never shows in a %v.
 func TestCreateAuthKeyIsSentOnce(t *testing.T) {
-	c, calls := routeServer(t, 201, `{"id":"akey_9","name":"q1","createdAt":"2026-12-01T10:00:00Z","expiresAt":"2027-03-01T10:00:00Z","lastUsedAt":null,"key":"oc_auth_SECRET"}`)
-	k, err := c.CreateAuthKey(t.Context(), "mch_1", NewAuthKey{Name: "q1", ExpiresInDays: 90})
-	if err != nil || k.Key != "oc_auth_SECRET" || k.ID != "akey_9" || k.ExpiresAt != "2027-03-01T10:00:00Z" {
+	c, calls := routeServer(t, 201, `{"id":"akey_9","name":"q1","createdAt":"2026-12-01T10:00:00Z","expiresAt":null,"lastUsedAt":null,"key":"oc_auth_SECRET"}`)
+	k, err := c.CreateAuthKey(t.Context(), "mch_1", NewAuthKey{Name: "q1"})
+	if err != nil || k.Key != "oc_auth_SECRET" || k.ID != "akey_9" || k.ExpiresAt != nil {
 		t.Fatalf("key = %v, %v", k.ID, err)
 	}
 	got := (*calls)[0]
-	if got.method != "POST" || got.uri != "/v2/machines/mch_1/auth-keys" || got.body != `{"name":"q1","expiresInDays":90}` || got.idempotency != "" {
+	if got.method != "POST" || got.uri != "/v2/machines/mch_1/auth-keys" || got.body != `{"name":"q1"}` || got.idempotency != "" {
 		t.Fatalf("call = %+v", got)
 	}
 	for _, text := range []string{fmt.Sprintf("%v", k), fmt.Sprintf("%+v", k), fmt.Sprintf("%#v", k), k.String()} {

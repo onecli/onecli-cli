@@ -1,14 +1,21 @@
 package cli
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -182,3 +189,124 @@ func TestEnvLookupReadsTheValueTheCommandGets(t *testing.T) {
 // ---- the gateway certificate's folder ----
 
 // ---- the certificate bundle ----
+
+// addressWay makes exec's probe find the proxy blocked here.
+func addressWay(context.Context, localproxy.Upstream, string) localproxy.Way {
+	return localproxy.WayAddress
+}
+
+func TestExecInTheAddressFormGivesTheCommandTheForwarderAndARunCA(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.ok("exec", "--", "sh", "-c",
+		`env; printf 'MODES=%s %s\n' "$(stat -c %a "$(dirname "$SSL_CERT_FILE")" 2>/dev/null || stat -f %Lp "$(dirname "$SSL_CERT_FILE")")" `+
+			`"$(stat -c %a "$SSL_CERT_FILE" 2>/dev/null || stat -f %Lp "$SSL_CERT_FILE")"`)
+	env := strings.Split(h.stdout.String(), "\n")
+	proxy, bundle := envLookup(env, "HTTPS_PROXY"), envLookup(env, "SSL_CERT_FILE")
+	if !strings.HasPrefix(proxy, "http://"+localproxy.Username+":") || !strings.Contains(proxy, "@127.0.0.1:") {
+		t.Errorf("the command's proxy is %q, want the forwarder", proxy)
+	}
+	if strings.Contains(h.stdout.String(), testToken) {
+		t.Error("the command got the session token")
+	}
+	if envLookup(env, "CURL_CA_BUNDLE") != bundle || bundle == "" {
+		t.Errorf("the command does not trust the run's CA through every variable: %q", bundle)
+	}
+	if got := envLookup(env, "MODES"); got != "700 600" {
+		t.Errorf("the run's CA folder and file modes are %q, want 700 600", got)
+	}
+	if _, err := os.Stat(filepath.Dir(bundle)); !os.IsNotExist(err) {
+		t.Errorf("the run's CA folder is left after the command: %v", err)
+	}
+	if got := strings.TrimSpace(h.stderr.String()); got != addressFormNote {
+		t.Errorf("stderr %q, want the one note", got)
+	}
+}
+
+func TestExecDryRunSaysWhichWay(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	for want, detect := range map[string]func(context.Context, localproxy.Upstream, string) localproxy.Way{
+		`"way":"proxy"`: nil, `"way":"address"`: addressWay,
+	} {
+		h := newHarness(t)
+		h.detect = detect
+		h.ok("exec", "--dry-run", "--json", "--", "true")
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("dry run %s lacks %s", h.stdout, want)
+		}
+	}
+}
+
+// A session held only as ONECLI_AGENT_TOKEN: in the address form the
+// command gets no token, and its own onecli commands reach the session at
+// the forwarder's handle, which calls with the token.
+func TestExecInTheAddressFormGivesATokenSessionsHandle(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.ok("exec", "--", "sh", "-c",
+		`env; curl -s --noproxy '*' "$`+runSessionVar+`/v2/agent-sessions/me"`)
+	out := h.stdout.String()
+	env := strings.Split(out, "\n")
+	if strings.Contains(out, testToken) || envLookup(env, sessionenv.TokenVar) != "" {
+		t.Fatal("the command got the session token")
+	}
+	if !runHandleRE.MatchString(envLookup(env, runSessionVar)) {
+		t.Fatalf("the command has no session handle: %q", envLookup(env, runSessionVar))
+	}
+	if !strings.Contains(out, `"ses_1"`) {
+		t.Fatalf("the handle did not answer for the session:\n%s", out)
+	}
+	calls := h.api.callsTo("GET /v2/agent-sessions/me")
+	if len(calls) == 0 || calls[len(calls)-1].Auth != "Bearer "+testToken {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+// A nested `onecli exec --service-id svc_2` inside a token session's
+// command in the address form reaches this forwarder by the proxy user
+// name that names the service (serviceProxyEnv): the forwarder takes it
+// and each of its requests names svc_2 for the gateway. The command's own
+// requests keep the user name onecli and name no service.
+func TestExecInTheAddressFormTakesANestedExecsService(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	var mu sync.Mutex
+	var seen []http.Header
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+		_, _ = io.WriteString(w, "from "+r.URL.Path)
+	}))
+	t.Cleanup(gw.Close)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, sessionapi.Self{
+			ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
+			Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
+		})
+	}))
+	h.ok("exec", "--", "sh", "-c",
+		`curl -s -w ' %{http_code}\n' http://api.example.com/own; `+
+			`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//`+localproxy.Username+`:#//`+sessionenv.ServiceProxyUser("svc_2")+`:#'); `+
+			`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`)
+	if out := h.stdout.String(); out != "from /r/api.example.com/own 200\nfrom /r/api.example.com/nested 200\n" {
+		t.Fatalf("the command got:\n%s", out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0].Get(localproxy.ServiceIDHeader) != "" || seen[1].Get(localproxy.ServiceIDHeader) != "svc_2" {
+		t.Fatalf("the gateway got %v", seen)
+	}
+	for _, hd := range seen {
+		if hd.Get("Authorization") != "Bearer "+testToken {
+			t.Fatalf("the gateway got Authorization %q", hd.Get("Authorization"))
+		}
+	}
+}

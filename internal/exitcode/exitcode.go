@@ -42,10 +42,6 @@ const (
 	CodeUnavailable = "UNAVAILABLE"
 	// CodeRateLimited marks a 429.
 	CodeRateLimited = "RATE_LIMITED"
-	// CodeExpired marks a request nobody answered in time.
-	CodeExpired = "EXPIRED"
-	// CodeAccessDenied marks a request the person did not allow.
-	CodeAccessDenied = "ACCESS_DENIED"
 	// CodeInterrupted marks a command stopped by Ctrl+C or SIGTERM.
 	CodeInterrupted = "INTERRUPTED"
 )

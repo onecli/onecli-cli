@@ -1,10 +1,16 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // signupFile holds what this machine keeps of the sign-up it made with
@@ -18,9 +24,11 @@ const signupFile = "signup.json"
 // what the agent hands to its person, and nobody else.
 type Signup struct {
 	// API and TokenID say whose record this is: the API the account was
-	// made at, and the id inside its device key (never the key).
+	// made at, and the id inside its key (never the key).
 	API     string `json:"api"`
 	TokenID string `json:"tokenId"`
+	// Computer is whose computer the agent said this is: person or agent.
+	Computer string `json:"computer,omitempty"`
 
 	ClaimURL  string    `json:"claimUrl"`
 	Code      string    `json:"code"`
@@ -173,4 +181,81 @@ func (s *Store) MoveDevice(key, id string) error {
 		return fmt.Errorf("writing the %s file: %w", deviceFile, err)
 	}
 	return nil
+}
+
+// SignInOf is the sign-in that holds key alone: in the device-key file
+// for a device key, in the auth-key file for a machine's auth key.
+func SignInOf(key string) SignIn {
+	if strings.HasPrefix(key, validate.AuthKeyPrefix) {
+		return SignIn{AuthKey: key}
+	}
+	return SignIn{DeviceKey: key}
+}
+
+// ReplaceSignupKey stores newKey in place of oldKey, the key of the
+// sign-up whose record has the id tokenID: the person chose the other
+// kind at the claim, and the server handed the key of that kind. The key
+// goes in its own file (see SignInOf), the old one and its device id go,
+// and the record is kept under the new key's id, newTokenID. Checking
+// what is stored and writing are one step, across processes too. When
+// the stored sign-in no longer holds oldKey, or the record is another
+// sign-up's, nothing is written and the error is ErrSignInChanged.
+func (s *Store) ReplaceSignupKey(tokenID, oldKey, newKey, newTokenID string) error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	in, apiHost, err := s.read()
+	if err != nil {
+		return err
+	}
+	rec, ok := s.ReadSignup()
+	if (in.DeviceKey != oldKey && in.AuthKey != oldKey) || !ok || rec.TokenID != tokenID {
+		return ErrSignInChanged
+	}
+	rec.TokenID = newTokenID
+	if err := s.save(SignInOf(newKey), apiHost); err != nil {
+		return err
+	}
+	return s.writeSignup(rec)
+}
+
+// signupChangeLock is the lock a change made of what the sign-up asks
+// for is held under, apart from the sign-in's own lock.
+const signupChangeLock = "signup-change.lock"
+
+// LockSignupChange takes the lock that makes reading what the sign-up
+// asks for and sending the longer list one step across commands: of two
+// commands that each add a service at once, the later reads the list
+// with the earlier's service in it. It is held across the calls to the
+// server, so it is a lock of its own and waits only until ctx ends.
+func (s *Store) LockSignupChange(ctx context.Context) (func(), error) {
+	if err := filelock.PrivateDir(s.dir); err != nil {
+		return nil, fmt.Errorf("creating the credentials folder: %w", err)
+	}
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.dir, signupChangeLock))
+	if err != nil {
+		return nil, fmt.Errorf("waiting for another command that changes the sign-up: %w", err)
+	}
+	return release, nil
+}
+
+// signupKeyLock is the lock the exchange of a sign-up's key for the one
+// of the kind chosen at the claim is held under.
+const signupKeyLock = "signup-key.lock"
+
+// LockSignupKey takes the lock that makes collecting a sign-up's new key
+// and storing it one step across commands: the server hands the key
+// once, and the old one stops working. It is held across the call to the
+// server, so it is a lock of its own and waits only until ctx ends.
+func (s *Store) LockSignupKey(ctx context.Context) (func(), error) {
+	if err := filelock.PrivateDir(s.dir); err != nil {
+		return nil, fmt.Errorf("creating the credentials folder: %w", err)
+	}
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.dir, signupKeyLock))
+	if err != nil {
+		return nil, fmt.Errorf("waiting for another command that stores this sign-up's new key: %w", err)
+	}
+	return release, nil
 }

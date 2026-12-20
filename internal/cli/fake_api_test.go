@@ -65,11 +65,11 @@ var (
 			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com")}},
 		{ID: "mch_2", Name: "build-box", VaultID: "vlt_1",
 			CanChange: true, CreatedAt: "2026-11-21T10:00:00Z", LastUsedAt: new("2026-12-01T08:00:00Z"), AuthKeyCount: 1, LiveSessionCount: 1,
-			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com")}},
+			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com"), Left: true}},
 	}
 	fixAuthKeys = map[string][]api.AuthKey{
-		"mch_1": {{ID: "akey_1", Name: "nightly", CreatedAt: "2026-11-20T10:00:00Z", ExpiresAt: "2027-02-18T10:00:00Z", LastUsedAt: new("2026-12-01T03:00:00Z")}},
-		"mch_2": {{ID: "akey_2", Name: "First key", CreatedAt: "2026-11-21T10:00:00Z", ExpiresAt: "2027-02-19T10:00:00Z"}},
+		"mch_1": {{ID: "akey_1", Name: "nightly", CreatedAt: "2026-11-20T10:00:00Z", ExpiresAt: new("2027-02-18T10:00:00Z"), LastUsedAt: new("2026-12-01T03:00:00Z")}},
+		"mch_2": {{ID: "akey_2", Name: "First key", CreatedAt: "2026-11-21T10:00:00Z", ExpiresAt: nil}},
 	}
 	// The person's devices: this one (testDeviceKey), a use-only one
 	// (testUseOnlyDeviceKey), one signed out, and two that share a name.
@@ -146,7 +146,7 @@ func (c caller) self() api.Self {
 			Organization: fixOrganization, Key: api.SelfKey{ID: key.ID, Name: key.Name, ExpiresAt: key.ExpiresAt}}
 	}
 	return api.Self{Identity: api.SelfIdentity{ID: c.device.ID, Kind: api.SelfKindDevice, Name: c.device.Name},
-		Organization: fixOrganization, Key: api.SelfKey{ID: "k_" + c.device.ID, Name: "onecli login", ExpiresAt: *c.device.ExpiresAt}}
+		Organization: fixOrganization, Key: api.SelfKey{ID: "k_" + c.device.ID, Name: "onecli login", ExpiresAt: c.device.ExpiresAt}}
 }
 
 // callerOf is the machine or the device of the key a call carries, if
@@ -569,21 +569,18 @@ func (f *fakeAPI) serveOwner() {
 	handle("POST /v2/machines/{id}/auth-keys", func(w http.ResponseWriter, r *http.Request) {
 		_, ok := machine(r)
 		b := body(r)
-		days, hasDays := b["expiresInDays"].(float64)
+		_, hasDays := b["expiresInDays"]
 		switch {
 		case !ok:
 			notFound(w)
 		case r.Header.Get("Idempotency-Key") != "":
 			writeV2Error(w, 400, "bad_request", "Idempotency-Key is not accepted on this call.")
-		case hasDays && (days < 1 || days > 365):
-			writeV2Error(w, 422, "validation_failed", "expiresInDays must be 1 to 365.", map[string]string{"field": "expiresInDays", "issue": "out_of_range"})
+		case hasDays:
+			writeV2Error(w, 422, "validation_failed", "Unknown field expiresInDays.")
 		default:
-			if !hasDays {
-				days = 90
-			}
 			at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 			writeJSON(w, 201, api.CreatedAuthKey{Key: authKeyCanary, AuthKey: api.AuthKey{ID: "akey_new", Name: b["name"].(string),
-				CreatedAt: at.Format(time.RFC3339), ExpiresAt: at.AddDate(0, 0, int(days)).Format(time.RFC3339)}})
+				CreatedAt: at.Format(time.RFC3339)}})
 		}
 	})
 	handle("DELETE /v2/machines/{id}/auth-keys/{keyId}", func(w http.ResponseWriter, r *http.Request) {

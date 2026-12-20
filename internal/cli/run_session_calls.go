@@ -99,16 +99,72 @@ var sessionCallRoutes = []struct {
 }
 
 // sessionCalls answers the session's own calls at /<secret>/..., for the
-// forwarder of one run (localproxy.Server.Local).
+// forwarder of one run or one exec (localproxy.Server.Local).
 type sessionCalls struct {
-	src    *sessionSource
+	sess   callSession
 	secret string
 	api    *sessionapi.Client
 }
 
-func newSessionCalls(src *sessionSource, secret string) *sessionCalls {
-	return &sessionCalls{src: src, secret: secret, api: sessionapi.New(src.api)}
+// callSession is the session whose token the calls are made with.
+type callSession interface {
+	// token is the token to call with, renewing the session when it
+	// runs low.
+	token(ctx context.Context) (string, error)
+	// heldToken is the token held now when it is still fresh. It starts
+	// nothing and moves no end.
+	heldToken() (string, bool)
+	// retry is told the API refused token. It reports whether another
+	// token took its place, and that token.
+	retry(ctx context.Context, refused string) (string, bool, error)
+	// ended reports that the session stopped for good.
+	ended() bool
 }
+
+func newSessionCalls(src *sessionSource, secret string) *sessionCalls {
+	return &sessionCalls{sess: sourceSession{src}, secret: secret, api: sessionapi.New(src.api)}
+}
+
+// newTokenCalls is sessionCalls for a session this process holds only
+// the token of (ONECLI_AGENT_TOKEN, agent.env): `exec` gives its command
+// the handle instead of the token.
+func newTokenCalls(client *sessionapi.Client, token, secret string) *sessionCalls {
+	return &sessionCalls{sess: tokenSession(token), secret: secret, api: client}
+}
+
+// sourceSession is the session a sign-in's source holds.
+type sourceSession struct{ src *sessionSource }
+
+func (s sourceSession) token(ctx context.Context) (string, error) {
+	sess, err := s.src.Session(ctx)
+	return sess.Token, err
+}
+
+func (s sourceSession) heldToken() (string, bool) {
+	sess, ok := s.src.held()
+	return sess.Token, ok
+}
+
+func (s sourceSession) retry(ctx context.Context, refused string) (string, bool, error) {
+	if !s.src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(s.src.proxyUser, refused)}) {
+		return "", false, nil
+	}
+	t, err := s.token(ctx)
+	return t, true, err
+}
+
+func (s sourceSession) ended() bool { return s.src.isStopped() }
+
+// tokenSession is a session known only by its token: nothing renews or
+// replaces it, and the API says when it ended.
+type tokenSession string
+
+func (t tokenSession) token(context.Context) (string, error) { return string(t), nil }
+func (t tokenSession) heldToken() (string, bool)             { return string(t), true }
+func (tokenSession) retry(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+func (tokenSession) ended() bool { return false }
 
 // ServeHTTP passes a listed call to the API with the session's token and
 // hands the answer back. Anything else is a 404 that never reaches the
@@ -160,7 +216,7 @@ func (h *sessionCalls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		call = h.look
 	}
 	got, err := call(r.Context(), r.Method, path, r.Header.Get("Content-Type"), body)
-	if h.src.isStopped() {
+	if h.sess.ended() {
 		writeCallError(w, http.StatusUnauthorized, "unauthorized", "The agent session of this onecli run has stopped.")
 		return
 	}
@@ -188,23 +244,24 @@ func (h *sessionCalls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // refuses is handled as one the gateway refuses (see Refused): a session
 // that ran out is replaced once, and the call is made again.
 func (h *sessionCalls) pass(ctx context.Context, method, path, contentType string, body []byte) (sessionapi.Passed, error) {
-	sess, err := h.src.Session(ctx)
+	token, err := h.sess.token(ctx)
 	if err != nil {
 		return sessionapi.Passed{}, err
 	}
-	got, err := h.api.Pass(ctx, method, path, sess.Token, contentType, body)
+	got, err := h.api.Pass(ctx, method, path, token, contentType, body)
 	if err != nil || got.Status != http.StatusUnauthorized || pausedAnswer(got.Body) {
 		// A paused session is not over: its answer goes to the command as
 		// it is, and no other session is started.
 		return got, err
 	}
-	if !h.src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(h.src.proxyUser, sess.Token)}) {
-		return got, nil
-	}
-	if sess, err = h.src.Session(ctx); err != nil {
+	token, again, err := h.sess.retry(ctx, token)
+	if err != nil {
 		return sessionapi.Passed{}, err
 	}
-	return h.api.Pass(ctx, method, path, sess.Token, contentType, body)
+	if !again {
+		return got, nil
+	}
+	return h.api.Pass(ctx, method, path, token, contentType, body)
 }
 
 // errNoFreshSession is look's answer when the run holds no fresh session.
@@ -215,11 +272,11 @@ var errNoFreshSession = errors.New("no fresh agent session is held")
 // none the API refuses, so a command that makes no calls of its own does
 // not keep the run's session alive because onecli watches it.
 func (h *sessionCalls) look(ctx context.Context, method, path, contentType string, body []byte) (sessionapi.Passed, error) {
-	sess, ok := h.src.held()
+	token, ok := h.sess.heldToken()
 	if !ok {
 		return sessionapi.Passed{}, errNoFreshSession
 	}
-	return h.api.Pass(ctx, method, path, sess.Token, contentType, body)
+	return h.api.Pass(ctx, method, path, token, contentType, body)
 }
 
 // pausedAnswer reports whether a 401's body is the refusal of a paused

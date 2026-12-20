@@ -128,7 +128,7 @@ func TestTheFilesSessionIsAskedOfTheFilesAPI(t *testing.T) {
 	}
 	t.Setenv(sessionenv.TokenVar, testRunToken)
 	h := newHarness(t)
-	h.fails(exitcode.CodeConflict, exitcode.Conflict, "connect")
+	h.fails(exitcode.CodeConflict, exitcode.Conflict, "connect", "--from-env")
 	if len(seen) != 1 || seen[0] != "GET /v2/agent-sessions/me Bearer "+testToken {
 		t.Fatalf("the file's API saw %v", seen)
 	}

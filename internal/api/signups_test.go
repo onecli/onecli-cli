@@ -14,20 +14,16 @@ func TestSignupCallsUseTheRoutes(t *testing.T) {
 	ctx := t.Context()
 	signup := `{"id":"sgn_1","status":"unclaimed","services":[]}`
 	c, calls := recorder(t, map[string]string{
-		"GET /v1/instance":      `{"capabilities":{"agentSignUps":true,"newer":1}}`,
-		"POST /v2/signups":      signup,
-		"GET /v2/signups/me":    signup,
-		"PATCH /v2/signups/me":  signup,
-		"DELETE /v2/signups/me": "",
+		"POST /v2/signups":        signup,
+		"GET /v2/signups/me":      signup,
+		"PATCH /v2/signups/me":    signup,
+		"DELETE /v2/signups/me":   "",
+		"POST /v2/signups/me/key": `{"key":"oc_auth_x_NEW"}`,
 	})
-	instance, err := c.Instance(ctx)
-	if err != nil || !instance.Capabilities.AgentSignUps {
-		t.Fatalf("instance %+v, %v", instance, err)
-	}
-	if _, err := c.SignUp(ctx, NewSignup{Name: "agent-box", Kind: "claude", Services: []string{"github"}, Email: "ada@example.com", UseOnly: true}); err != nil {
+	if _, err := c.SignUp(ctx, NewSignup{Computer: ComputerPerson, Name: "agent-box", Kind: "claude", Services: []string{"github"}, Email: "ada@example.com", UseOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.SignUp(ctx, NewSignup{}); err != nil {
+	if _, err := c.SignUp(ctx, NewSignup{Computer: ComputerAgent}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.Signup(ctx); err != nil {
@@ -42,14 +38,17 @@ func TestSignupCallsUseTheRoutes(t *testing.T) {
 	if err := c.DeleteSignup(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if key, err := c.ReplaceSignupKey(ctx); err != nil || key != "oc_auth_x_NEW" {
+		t.Fatalf("replaced key %q, %v", key, err)
+	}
 	want := []call{
-		{"GET", "/v1/instance", "", "", ""},
-		{"POST", "/v2/signups", "", `{"name":"agent-box","kind":"claude","services":["github"],"email":"ada@example.com","useOnly":true}`, ""},
-		{"POST", "/v2/signups", "", `{}`, ""},
+		{"POST", "/v2/signups", "", `{"computer":"person","name":"agent-box","kind":"claude","services":["github"],"email":"ada@example.com","useOnly":true}`, ""},
+		{"POST", "/v2/signups", "", `{"computer":"agent"}`, ""},
 		{"GET", "/v2/signups/me", "", "", ""},
 		{"PATCH", "/v2/signups/me", "", `{"services":["linear"]}`, ""},
 		{"PATCH", "/v2/signups/me", "", `{"email":"ada@example.com"}`, ""},
 		{"DELETE", "/v2/signups/me", "", "", ""},
+		{"POST", "/v2/signups/me/key", "", "", ""},
 	}
 	if fmt.Sprint(*calls) != fmt.Sprint(want) {
 		t.Fatalf("calls:\n%v\nwant:\n%v", *calls, want)
@@ -73,7 +72,7 @@ func TestSignUpIsNeverSentTwice(t *testing.T) {
 
 // Neither secret of a new sign-up reaches a log line by way of %v.
 func TestCreatedSignupHidesItsSecrets(t *testing.T) {
-	s := CreatedSignup{DeviceKey: "oc_device_x_SECRET", ClaimURL: "https://app.example.com/claim#oc_claim_SECRET"}
+	s := CreatedSignup{Key: "oc_device_x_SECRET", ClaimURL: "https://app.example.com/claim#oc_claim_SECRET"}
 	for _, text := range []string{fmt.Sprint(s), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s)} {
 		if strings.Contains(text, "SECRET") {
 			t.Fatalf("shown: %s", text)

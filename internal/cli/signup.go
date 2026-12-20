@@ -140,6 +140,7 @@ var signupView = output.Message(func(r signupResult, st output.Style) string {
 type signupOptions struct {
 	f *Factory
 
+	Computer string
 	Services []string
 	Email    string
 	Name     string
@@ -156,16 +157,24 @@ func newSignupCmd(f *Factory) *cobra.Command {
 		Use:   "signup",
 		Short: "Start alone: an account your person claims later",
 		Long: `Make a OneCLI account for this machine with no person here: no email, no
-password, no browser, no question. It is unclaimed: an account of its own
-with one vault and the Test key, which lasts 7 days. Your person claims
-it with the link this prints, signing in or signing up the normal way.
-That approves this machine into their own organization as one of their
-devices, where what you asked for is listed for them to connect.
+password, no browser. It is unclaimed: an account of its own with one
+vault and the Test key, which lasts 7 days. Your person claims it with
+the link this prints, signing in or signing up the normal way, and what
+you asked for is listed for them to connect.
 
-It stores a device key in ~/.onecli/credentials (device-key, mode 0600)
-and never prints it. The key only starts agent sessions until the claim.
-From the claim on the same key works in your person's account, and
-manages there unless you signed up with --use-only.
+--computer says whose computer this is, and is required:
+  agent    this computer is yours: it becomes a machine on one vault of
+           your person's. It stores an auth key (auth-key) that only
+           starts agent sessions, and has no end date: it stops by itself
+           after 90 days unused
+  person   this computer is your person's: it becomes one of their
+           devices. It stores a device key (device-key) that manages as
+           them too, unless you add --use-only
+
+The key goes in ~/.onecli/credentials (mode 0600) and is never printed.
+It only starts agent sessions until the claim. Your person may choose
+the other kind on the claim page: then the next command collects the
+key of that kind by itself, and the old one stops working.
 
 It then proves the setup: one call to the Test key's host directly, which
 answers 401, and the same call through OneCLI, which answers 200.
@@ -184,27 +193,29 @@ closest names. --email lets only a sign-in with that address claim, and
 OneCLI sends it one mail. Pass only an address your person gave you.
 
 Run again, it shows the account and changes nothing. With --services or
---email it changes what was asked. --new deletes the unclaimed account
-and starts over. On a machine that is signed in, it makes nothing.
+--email it changes what was asked, and --computer may be left out. --new
+deletes the unclaimed account and starts over. On a machine that is
+signed in, it makes nothing.
 
 With your person here, 'onecli login' signs in at once instead.`,
-		Example: `  onecli signup
-  onecli signup --services github,linear
-  onecli signup --services github,api.stripe.com --email ada@example.com
-  onecli signup --email ada@example.com
-  onecli signup --new --services github`,
+		Example: `  onecli signup --computer agent
+  onecli signup --computer agent --services github,linear
+  onecli signup --computer person --services github --email ada@example.com
+  onecli signup --services gmail
+  onecli signup --computer agent --new --services github`,
 		Args: exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := refuseEmpty(cmd, "services", "email", "name"); err != nil {
+			if err := refuseEmpty(cmd, "computer", "services", "email", "name"); err != nil {
 				return err
 			}
 			return o.run(cmd.Context())
 		},
 	}
 	fl := cmd.Flags()
+	fl.StringVar(&o.Computer, "computer", "", "Whose `computer` this is: agent (yours, a machine) or person (theirs, a device)")
 	fl.StringSliceVar(&o.Services, "services", nil, "The `services` you need, comma-separated: app ids of the catalogue or hosts")
 	fl.StringVar(&o.Email, "email", "", "Your person's `address`: only it can claim, and it gets one mail")
-	fl.BoolVar(&o.UseOnly, "use-only", false, "After the claim this machine only starts agent sessions, and manages nothing")
+	fl.BoolVar(&o.UseOnly, "use-only", false, "With --computer person: after the claim this device only starts agent sessions")
 	fl.StringVar(&o.Name, "name", "", "This machine's `name` on the claim page (unset: its hostname)")
 	fl.BoolVar(&o.Wait, "wait", false, "Then wait for the first change, as 'onecli wait' does")
 	fl.BoolVar(&o.New, "new", false, "Delete the unclaimed account this machine has, and start over")
@@ -213,8 +224,21 @@ With your person here, 'onecli login' signs in at once instead.`,
 	return cmd
 }
 
+// errComputer is the refusal of a sign-up that does not say whose
+// computer this is, with what each answer means.
+var errComputer = validationErr("say whose computer this is: --computer agent (this computer is yours, it becomes a machine on one vault) " +
+	"or --computer person (this computer is your person's, it becomes their device)")
+
 // check refuses input the server would refuse, before any call.
 func (o *signupOptions) check() error {
+	switch o.Computer {
+	case "", api.ComputerPerson, api.ComputerAgent:
+	default:
+		return errComputer
+	}
+	if o.UseOnly && o.Computer == api.ComputerAgent {
+		return validationErr("--use-only goes with --computer person only: a machine only starts agent sessions already")
+	}
 	if err := checkSessionName(o.Name); err != nil {
 		return err
 	}
@@ -249,6 +273,7 @@ func (o *signupOptions) run(ctx context.Context) error {
 		}
 		return o.create(ctx, false)
 	}
+	h.preview = o.DryRun
 	look, err := h.look(ctx)
 	switch {
 	case api.IsStatus(err, http.StatusUnauthorized):
@@ -265,11 +290,16 @@ func (o *signupOptions) run(ctx context.Context) error {
 	}
 	asks := len(o.Services) > 0 || o.Email != ""
 	switch {
-	case look.out.claimed() && (o.New || asks || o.Name != "" || o.UseOnly):
+	case look.out.claimed() && (o.New || asks || o.Name != "" || o.UseOnly || !o.sameComputer(h)):
 		return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 			msg:    "this machine's account was claimed already: nothing about the sign-up can change now",
 			action: "see 'onecli status'. Your person connects services in the dashboard. To start over as another account, run 'onecli logout' first"}
 	case o.New:
+		// Refused before the delete: a sign-up that cannot be made must
+		// not end the account this machine has.
+		if o.Computer == "" {
+			return errComputer
+		}
 		if o.DryRun {
 			return o.create(ctx, true)
 		}
@@ -277,8 +307,8 @@ func (o *signupOptions) run(ctx context.Context) error {
 			return ownerFail(err)
 		}
 		return o.create(ctx, false)
-	case o.Name != "" || o.UseOnly:
-		return validationErr("--name and --use-only are set when the account is made: add --new to delete this one and start over")
+	case o.Name != "" || o.UseOnly || !o.sameComputer(h):
+		return validationErr("--computer, --name and --use-only are set when the account is made: add --new to delete this one and start over")
 	case asks:
 		return o.change(ctx, h)
 	}
@@ -286,6 +316,14 @@ func (o *signupOptions) run(ctx context.Context) error {
 		return f.Printer().DryRun("Would show the account this machine signed up for, and change nothing", map[string]any{"api": h.rec.API})
 	}
 	return o.finish(ctx, h, look, signupResult{Services: askedOut{Unknown: []unknownOut{}}})
+}
+
+// sameComputer reports whether --computer, when given, names this
+// sign-up's kind: the one it was made with, or the one of the key held
+// here, which a claim that chose the other kind changes. Setup run again
+// passes the first one.
+func (o *signupOptions) sameComputer(h *signupHere) bool {
+	return o.Computer == "" || o.Computer == h.rec.Computer || o.Computer == h.computer()
 }
 
 // signedInAnotherWay says how this machine is signed in when it is, and
@@ -304,12 +342,12 @@ func (f *Factory) signedInAnotherWay() string {
 	return ""
 }
 
-// errNoAgentSignups is the failure of a sign-up at a OneCLI that takes
-// none: an older server or a self-hosted one.
+// errNoAgentSignups is the failure of a sign-up at a OneCLI with no such
+// route: a server older than agent sign-ups.
 func errNoAgentSignups(host string) error {
 	return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
-		msg:    "the OneCLI at " + output.Clean(host) + " takes no agent sign-ups",
-		action: "sign in with your person: 'onecli login'"}
+		msg:    "the OneCLI at " + output.Clean(host) + " is older than agent sign-ups and has none",
+		action: "ask your person to update it, or sign in with them: 'onecli login'"}
 }
 
 // create makes the unclaimed account, stores its key and its record, runs
@@ -317,26 +355,18 @@ func errNoAgentSignups(host string) error {
 // has is deleted first, for the dry run's words.
 func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 	f := o.f
+	if o.Computer == "" {
+		return errComputer
+	}
 	host := f.APIHost()
 	client := api.New(host, "")
-	// Asked first: a server from before agent sign-ups has no such route,
-	// and its 404 would say nothing a person can act on.
-	instance, err := client.Instance(ctx)
-	switch {
-	case api.IsStatus(err, http.StatusNotFound):
-		return errNoAgentSignups(host)
-	case err != nil:
-		return ownerFail(err)
-	case !instance.Capabilities.AgentSignUps:
-		return errNoAgentSignups(host)
-	}
 	// Before the call: a folder that cannot be found is said now, not
 	// after the server made a key nobody can store.
 	store, err := auth.Default()
 	if err != nil {
 		return err
 	}
-	in := api.NewSignup{Name: o.Name, Kind: f.agentKind(""), Services: o.Services, Email: o.Email, UseOnly: o.UseOnly}
+	in := api.NewSignup{Computer: o.Computer, Name: o.Name, Kind: f.agentKind(""), Services: o.Services, Email: o.Email, UseOnly: o.UseOnly}
 	if in.Name == "" {
 		in.Name = machineName()
 	}
@@ -362,8 +392,8 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 	h, err := o.store(ctx, store, host, got)
 	if err != nil {
 		// A key nobody holds must not stay live for a week.
-		if validate.DeviceKey(got.DeviceKey) == nil {
-			_ = api.New(host, got.DeviceKey).DeleteSignup(ctx)
+		if o.validKey(got.Key) {
+			_ = api.New(host, got.Key).DeleteSignup(ctx)
 		}
 		return err
 	}
@@ -377,8 +407,18 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 	return o.finish(ctx, h, look, res)
 }
 
-// store checks what the server handed over and stores it: the device key
-// and its device as a sign-in stores them, with the sign-up's record, in
+// validKey reports whether key has the shape of the key a sign-up for
+// this computer is handed: a device key for a person's, an auth key for
+// the agent's own.
+func (o *signupOptions) validKey(key string) bool {
+	if o.Computer == api.ComputerAgent {
+		return validate.AuthKey(key) == nil
+	}
+	return validate.DeviceKey(key) == nil
+}
+
+// store checks what the server handed over and stores it: the key (with
+// its device, for a person's computer) as a sign-in stores them, with the sign-up's record, in
 // one step. The sign-in this run read at its start is replaced: it is
 // none, or this machine's earlier sign-up, which is over. The vault saved
 // as its default goes in that step too, and the sessions its commands
@@ -387,18 +427,21 @@ func (o *signupOptions) create(ctx context.Context, replaces bool) error {
 // does when the files cannot be written, and then none of them stays.
 func (o *signupOptions) store(ctx context.Context, store *auth.Store, host string, got api.CreatedSignup) (*signupHere, error) {
 	f := o.f
-	tokenID := sessionstore.TokenID(got.DeviceKey)
+	tokenID := sessionstore.TokenID(got.Key)
 	var ends time.Time
 	endErr := errors.New("no end")
 	if got.ExpiresAt != nil {
 		ends, endErr = time.Parse(time.RFC3339, *got.ExpiresAt)
 	}
-	if validate.DeviceKey(got.DeviceKey) != nil || tokenID == "" || got.Device.ID == "" ||
+	if !o.validKey(got.Key) || tokenID == "" || got.Identity.ID == "" ||
 		validate.URL(got.ClaimURL) != nil || got.Code == "" || endErr != nil {
 		return nil, errors.New("the server's answer was not a sign-up that is safe to store, so nothing was saved")
 	}
-	in := auth.SignIn{DeviceKey: got.DeviceKey, DeviceID: got.Device.ID}
-	rec := auth.Signup{API: host, TokenID: tokenID, ClaimURL: got.ClaimURL, Code: got.Code, ExpiresAt: ends, VaultID: got.VaultID}
+	in := auth.SignInOf(got.Key)
+	if in.DeviceKey != "" {
+		in.DeviceID = got.Identity.ID
+	}
+	rec := auth.Signup{API: host, TokenID: tokenID, Computer: o.Computer, ClaimURL: got.ClaimURL, Code: got.Code, ExpiresAt: ends, VaultID: got.VaultID}
 	was := f.storedSignIn()
 	// The vault an earlier sign-in saved as the default is none of this
 	// account's. It has one vault, which a command finds by itself. The
@@ -423,7 +466,7 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	if !was.in.Empty() {
 		f.endStoredSessions(ctx, sessionEnders(was.in, was.host))
 	}
-	return &signupHere{f: f, store: store, key: got.DeviceKey, rec: rec}, nil
+	return &signupHere{f: f, store: store, key: got.Key, rec: rec}, nil
 }
 
 // change sends what --services and --email ask of an unclaimed account.
@@ -486,7 +529,7 @@ func unknownOuts(unknown []api.UnknownService) []unknownOut {
 // page must show. The link ends its line, so no full stop is taken for
 // part of it.
 func messageForPerson(s signupOut, rec auth.Signup) string {
-	names := mapRows(s.Services, func(sv signupServiceOut) string { return sv.Name })
+	names := mapRows(s.Services, signupServiceOut.label)
 	use, approve := "your apps and keys for you without holding them", "approve me"
 	if len(names) > 0 {
 		use, approve = listWords(names)+" for you without holding your keys", "approve me and connect them"
