@@ -98,7 +98,8 @@ func TestRepoSkillSaysHowConnectChoosesAndHowToRecover(t *testing.T) {
 	text := string(data)
 	for _, want := range []string{
 		"With a sign-in here, plain `connect` starts a session with it. Nobody is\n  asked.",
-		"With no sign-in, `connect` asks a person with a link and a code.",
+		"With no sign-in and no token it starts nothing",
+		"run `onecli request <app>` and send your\n  person the one line it prints",
 		"whoever manages your session",
 		"`onecli connect --from-env` or `--token -`",
 		"`onecli disconnect` takes proxy",

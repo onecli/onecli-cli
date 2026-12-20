@@ -323,4 +323,3 @@ func TestAnEmptyListOfMachinesSaysHowOneIsMade(t *testing.T) {
 		t.Errorf("a vault's machines: %s", out)
 	}
 }
-

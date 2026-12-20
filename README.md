@@ -64,18 +64,20 @@ runs, and ends it when the agent exits.
 An agent, where it runs:
 
 ```bash
-onecli connect                       # signed in: starts a session. Else a link and a code
+onecli connect                       # starts a session with the sign-in here
 onecli services                      # what this session can use (never a value)
+onecli request gmail                 # ready, or the one line to send your person
 onecli exec -- curl https://api.github.com/user
 ```
 
 On a computer where you ran `onecli login`, `connect` starts the session
 with your sign-in and asks nobody: on the vault `--vault` names, else
 `ONECLI_VAULT`, the nearest `.onecli.json`, the default from
-`onecli vaults use`, or the only vault you reach. With no sign-in it prints
-a link and a code, then waits: you open the link, pick the vault, the
-services and the end date, and the agent is connected. Or start the
-session yourself and hand over its token, which is shown once:
+`onecli vaults use`, or the only vault you reach. With no sign-in and no
+token it starts nothing, and says the two ways in: `onecli signup
+--computer agent` on the agent's own computer, `onecli login` with you
+there. For a short job, start the session yourself and hand over its
+token, which is shown once:
 
 ```bash
 onecli sessions create --vault Production --services github --for 7d
@@ -87,17 +89,22 @@ An agent with nobody to ask makes an account itself, and a person claims
 it later:
 
 ```bash
-onecli signup --services github,linear   # no email, no password, no browser
+onecli signup --computer agent --services github,linear   # no email, no password, no browser
 onecli exec -- curl https://httpbin.org/bearer   # works at once, with the Test key
 onecli wait                          # returns when the account was opened, claimed or connected
 ```
 
 `signup` makes an unclaimed account with one vault and the Test key,
-which lasts 7 days, and stores a device key it never prints. Its answer
-holds a claim link, the code the claim page shows, and a message ready to
-send. The person who opens the link signs in or signs up the normal way:
-the machine joins their organization as one of their devices, and what
-the agent asked for is listed for them to connect. Until then only
+which lasts 7 days, and stores a key it never prints. `--computer` says
+whose computer it is: `agent` (the agent's own: it becomes a machine on
+one vault, with an auth key in `~/.onecli/credentials/auth-key` that has
+no end and stops after 90 days unused) or `person` (the person's: it
+becomes one of their devices, with a device key in
+`~/.onecli/credentials/device-key`). Its answer holds a claim link, the
+code the claim page shows, and a message ready to send. The person who
+opens the link signs in or signs up the normal way, and what the agent
+asked for is listed for them to connect. If they choose the other kind on
+the claim page, the next command collects the new key by itself. Until then only
 `onecli exec` works and only the Test key's host is reached. `connect`
 and `run` answer `CLAIM_REQUIRED`. After the claim the same sign-in works
 in the person's account, and nothing is run again. `onecli status` shows
@@ -117,6 +124,7 @@ Run `onecli --help`, or `onecli <command> --help` for flags and examples.
 own token, from agent.env or `ONECLI_AGENT_TOKEN`, never your key:
 
 ```
+onecli request <app|host>        Get the line to send your person to add Gmail, GitHub or any app
 onecli connect                   Connect this shell to an agent session
 onecli status                    Show this agent session
 onecli services                  List the services this session can use
@@ -219,9 +227,8 @@ or store it, read from standard input (a key is never an argument):
 onecli login --auth-key - < key-file
 ```
 
-An auth key always ends (90 days unless `--for` says otherwise, in whole
-days like `--for 30d`, at most `365d`). A machine holds several at
-once, so a key is replaced with no downtime: `onecli machines keys
+An auth key has no end date: it stops by itself after 90 days unused. A
+machine holds several at once, so a key is replaced with no downtime: `onecli machines keys
 create`, switch, `keys revoke`.
 `onecli machines pause <machine>` stops a machine and its sessions at
 once, and `resume` brings the same keys and sessions back.
@@ -232,7 +239,7 @@ Which key a command uses, of the ones the run holds:
 |-------------|------|
 | Starts an agent session (`run`, `exec`, `sessions create`, `connect`) | the auth key, else the device key, else the API key |
 | Reads, or changes a session | the API key, else the device key, else the auth key (which sees its machine's vault and the sessions it started) |
-| Manages (vaults, services, machines, devices, requests, API keys) | the API key, else the device key. With an auth key alone it is refused: `FORBIDDEN`, exit 5. A use-only device key is refused by the server: `FORBIDDEN` |
+| Manages (vaults, services, machines, devices, API keys) | the API key, else the device key. With an auth key alone it is refused: `FORBIDDEN`, exit 5. A use-only device key is refused by the server: `FORBIDDEN` |
 
 A key in the environment (`ONECLI_AUTH_KEY`, `ONECLI_API_KEY`, or both) is
 the whole sign-in of that run: nothing `onecli login` stored is used with
