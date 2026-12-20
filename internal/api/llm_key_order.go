@@ -1,0 +1,52 @@
+package api
+
+import (
+	"context"
+	"net/http"
+)
+
+// LlmKeyOrderService is one LLM key of a vault, at its place in the order.
+type LlmKeyOrderService struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Plan is "subscription" or "api_key".
+	Plan    string `json:"plan"`
+	Shared  bool   `json:"shared"`
+	Enabled bool   `json:"enabled"`
+}
+
+// LlmKeyOrder is the order the gateway tries a vault's keys of one
+// provider in. Custom is true when a person set it, false for the default.
+type LlmKeyOrder struct {
+	Provider string               `json:"provider"`
+	Custom   bool                 `json:"custom"`
+	Services []LlmKeyOrderService `json:"services"`
+}
+
+// llmKeyOrderPath is the route of a vault's key order.
+func llmKeyOrderPath(vaultID string) string {
+	return "/v2/vaults/" + esc(vaultID) + "/llm-key-order"
+}
+
+// LlmKeyOrders reads the key order of each provider of a vault.
+func (c *Client) LlmKeyOrders(ctx context.Context, vaultID string) ([]LlmKeyOrder, error) {
+	var out struct {
+		Data []LlmKeyOrder `json:"data"`
+	}
+	err := c.do(ctx, request{method: http.MethodGet, path: llmKeyOrderPath(vaultID)}, &out)
+	return out.Data, err
+}
+
+// SetLlmKeyOrder sets the order of a provider's keys. serviceIDs must be
+// exactly the vault's keys of that provider, each once.
+func (c *Client) SetLlmKeyOrder(ctx context.Context, vaultID, provider string, serviceIDs []string) (LlmKeyOrder, error) {
+	var out LlmKeyOrder
+	err := c.do(ctx, request{method: http.MethodPut, path: llmKeyOrderPath(vaultID) + "/" + esc(provider),
+		body: map[string]any{"serviceIds": serviceIDs}}, &out)
+	return out, err
+}
+
+// ResetLlmKeyOrder puts a provider's keys back in the default order.
+func (c *Client) ResetLlmKeyOrder(ctx context.Context, vaultID, provider string) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: llmKeyOrderPath(vaultID) + "/" + esc(provider)}, nil)
+}
