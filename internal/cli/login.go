@@ -82,6 +82,8 @@ var loginView = output.Message(func(r loginResult, st output.Style) string {
 		text += st.Dim("Its device key expires "+r.ExpiresAt+".") + "\n"
 	case r.ExpiresAt != "":
 		text += st.Dim("Its auth key expires "+r.ExpiresAt+".") + "\n"
+	case r.Machine != nil:
+		text += st.Dim("Its auth key has no end: it stops by itself after 90 days unused.") + "\n"
 	}
 	if r.PreviousKeyRevoked {
 		text += st.Dim("The device key stored here before is revoked.") + "\n"
@@ -475,8 +477,8 @@ func (f *Factory) identify(ctx context.Context, host string, in auth.SignIn, res
 			return errors.New("the server's answer named another identity than this device")
 		}
 		res.Device = &refOut{ID: self.Identity.ID, Name: self.Identity.Name}
-		if self.Key.ExpiresAt != "" {
-			res.ExpiresAt = self.Key.ExpiresAt
+		if self.Key.ExpiresAt != nil {
+			res.ExpiresAt = *self.Key.ExpiresAt
 		}
 		// The person is a nicety: the key was checked above.
 		if me, err := client.WhoAmI(ctx); err == nil {
@@ -502,7 +504,9 @@ func (f *Factory) identify(ctx context.Context, host string, in auth.SignIn, res
 		return err
 	}
 	res.Machine = &refOut{ID: self.Identity.ID, Name: self.Identity.Name}
-	res.ExpiresAt = self.Key.ExpiresAt
+	if self.Key.ExpiresAt != nil {
+		res.ExpiresAt = *self.Key.ExpiresAt
+	}
 	return nil
 }
 

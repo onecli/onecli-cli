@@ -22,6 +22,10 @@ type Column struct {
 	Key string
 	// Time shows an RFC 3339 time the way people read it ("3h ago").
 	Time bool
+	// Null is what a null value reads, when it means something: "none
+	// (stops after 90 days unused)" for a key with no end. Unset, it
+	// reads as any empty value does.
+	Null string
 }
 
 // TableView shows a list as aligned columns under a header.
@@ -163,6 +167,9 @@ const emptyCell = "-"
 func (p *Printer) cell(v any, c Column) string {
 	switch x := v.(type) {
 	case nil:
+		if c.Null != "" {
+			return c.Null
+		}
 		return emptyCell
 	case string:
 		if x == "" {

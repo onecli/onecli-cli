@@ -299,10 +299,11 @@ func toMachineOut(m api.Machine) machineOut {
 
 // authKeyOut is one auth key of a machine: never the key itself.
 type authKeyOut struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	CreatedAt  string  `json:"created_at"`
-	ExpiresAt  string  `json:"expires_at"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"created_at"`
+	// ExpiresAt is null for a key with no end (see noKeyEnd).
+	ExpiresAt  *string `json:"expires_at"`
 	LastUsedAt *string `json:"last_used_at"`
 }
 
@@ -325,3 +326,7 @@ type createdMachineOut struct {
 	machineOut
 	AuthKey createdAuthKeyOut `json:"auth_key"`
 }
+
+// noKeyEnd is how a key with no end date reads: it stops by itself after
+// 90 days unused.
+const noKeyEnd = "none (stops after 90 days unused)"

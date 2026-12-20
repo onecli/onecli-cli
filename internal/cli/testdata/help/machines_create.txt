@@ -6,10 +6,9 @@ That place sets ONECLI_AUTH_KEY from its secret store, then runs:
 
   onecli run -- <agent>
 
-The key always ends: after --for, in whole days (90d unless said).
-Before it does, make the next with 'onecli machines keys create',
-switch, and revoke the old one: a machine can hold several keys at
-once.
+The key has no end date: it stops by itself after 90 days unused. To
+replace it, make the next with 'onecli machines keys create', switch,
+and revoke the old one: a machine can hold several keys at once.
 
 You need to manage the vault.
 
@@ -21,15 +20,13 @@ Usage:
 Examples:
   onecli machines create --vault Production --name ci-runner
   onecli machines create --vault Production --name nightly \
-    --description "Runs the nightly agents" --for 30d
+    --description "Runs the nightly agents"
   onecli machines create --vault Production --name ci-runner --dry-run
 
 Flags:
       --description words   What the machine is for, in a few words
       --dry-run             Show the request that would be sent, without
                             sending it
-      --for long            The auth key ends this long from now, in whole
-                            days: 30d, 180d (1d to 365d; unset: 90d)
       --name name           A name for the machine, like ci-runner
       --vault vault         The vault the machine starts agent sessions on
                             (id, name or slug)

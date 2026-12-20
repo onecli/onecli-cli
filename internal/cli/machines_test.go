@@ -63,12 +63,12 @@ func TestMachinesGet(t *testing.T) {
 // once with the API it is good at.
 func TestMachinesCreate(t *testing.T) {
 	h := ownerHarness(t)
-	h.ok("machines", "create", "--vault", "Team", "--name", "deploy", "--description", "Ships", "--for", "30d")
+	h.ok("machines", "create", "--vault", "Team", "--name", "deploy", "--description", "Ships")
 	got := h.object()
 	key, _ := got["auth_key"].(map[string]any)
 	if got["id"] != "mch_new" || got["name"] != "deploy" || got["vault_id"] != "vlt_1" ||
 		key["key"] != authKeyCanary || key["name"] != firstAuthKeyName || key["machine_id"] != "mch_new" ||
-		key["expires_at"] != "2026-12-31T10:00:00Z" || key["api"] != h.api.srv.URL ||
+		key["expires_at"] != nil || key["api"] != h.api.srv.URL ||
 		got["auth_key_count"] != 1.0 {
 		t.Fatalf("created = %v", got)
 	}
@@ -78,7 +78,7 @@ func TestMachinesCreate(t *testing.T) {
 	}
 	// The key's call is the one write that is never sent twice.
 	keys := h.api.callsTo("POST /v2/machines/mch_new/auth-keys")
-	if len(keys) != 1 || keys[0].Body["name"] != firstAuthKeyName || keys[0].Body["expiresInDays"] != 30.0 || keys[0].Idempotency != "" {
+	if len(keys) != 1 || keys[0].Body["name"] != firstAuthKeyName || len(keys[0].Body) != 1 || keys[0].Idempotency != "" {
 		t.Fatalf("key = %+v", keys)
 	}
 	if made[0].Idempotency == "" {
@@ -126,11 +126,6 @@ func TestMachinesCreateRefusals(t *testing.T) {
 		{"--vault", "Team", "--name", strings.Repeat("n", 65)},
 		{"--vault", "Team", "--name", "a\x1bb"},
 		{"--vault", "Team", "--name", "x", "--description", strings.Repeat("d", 201)},
-		{"--vault", "Team", "--name", "x", "--for", "0d"},
-		{"--vault", "Team", "--name", "x", "--for", "366d"},
-		{"--vault", "Team", "--name", "x", "--for", "30"},
-		{"--vault", "Team", "--name", "x", "--for", "12h"},
-		{"--vault", "Team", "--name", "x", "--for", "1.5d"},
 	} {
 		h.api.forget()
 		h.fails(exitcode.CodeValidation, exitcode.Error, append([]string{"machines", "create"}, args...)...)
@@ -241,10 +236,10 @@ func TestMachineKeys(t *testing.T) {
 	h.ok("machines", "keys", "create", "mch_1", "--name", "2027-q1")
 	got := h.object()
 	if got["key"] != authKeyCanary || got["id"] != "akey_new" || got["machine_id"] != "mch_1" || got["name"] != "2027-q1" ||
-		got["expires_at"] != "2027-03-01T10:00:00Z" || got["api"] != h.api.srv.URL {
+		got["expires_at"] != nil || got["api"] != h.api.srv.URL {
 		t.Fatalf("created = %v", got)
 	}
-	if c := h.api.callsTo("POST /v2/machines/mch_1/auth-keys"); len(c) != 1 || c[0].Body["expiresInDays"] != 90.0 || c[0].Idempotency != "" {
+	if c := h.api.callsTo("POST /v2/machines/mch_1/auth-keys"); len(c) != 1 || len(c[0].Body) != 1 || c[0].Idempotency != "" {
 		t.Fatalf("call = %+v", c)
 	}
 	h.ok("machines", "keys", "create", "mch_1", "--name", "x", "--fields", "key")
@@ -254,7 +249,14 @@ func TestMachineKeys(t *testing.T) {
 	h.ok("machines", "keys", "create", "mch_1", "--name", "x", "--dry-run")
 	h.mustNotContain(authKeyCanary)
 
-	h.fails(exitcode.CodeValidation, exitcode.Error, "machines", "keys", "create", "mch_1", "--name", "x", "--for", "400d")
+	// A key has no end date to ask for.
+	h.fails(exitcode.CodeUsage, exitcode.Error, "machines", "keys", "create", "mch_1", "--name", "x", "--for", "30d")
+	// A key with no end reads as one, for a person.
+	h.terminal().ok("machines", "keys", "list", "mch_2")
+	if !strings.Contains(h.stdout.String(), "none (stops after 90 days unused)") {
+		t.Fatalf("list:\n%s", h.stdout)
+	}
+	h.inTTY, h.outTTY, h.errTTY = false, false, false
 	h.fails(exitcode.CodeUsage, exitcode.Error, "machines", "keys", "create", "mch_1")
 	// The key is never an argument.
 	h.fails(exitcode.CodeUsage, exitcode.Error, "machines", "keys", "create", "mch_1", testVaultAuthKey, "--name", "x")
@@ -322,29 +324,3 @@ func TestAnEmptyListOfMachinesSaysHowOneIsMade(t *testing.T) {
 	}
 }
 
-// --for is the flag a session's life is given with. An auth key lasts
-// whole days: minutes and hours are refused in words that say so, and a
-// bare number is not a length.
-func TestAnAuthKeysLifeIsWholeDays(t *testing.T) {
-	for in, want := range map[string]int{"": defaultAuthKeyDays, "1d": 1, "30d": 30, "180d": 180, "365d": 365} {
-		if got, err := parseKeyLife(in); err != nil || got != want {
-			t.Errorf("parseKeyLife(%q) = %d, %v, want %d", in, got, err, want)
-		}
-	}
-	for _, in := range []string{"30m", "12h", "24h", "90s"} {
-		_, err := parseKeyLife(in)
-		if err == nil || !strings.Contains(err.Error(), "whole days, not minutes or hours") {
-			t.Errorf("parseKeyLife(%q): %v", in, err)
-		}
-	}
-	for _, in := range []string{"0d", "366d", "30", "1.5d", "-1d", "d", "never", "1w"} {
-		_, err := parseKeyLife(in)
-		if err == nil || !strings.Contains(err.Error(), "from 1d to 365d") || strings.Contains(err.Error(), "not minutes or hours") {
-			t.Errorf("parseKeyLife(%q): %v", in, err)
-		}
-	}
-	// A session's --for keeps its own limit of 90 days.
-	if _, err := parseLife("91d"); err == nil {
-		t.Error("a session of 91 days was taken")
-	}
-}

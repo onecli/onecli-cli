@@ -1,6 +1,7 @@
 Manage the auth keys of a machine. An auth key is what the
 machine proves itself with. It is shown once, when it is made,
-and never again. It always ends, and a machine can hold several
+and never again. It has no end date and stops by itself after 90 days
+unused, and a machine can hold several
 at once, so one is replaced with no downtime: make the next, switch,
 revoke the old one.
 

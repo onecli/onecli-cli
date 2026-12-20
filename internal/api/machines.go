@@ -30,10 +30,12 @@ type Machine struct {
 
 // AuthKey is one auth key of a machine. Never the key itself.
 type AuthKey struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	CreatedAt  string  `json:"createdAt"`
-	ExpiresAt  string  `json:"expiresAt"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"createdAt"`
+	// ExpiresAt is nil for a key with no end: it stops by itself after
+	// 90 days unused.
+	ExpiresAt  *string `json:"expiresAt"`
 	LastUsedAt *string `json:"lastUsedAt"`
 }
 
@@ -65,11 +67,10 @@ type MachineChange struct {
 	Paused      *bool   `json:"paused,omitempty"`
 }
 
-// NewAuthKey is what an auth key is made with. ExpiresInDays 0 leaves the
-// end to the server (90 days).
+// NewAuthKey is what an auth key is made with. It has no end: it stops
+// by itself after 90 days unused.
 type NewAuthKey struct {
-	Name          string `json:"name"`
-	ExpiresInDays int    `json:"expiresInDays,omitempty"`
+	Name string `json:"name"`
 }
 
 // The kinds of identity a key calls as (SelfIdentity.Kind).
@@ -104,9 +105,9 @@ type SelfOrganization struct {
 
 // SelfKey is the key that called. Never the key itself.
 type SelfKey struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	ExpiresAt string `json:"expiresAt"`
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	ExpiresAt *string `json:"expiresAt"`
 }
 
 // Machines lists the machines of a vault.

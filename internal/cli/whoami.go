@@ -51,11 +51,12 @@ type orgOut struct {
 // and that key's end. Kind is device or machine. VaultID is a machine's
 // vault, null for a device.
 type whoamiIdentityOut struct {
-	ID        string  `json:"id"`
-	Kind      string  `json:"kind"`
-	Name      string  `json:"name"`
-	VaultID   *string `json:"vault_id"`
-	ExpiresAt string  `json:"expires_at"`
+	ID      string  `json:"id"`
+	Kind    string  `json:"kind"`
+	Name    string  `json:"name"`
+	VaultID *string `json:"vault_id"`
+	// ExpiresAt is null for a key with no end.
+	ExpiresAt *string `json:"expires_at"`
 }
 
 // vaultRefOut names a vault.
@@ -73,7 +74,7 @@ var whoamiPersonView = output.Detail(
 	output.Column{Title: "Role", Key: "organization.role"},
 	output.Column{Title: "Identity", Key: "identity.name"},
 	output.Column{Title: "Kind", Key: "identity.kind"},
-	output.Column{Title: "Key ends", Key: "identity.expires_at", Time: true},
+	output.Column{Title: "Key ends", Key: "identity.expires_at", Time: true, Null: noKeyEnd},
 	output.Column{Title: "API", Key: "api"},
 ).Footer(func(v any, st output.Style) string {
 	r, _ := v.(whoamiResult)
@@ -84,7 +85,7 @@ var whoamiPersonView = output.Detail(
 var whoamiMachineView = output.Detail(
 	output.Column{Title: "Machine", Key: "identity.name"},
 	output.Column{Title: "Vault id", Key: "identity.vault_id"},
-	output.Column{Title: "Auth key ends", Key: "identity.expires_at", Time: true},
+	output.Column{Title: "Auth key ends", Key: "identity.expires_at", Time: true, Null: noKeyEnd},
 	output.Column{Title: "Organization", Key: "organization.name"},
 	output.Column{Title: "API", Key: "api"},
 ).Footer(func(v any, st output.Style) string {
