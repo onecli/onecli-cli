@@ -20,14 +20,6 @@ import (
 
 // ---- connect ----
 
-// startedSession is the answer that ends a wait: the session, with its
-// token and the gateway.
-func startedSession() map[string]any {
-	return map[string]any{"id": "ses_9", "name": "bot", "vaultId": "vlt_1", "status": "live", "serviceCount": 2,
-		"expiresAt": "2026-12-08T10:00:00Z", "token": testToken,
-		"gateway": map[string]any{"address": "gw.example.com:10255", "scheme": "http"}}
-}
-
 // connectForms are the ways connect starts a session that is not held
 // yet: with the sign-in, on the vault it picks or the one --vault names.
 var connectForms = map[string]struct {
