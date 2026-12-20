@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.22.0](https://github.com/onecli/onecli-cli/compare/v3.21.1...v3.22.0) (2026-12-20)
+
+
+### Features
+
+* long-lived agents sign up by whose computer they run on, and get one line to send a person ([#202](https://github.com/onecli/onecli-cli/issues/202)) ([5de4090](https://github.com/onecli/onecli-cli/commit/5de409037c2000203cf83b25f6426c2c6605e860))
+
 ## [3.21.1](https://github.com/onecli/onecli-cli/compare/v3.21.0...v3.21.1) (2026-12-20)
 
 
