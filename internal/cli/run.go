@@ -242,6 +242,11 @@ func (c *runOptions) run(ctx context.Context) error {
 			injected = append(injected, caTrustKeys...)
 		}
 		injected = append(injected, gitAndGHNames()...)
+		if spec, known := agentSkillDir(c.Args[0]); known {
+			for _, v := range spec.extraEnv() {
+				injected = append(injected, v.key)
+			}
+		}
 		slices.Sort(injected)
 		injected = slices.Compact(injected)
 		payload := map[string]any{
@@ -329,16 +334,8 @@ func (c *runOptions) run(ctx context.Context) error {
 			maybeInstallGatewayPlugin(out, a.agentName, a.baseDir)
 		}
 
-		// Agents that refuse to start without a provider key (e.g. OpenClaw)
-		// get a placeholder: the gateway swaps in the real key per request.
-		// A key already in the user's shell wins (it passes through
-		// buildChildEnv today for every agent, and the gateway replaces it on
-		// the wire either way).
-		if a.needsAnthropicKey {
-			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
-		}
-		if a.defaultEnv.key != "" {
-			env = ensureEnv(env, a.defaultEnv.key, a.defaultEnv.value)
+		for _, v := range a.extraEnv() {
+			env = ensureEnv(env, v.key, v.value)
 		}
 
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
@@ -724,6 +721,24 @@ type agentSpec struct {
 
 // envVar is one KEY=value for an agent's environment.
 type envVar struct{ key, value string }
+
+// extraEnv is what the agent's environment gets on top of the gateway's,
+// each only when the variable is not there already (ensureEnv). Agents that
+// refuse to start without a provider key (e.g. OpenClaw) get a placeholder:
+// the gateway swaps in the real key per request. A key already in the
+// user's shell wins (it passes through buildChildEnv for every agent, and
+// the gateway replaces it on the wire either way). Then the agent's own
+// default setting, if it has one. A dry run lists these names too.
+func (a agentSpec) extraEnv() []envVar {
+	var vars []envVar
+	if a.needsAnthropicKey {
+		vars = append(vars, envVar{"ANTHROPIC_API_KEY", anthropicKeyPlaceholder})
+	}
+	if a.defaultEnv.key != "" {
+		vars = append(vars, a.defaultEnv)
+	}
+	return vars
+}
 
 // supportedAgents maps CLI binary base-names to their gateway integration spec.
 var supportedAgents = []struct {

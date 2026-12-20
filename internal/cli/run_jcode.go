@@ -72,21 +72,24 @@ func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
 	out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", shown))
 }
 
-// writeNewFile creates path with mode 0600, and fails with fs.ErrExist
-// when something is already there: it never overwrites. A file it could
-// not finish is removed, so a later run writes it whole instead of
-// finding a broken one in its place.
+// writeNewFile publishes data at path with mode 0600, and fails with
+// fs.ErrExist when something is already there: it never overwrites. The
+// data is written whole to a temporary file beside path first, then linked
+// into place, so path never holds a partial file: not for a second run
+// starting at the same moment, and not after a run that stopped halfway.
 func writeNewFile(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	// CreateTemp makes the file 0600.
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		_ = os.Remove(path)
+		return err
 	}
-	return err
+	return os.Link(tmp.Name(), path)
 }
