@@ -206,7 +206,9 @@ func identityPaused(err error) bool {
 // (401) the key a call was made with: an auth key, or an API key. A key
 // the environment holds is the whole sign-in of the run, and signing in
 // does not replace it: the step then names the variable of the key that
-// was refused, never the other one.
+// was refused, never the other one. A saved auth key is a machine's: it
+// stops when revoked or unused for 90 days, and a new sign-up is the way
+// back in without a person at the keyboard.
 func refusedKeyAction(authKey bool) string {
 	env := auth.FromEnv()
 	switch {
@@ -214,9 +216,16 @@ func refusedKeyAction(authKey bool) string {
 		return deadKeyAction(config.AuthKeyVar)
 	case !authKey && env.APIKey != "":
 		return deadKeyAction(config.APIKeyVar)
+	case authKey:
+		return actionDeadMachineKey
 	}
 	return "your saved sign-in no longer works: run 'onecli login' to sign in again"
 }
+
+// actionDeadMachineKey is the next step when the auth key saved here no
+// longer works.
+const actionDeadMachineKey = "this machine's auth key stopped working (revoked, or unused for 90 days): " +
+	"run 'onecli signup --computer agent' and send your person the new claim link"
 
 // answerFail maps a call the server refused onto its code, its exit code
 // and the next step. The message is the server's. on401 is what to do when

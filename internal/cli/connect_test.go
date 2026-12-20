@@ -777,11 +777,13 @@ func TestAGatewayNameWithAnUnderscoreIsWrittenAndReadBack(t *testing.T) {
 }
 
 // A refused sign-in never falls back to asking a person. Stored keys
-// need a new login, while an environment key must be replaced there.
+// need a new login, a machine's saved auth key a new sign-up, while an
+// environment key must be replaced there.
 func TestConnectWithARefusedSignInSaysWhatStoppedWorking(t *testing.T) {
 	for _, tc := range []struct{ name, device, auth, key, env, want string }{
 		{name: "saved device", device: testDeviceKey, want: "your saved sign-in no longer works"},
 		{name: "saved API key", key: testKey, want: "your saved sign-in no longer works"},
+		{name: "saved auth key", auth: testAuthKey, want: "onecli signup --computer agent"},
 		{name: "auth key in environment", auth: testAuthKey, env: config.AuthKeyVar, want: config.AuthKeyVar},
 		{name: "API key in environment", key: testKey, env: config.APIKeyVar, want: config.APIKeyVar},
 	} {
@@ -795,7 +797,7 @@ func TestConnectWithARefusedSignInSaysWhatStoppedWorking(t *testing.T) {
 				writeV2Error(w, 401, "unauthenticated", "Not signed in.")
 			})
 			e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "connect", "--vault", "Team")
-			if !strings.Contains(e.Action, tc.want) || (tc.env == "" && !strings.Contains(e.Action, "onecli login")) {
+			if !strings.Contains(e.Action, tc.want) || (tc.env == "" && tc.auth == "" && !strings.Contains(e.Action, "onecli login")) {
 				t.Fatalf("action = %q", e.Action)
 			}
 			h.mustNotContain(testDeviceKey, testAuthKey, testKey)
