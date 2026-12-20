@@ -29,15 +29,22 @@ func jcodeSession(t *testing.T) (home string) {
 	return home
 }
 
-// runAs runs `onecli run -- <agent>` over a held session, with a stand-in
-// binary of that name on PATH, and returns the agent's environment.
-func runAs(t *testing.T, h *harness, agent string) []string {
+// standIn puts a stand-in binary named agent first on PATH, so a test
+// never depends on the real agent being installed.
+func standIn(t *testing.T, agent string) {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, agent), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// runAs runs `onecli run -- <agent>` over a held session, with a stand-in
+// binary of that name on PATH, and returns the agent's environment.
+func runAs(t *testing.T, h *harness, agent string) []string {
+	t.Helper()
+	standIn(t, agent)
 	h.ok("run", "--", agent)
 	if len(h.execed) != 1 {
 		t.Fatalf("run started %d commands", len(h.execed))
@@ -132,6 +139,7 @@ func TestRunOtherAgentGetsNoJcodeSetup(t *testing.T) {
 // A dry run names the variable jcode would get, and writes no login.
 func TestRunJcodeDryRunNamesTheSettingAndWritesNoLogin(t *testing.T) {
 	home := jcodeSession(t)
+	standIn(t, "jcode")
 	h := newHarness(t)
 	h.ok("run", "--dry-run", "--", "jcode")
 
@@ -181,33 +189,30 @@ func TestWriteNewFileOneWholeFileForManyWriters(t *testing.T) {
 	assertOnlyFile(t, dir, "auth.json", "whole")
 }
 
-// A write that cannot finish leaves nothing behind, and a later one, once
-// it can, writes the file whole.
+// A write that fails once its temporary file exists (here, the path is
+// taken) leaves only what was there: the temporary file is removed. Once the
+// path is free, a later write puts the file in place whole.
 func TestWriteNewFileLeavesNothingWhenItFails(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs a folder this user cannot write")
-	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "auth.json")
-	if err := os.Chmod(dir, 0o500); err != nil {
+	if err := os.WriteFile(path, []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeNewFile(path, []byte("whole")); err == nil {
-		t.Fatal("writeNewFile wrote into a read-only folder")
+	if err := writeNewFile(path, []byte("whole")); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("writeNewFile over a file = %v, want fs.ErrExist", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	assertOnlyFile(t, dir, "", "")
+	assertOnlyFile(t, dir, "auth.json", "mine")
 
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeNewFile(path, []byte("whole")); err != nil {
 		t.Fatal(err)
 	}
 	assertOnlyFile(t, dir, "auth.json", "whole")
 }
 
-// assertOnlyFile checks that dir holds just name, with want in it, or
-// nothing at all when name is "".
+// assertOnlyFile checks that dir holds just name, with want in it.
 func assertOnlyFile(t *testing.T, dir, name, want string) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -217,12 +222,6 @@ func assertOnlyFile(t *testing.T, dir, name, want string) {
 	var names []string
 	for _, e := range entries {
 		names = append(names, e.Name())
-	}
-	if name == "" {
-		if len(names) != 0 {
-			t.Errorf("%s holds %v, want nothing", dir, names)
-		}
-		return
 	}
 	if !slices.Equal(names, []string{name}) {
 		t.Errorf("%s holds %v, want only %s", dir, names, name)
