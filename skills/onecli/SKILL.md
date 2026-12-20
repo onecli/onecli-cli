@@ -76,7 +76,7 @@ onecli status                            # the account, the link and the code, a
 
 ```bash
 onecli status                     # a session here? on which vault, until when? (exit 2: none)
-onecli connect                    # uses the sign-in here, without asking a person
+onecli connect                    # a session with the sign-in here
 onecli services                   # what this session can use: apps and keys, never a value
 onecli request gmail              # ready, or the one line to send your person
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
@@ -191,9 +191,8 @@ onecli disconnect                 # end the session when you are done
 - A 407 from the proxy has no body and no code. It means your agent
   session's token was refused: on every call, your session is over or
   paused. Run `onecli status`, which says which, and follow its `action`.
-  With a sign-in, `onecli connect` starts a new session without asking a
-  person. With only a token, ask whoever manages your session for a new
-  one. Inside `onecli run`, tell your person: they start the agent again.
+  With a sign-in, `onecli connect` starts a new session by itself. With
+  only a token, ask whoever manages your session for a new one. Inside `onecli run`, tell your person: they start the agent again.
   Paused: tell whoever manages your session, and do not start a new one.
   Do not retry the call. `onecli disconnect` takes proxy settings out of new shells.
 - `unauthenticated` (401) means the same for a call sent to the gateway's
@@ -262,9 +261,8 @@ onecli disconnect                 # end the session when you are done
   not ask them to connect anything.
 - onecli itself answers with exit 2 and one of two codes. `AUTH_REQUIRED`
   means a sign-in or a session is needed: follow the error's `action`.
-  With a sign-in, `onecli connect` starts a new session without asking a
-  person. With only a token, get a new one from whoever manages your
-  session and use `onecli connect --from-env` or `--token -`. With
+  With a sign-in, `onecli connect` starts a new session by itself. With
+  only a token, get a new one from whoever manages your session and use `onecli connect --from-env` or `--token -`. With
   neither, `onecli signup --computer agent` on your own computer. Inside
   `onecli run`, tell your
   person: they start the agent again. `onecli disconnect` takes proxy
