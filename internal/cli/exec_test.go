@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -182,3 +184,53 @@ func TestEnvLookupReadsTheValueTheCommandGets(t *testing.T) {
 // ---- the gateway certificate's folder ----
 
 // ---- the certificate bundle ----
+
+// addressWay makes exec's probe find the proxy blocked here.
+func addressWay(context.Context, localproxy.Upstream, string) localproxy.Way {
+	return localproxy.WayAddress
+}
+
+func TestExecInTheAddressFormGivesTheCommandTheForwarderAndARunCA(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.ok("exec", "--", "sh", "-c",
+		`env; printf 'MODES=%s %s\n' "$(stat -c %a "$(dirname "$SSL_CERT_FILE")" 2>/dev/null || stat -f %Lp "$(dirname "$SSL_CERT_FILE")")" `+
+			`"$(stat -c %a "$SSL_CERT_FILE" 2>/dev/null || stat -f %Lp "$SSL_CERT_FILE")"`)
+	env := strings.Split(h.stdout.String(), "\n")
+	proxy, bundle := envLookup(env, "HTTPS_PROXY"), envLookup(env, "SSL_CERT_FILE")
+	if !strings.HasPrefix(proxy, "http://"+localproxy.Username+":") || !strings.Contains(proxy, "@127.0.0.1:") {
+		t.Errorf("the command's proxy is %q, want the forwarder", proxy)
+	}
+	if strings.Contains(h.stdout.String(), testToken) {
+		t.Error("the command got the session token")
+	}
+	if envLookup(env, "CURL_CA_BUNDLE") != bundle || bundle == "" {
+		t.Errorf("the command does not trust the run's CA through every variable: %q", bundle)
+	}
+	if got := envLookup(env, "MODES"); got != "700 600" {
+		t.Errorf("the run's CA folder and file modes are %q, want 700 600", got)
+	}
+	if _, err := os.Stat(filepath.Dir(bundle)); !os.IsNotExist(err) {
+		t.Errorf("the run's CA folder is left after the command: %v", err)
+	}
+	if got := strings.TrimSpace(h.stderr.String()); got != addressFormNote {
+		t.Errorf("stderr %q, want the one note", got)
+	}
+}
+
+func TestExecDryRunSaysWhichWay(t *testing.T) {
+	_, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	for want, detect := range map[string]func(context.Context, localproxy.Upstream, string) localproxy.Way{
+		`"way":"proxy"`: nil, `"way":"address"`: addressWay,
+	} {
+		h := newHarness(t)
+		h.detect = detect
+		h.ok("exec", "--dry-run", "--json", "--", "true")
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("dry run %s lacks %s", h.stdout, want)
+		}
+	}
+}
