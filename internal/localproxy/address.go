@@ -284,12 +284,13 @@ func dropHop(h http.Header) {
 }
 
 // requestHeaders are the headers of the command's request that go to the
-// gateway. The command's own Authorization is replaced by the token.
+// gateway. The command's own Authorization is replaced by the token. Its
+// own ServiceIDHeader goes on, as it does through the proxy: the gateway
+// reads it on the address form too. --service-id replaces it.
 func requestHeaders(in http.Header) http.Header {
 	h := in.Clone()
 	dropHop(h)
 	h.Del("Authorization")
-	h.Del(ServiceIDHeader)
 	return h
 }
 

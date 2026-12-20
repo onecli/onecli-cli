@@ -96,13 +96,18 @@ func (g *addressGateway) last(t *testing.T) seen {
 // proxy, with the password, trusting the run's CA.
 func addressClient(t *testing.T, g *addressGateway) *http.Client {
 	t.Helper()
+	return addressClientFor(t, g, "svc_1")
+}
+
+func addressClientFor(t *testing.T, g *addressGateway, serviceID string) *http.Client {
+	t.Helper()
 	ca, err := NewRunCA()
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := start(t, &Server{
 		Upstream: static(g.upstream(t)), Password: "pw",
-		Address: &AddressForm{CA: ca, ServiceID: "svc_1"},
+		Address: &AddressForm{CA: ca, ServiceID: serviceID},
 	})
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca.PEM()) {
@@ -319,5 +324,21 @@ func TestDetectSwitchesWhenTLSToTheGatewayIsBroken(t *testing.T) {
 	_ = ln.Close()
 	if Detect(context.Background(), dead, "api.example.com:443", nil) != WayProxy {
 		t.Fatal("switched with no way answering")
+	}
+}
+
+func TestAddressFormKeepsTheCommandsOwnServiceHeader(t *testing.T) {
+	g := newAddressGateway(t)
+	c := addressClientFor(t, g, "")
+
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/models", nil)
+	req.Header.Set(ServiceIDHeader, "svc_own")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := g.last(t).header.Get(ServiceIDHeader); got != "svc_own" {
+		t.Errorf("the gateway got %s %q, want the command's own", ServiceIDHeader, got)
 	}
 }
