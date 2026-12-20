@@ -269,6 +269,7 @@ func mapRows[T, U any](in []T, fn func(T) U) []U {
 type machineAuthorOut struct {
 	Person  *string `json:"person"`
 	KeyName *string `json:"key_name"`
+	Left    bool    `json:"left"`
 }
 
 // machineOut is a machine as the machines commands print it. It
@@ -292,7 +293,7 @@ func toMachineOut(m api.Machine) machineOut {
 		Paused: m.Paused, CanChange: m.CanChange, AuthKeyCount: m.AuthKeyCount, LiveSessionCount: m.LiveSessionCount,
 		CreatedAt: m.CreatedAt, LastUsedAt: m.LastUsedAt}
 	if m.CreatedBy != nil {
-		out.CreatedBy = &machineAuthorOut{Person: m.CreatedBy.Person, KeyName: m.CreatedBy.KeyName}
+		out.CreatedBy = &machineAuthorOut{Person: m.CreatedBy.Person, KeyName: m.CreatedBy.KeyName, Left: m.CreatedBy.Left}
 	}
 	return out
 }

@@ -47,8 +47,12 @@ func TestMachinesGet(t *testing.T) {
 	h := ownerHarness(t)
 	h.ok("machines", "get", "mch_1")
 	if got := h.object(); got["name"] != "ci-runner" || got["description"] != "Runs the nightly agents" ||
-		got["created_by"].(map[string]any)["person"] != "ada@example.com" {
+		got["created_by"].(map[string]any)["person"] != "ada@example.com" || got["created_by"].(map[string]any)["left"] != false {
 		t.Fatalf("identity = %v", got)
+	}
+	h.ok("machines", "get", "mch_2")
+	if got := h.object(); got["created_by"].(map[string]any)["left"] != true {
+		t.Fatalf("a maker who left: %v", got)
 	}
 	h.terminal().ok("machines", "get", "mch_2")
 	if out := h.stdout.String(); !strings.Contains(out, "build-box") || !strings.Contains(out, "vlt_1") {

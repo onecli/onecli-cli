@@ -65,7 +65,7 @@ var (
 			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com")}},
 		{ID: "mch_2", Name: "build-box", VaultID: "vlt_1",
 			CanChange: true, CreatedAt: "2026-11-21T10:00:00Z", LastUsedAt: new("2026-12-01T08:00:00Z"), AuthKeyCount: 1, LiveSessionCount: 1,
-			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com")}},
+			CreatedBy: &api.MachineAuthor{Person: new("ada@example.com"), Left: true}},
 	}
 	fixAuthKeys = map[string][]api.AuthKey{
 		"mch_1": {{ID: "akey_1", Name: "nightly", CreatedAt: "2026-11-20T10:00:00Z", ExpiresAt: new("2027-02-18T10:00:00Z"), LastUsedAt: new("2026-12-01T03:00:00Z")}},

@@ -55,6 +55,7 @@ var machineDetail = output.Detail(
 	output.Column{Title: "Auth keys", Key: "auth_key_count"},
 	output.Column{Title: "Live sessions", Key: "live_session_count"},
 	output.Column{Title: "Made by", Key: "created_by.person"},
+	output.Column{Title: "Maker left", Key: "created_by.left"},
 	output.Column{Title: "Created", Key: "created_at", Time: true},
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
 )

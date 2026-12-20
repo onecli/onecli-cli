@@ -9,6 +9,9 @@ import (
 type MachineAuthor struct {
 	Person  *string `json:"person"`
 	KeyName *string `json:"keyName"`
+	// Left says the person has left the organization. The machine works
+	// on: it stands on its own.
+	Left bool `json:"left"`
 }
 
 // Machine is a machine: one vault's, for a CI job or a server.
