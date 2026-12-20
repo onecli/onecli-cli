@@ -333,6 +333,19 @@ before the command runs. `onecli check --service-id` answers for that
 service, and blocked with the code `service_not_found` for an id the
 session does not have.
 
+## When the proxy is blocked
+
+Some hosted platforms put their own proxy in front of an agent and refuse
+to tunnel through the gateway. `onecli exec` checks the proxy path once
+before the command runs, and where it is blocked (but the gateway still
+answers at its address) it sends each call to
+`https://<gateway>/r/<host>/<path>` instead, with the session token added
+by onecli and through the platform's own proxy settings. It says so in one
+line on stderr. The command trusts a certificate made for this run only:
+its key never leaves memory, and the file is removed when the command
+ends. HTTP/1.1 only: a WebSocket gets a 502. `onecli exec --dry-run` says
+which way it would use (`"way": "proxy"` or `"address"`).
+
 ## git and gh
 
 agent.env, `onecli run` and `onecli exec` set what git and gh need to work

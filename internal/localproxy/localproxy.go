@@ -9,6 +9,11 @@
 //
 // A request sent to the forwarder itself ("GET /path", not through it) is
 // never passed to the gateway. Server.Local answers it, when set.
+//
+// Where the gateway cannot be used as a proxy (a platform's own egress
+// proxy refuses CONNECT, or breaks TLS inside it), Server.Address sends
+// each request in the gateway's address form instead (see AddressForm and
+// Detect).
 package localproxy
 
 import (
@@ -122,6 +127,9 @@ type Server struct {
 	// name that resolves here. It asks for no password: what it serves
 	// guards itself. Not set: such a request is answered 404.
 	Local http.Handler
+	// Address, when set, sends every request in the gateway's address form
+	// instead of through its proxy (see AddressForm).
+	Address *AddressForm
 }
 
 // maxLocalBody bounds the body of a request to Local.
@@ -176,6 +184,10 @@ func (s *Server) handle(conn net.Conn) {
 	if !ok {
 		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\n"+
 			"Proxy-Authenticate: Basic realm=\"onecli\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	if s.Address != nil {
+		s.serveAddress(conn, br, req)
 		return
 	}
 	upstream, err := s.dial()
@@ -401,6 +413,11 @@ func (s *Server) dial() (upstreamConn, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
+	return dialUpstream(ctx, u)
+}
+
+// dialUpstream opens a connection to u, with TLS when u says, within ctx.
+func dialUpstream(ctx context.Context, u Upstream) (upstreamConn, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", u.Address)
 	if err != nil {

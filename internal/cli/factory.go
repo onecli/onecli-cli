@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"os"
 	"runtime"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/skill"
@@ -55,6 +58,11 @@ type Factory struct {
 	// read from the API at apiHost (see syncSkill and ensureSkill).
 	Skills func(apiHost string) (*skill.Syncer, error)
 
+	// CallWay tells, before exec runs a command, how its calls reach the
+	// gateway at u: as a proxy, or in its address form where the proxy
+	// path is blocked here. target is the host:port its probe names.
+	CallWay func(ctx context.Context, u localproxy.Upstream, target string) localproxy.Way
+
 	// stored reads the stored sign-in, once for the run (see
 	// storedSignIn).
 	stored  func() storedSignIn
@@ -89,6 +97,9 @@ func NewFactory(version string) *Factory {
 	f.APIHost, f.SignIn = f.personAPIHost, f.currentSignIn
 	f.SessionAPI = func() *sessionapi.Client { return sessionapi.New(f.sessionAPIHost()) }
 	f.Skills = func(apiHost string) (*skill.Syncer, error) { return newSkillSyncer(version, apiHost) }
+	f.CallWay = func(ctx context.Context, u localproxy.Upstream, target string) localproxy.Way {
+		return localproxy.Detect(ctx, u, target, http.ProxyFromEnvironment)
+	}
 	return f
 }
 
