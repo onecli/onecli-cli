@@ -139,8 +139,10 @@ func runRequest(ctx context.Context, f *Factory, name, vault string) error {
 }
 
 // requestOfSession asks the session what it would do with calls to name.
+// A session started with a key takes the vault's new services first, at
+// once: the agent runs this again right after its person added the app.
 func requestOfSession(ctx context.Context, f *Factory, name, vault string) error {
-	a, err := f.sessionAccessFor(ctx, vault, false)
+	a, err := f.sessionAccessFor(ctx, vault, true)
 	if err != nil {
 		return err
 	}
