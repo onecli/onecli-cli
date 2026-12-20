@@ -273,6 +273,7 @@ func (o *signupOptions) run(ctx context.Context) error {
 		}
 		return o.create(ctx, false)
 	}
+	h.preview = o.DryRun
 	look, err := h.look(ctx)
 	switch {
 	case api.IsStatus(err, http.StatusUnauthorized):

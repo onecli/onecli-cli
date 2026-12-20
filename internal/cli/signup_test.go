@@ -35,6 +35,9 @@ const (
 	// signupKeyMachine is the key a sign-up claimed as a machine is
 	// handed in place of its device key.
 	signupKeyMachine = "oc_auth_signupmch_CANARY987"
+	// signupKeyDevice is the key a sign-up claimed as a device is handed
+	// in place of its machine's auth key.
+	signupKeyDevice = "oc_device_signupdev_CANARY246"
 	// testClaimURL is the claim link of every sign-up the fake makes.
 	testClaimURL = "https://app.example.com/claim#oc_claim_LINK123"
 	testCode     = "KTRM-DQWX"
@@ -96,6 +99,15 @@ func (s *fakeSignups) claimAsMachine() {
 		claimed(a)
 		a.Manages, a.ClaimedAs, a.ReplaceKey = false, new(api.IdentityMachine), true
 		a.Identity = api.SignupIdentity{ID: "mch_p", Kind: api.IdentityMachine, Name: "agent-box"}
+	})
+}
+
+// claimAsDevice claims a machine's account as one of the person's
+// devices: the auth key held is to be replaced by a device key.
+func (s *fakeSignups) claimAsDevice() {
+	s.change(func(a *api.Signup) {
+		claimed(a)
+		a.ReplaceKey = true
 	})
 }
 
@@ -221,7 +233,10 @@ func signupHarness(t *testing.T) (*harness, *fakeSignups) {
 		}
 		s.account.ReplaceKey = false
 		s.key = signupKeyMachine
-		writeJSON(w, 201, map[string]any{"key": s.key})
+		if *s.account.ClaimedAs == api.IdentityDevice {
+			s.key = signupKeyDevice
+		}
+		writeJSON(w, 201, api.ReplacedSignupKey{Key: s.key})
 	})
 	handle("DELETE /v2/signups/me", func(w http.ResponseWriter, _ *http.Request) {
 		s.end()
@@ -1109,20 +1124,24 @@ func TestAnAccountNobodyClaimedIsSaidToHaveEnded(t *testing.T) {
 		t.Fatalf("error %+v", e)
 	}
 	changeRecord(t, func(r *auth.Signup) { r.ExpiresAt = time.Now().Add(-time.Minute) })
+	const again = "onecli signup --computer person"
+	var printed string
 	for _, command := range []string{"status", "whoami"} {
 		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, command)
-		if !strings.Contains(e.Error, "nobody claimed this OneCLI account") || !strings.Contains(e.Action, "onecli signup") {
+		if !strings.Contains(e.Error, "nobody claimed this OneCLI account") || e.Action != "run '"+again+"' to start again" {
 			t.Fatalf("%s: %+v", command, e)
 		}
+		printed = strings.TrimSuffix(strings.TrimPrefix(e.Action, "run '"), "' to start again")
 	}
-	if !strings.Contains(h.stderr.String(), "so it ended. Run 'onecli signup' to start again") {
+	if !strings.Contains(h.stderr.String(), "so it ended. Run '"+again+"' to start again") {
 		t.Fatalf("stderr: %s", h.stderr)
 	}
-	// And signup starts again, over the dead sign-in.
-	signUp(t, h, s, "--no-proof")
+	// And the command as printed starts again, over the dead sign-in.
+	h.ok(strings.Fields(printed)[1:]...)
 	if in, _, _ := signupStore(t).Read(); s.made != 2 || in.DeviceKey != signupKeyNext {
 		t.Fatalf("made %d, stored %v", s.made, in)
 	}
+	h.holdKey(signupKeyNext)
 
 	// A server that takes no sign-ups any more says so to every key. The
 	// key is dead all the same, so the account is still said to have ended.
@@ -1147,7 +1166,7 @@ func TestAnEndedAccountDoesNotBlockAHeldSession(t *testing.T) {
 	if got := h.object(); got["connected"] != true || got["token_source"] != "ONECLI_AGENT_TOKEN" || got["signup"] != nil {
 		t.Fatalf("answer %s", h.stdout)
 	}
-	if !strings.Contains(h.stderr.String(), "so it ended. Run 'onecli signup' to start again") {
+	if !strings.Contains(h.stderr.String(), "so it ended. Run 'onecli signup --computer person' to start again") {
 		t.Fatalf("stderr: %s", h.stderr)
 	}
 	// Asked for the sign-in's own session, the ended account is the answer.
@@ -1919,5 +1938,104 @@ func TestARecordWithNoComputerGoesByItsKey(t *testing.T) {
 	h.ok("signup", "--computer", "agent")
 	if got := h.object(); got["status"] != api.SignupUnclaimed {
 		t.Fatalf("answer %s", h.stdout)
+	}
+}
+
+// A machine whose person claims it as one of their devices: the auth key
+// is replaced by a device key, the device id is stored with it, and the
+// command goes on with the new key. The old one is sent no more.
+func TestASwitchedClaimReplacesAMachinesKeyByADevicesKey(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--computer", "agent", "--no-proof")
+	s.claimAsDevice()
+	h.ok("wait")
+	in, _, err := signupStore(t).Read()
+	if err != nil || in.DeviceKey != signupKeyDevice || in.AuthKey != "" || in.DeviceID != "dev_p" {
+		t.Fatalf("stored %v, %v", in, err)
+	}
+	if rec := record(t); rec.TokenID != "signupdev" || !rec.Claimed || rec.VaultID != "vlt_p" {
+		t.Fatalf("record %+v", rec)
+	}
+	if !strings.Contains(h.stderr.String(), "one of their devices") {
+		t.Fatalf("stderr %s", h.stderr)
+	}
+	oldKey := strings.Replace(signupKeyCanary, "oc_device_", "oc_auth_", 1)
+	h.mustNotContain(signupKeyDevice, oldKey)
+	h.holdKey(signupKeyDevice)
+	h.ok("whoami")
+	replaced := false
+	for _, c := range h.api.allCalls() {
+		if c.Method == http.MethodPost && c.Path == "/v2/signups/me/key" {
+			replaced = true
+			continue
+		}
+		if replaced && c.Auth == "Bearer "+oldKey {
+			t.Fatalf("the old key was sent after it was replaced: %s %s", c.Method, c.Path)
+		}
+	}
+	if n := len(h.api.callsTo("POST /v2/signups/me/key")); n != 1 || h.object()["identity"] == nil {
+		t.Fatalf("%d key replacements, answer %s", n, h.stdout)
+	}
+}
+
+// A dry run never collects a replaced key: the server hands it once and
+// the key held stops working, so a preview would change the sign-in.
+func TestADryRunNeverReplacesTheKey(t *testing.T) {
+	for _, args := range [][]string{
+		{"signup", "--computer", "person", "--dry-run"},
+		{"request", "gmail", "--dry-run"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			h, s := signupHarness(t)
+			signUp(t, h, s, "--no-proof")
+			s.claimAsMachine()
+			h.ok(args...)
+			if n := len(h.api.callsTo("POST /v2/signups/me/key")); n != 0 {
+				t.Fatalf("%d key replacements", n)
+			}
+			if in, _, _ := signupStore(t).Read(); in.DeviceKey != signupKeyCanary || in.AuthKey != "" {
+				t.Fatalf("stored %v", in)
+			}
+			if record(t).Claimed {
+				t.Fatal("a dry run stored the claim")
+			}
+		})
+	}
+}
+
+// Another command collected the new key while this one read the sign-up
+// with the old key: this one takes the key stored, and never sends the
+// old one, which works no more, to collect it again.
+func TestAKeyAnotherCommandCollectedIsTakenFromTheStore(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	s.claimAsMachine()
+	first := true
+	h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+s.key {
+			writeV2Error(w, 401, "unauthenticated", "Invalid API key or token.")
+			return
+		}
+		answer := *s.account
+		if first {
+			// The other command collects and stores the key now.
+			first = false
+			s.account.ReplaceKey, s.key = false, signupKeyMachine
+			store := signupStore(t)
+			rec, _ := store.ReadSignup()
+			if err := store.ReplaceSignupKey(rec.TokenID, signupKeyCanary, signupKeyMachine, "signupmch"); err != nil {
+				t.Error(err)
+			}
+		}
+		writeJSON(w, 200, answer)
+	})
+	h.ok("wait")
+	if n := len(h.api.callsTo("POST /v2/signups/me/key")); n != 0 {
+		t.Fatalf("%d key replacements", n)
+	}
+	if in, _, _ := signupStore(t).Read(); in.AuthKey != signupKeyMachine || !record(t).Claimed {
+		t.Fatalf("stored %v, record %+v", in, record(t))
 	}
 }

@@ -305,6 +305,9 @@ func (o *execOptions) run(ctx context.Context) error {
 	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, token) }
 	if callWay == localproxy.WayAddress {
 		srv := &localproxy.Server{Upstream: func(context.Context) (localproxy.Upstream, error) { return up, nil }}
+		// The command holds no token in the address form: its own onecli
+		// commands reach the session at a handle of this forwarder.
+		srv.Local = newTokenCalls(client, token, rand.Text())
 		return o.runAddressForm(binary, args, srv, sessionstore.Session{Key: sessionstore.Key{API: client.BaseURL()}})
 	}
 	caPath, err := o.caPath(cfg)
@@ -583,6 +586,8 @@ const addressFormNote = "The proxy is blocked here: using the gateway's address 
 // authority made for this run: its key stays in memory, and its
 // certificate, in a private temporary folder, is trusted by the command
 // alone and removed when the command ends. The command holds no token.
+// With srv.Local set to a session's calls, it gets their handle
+// (ONECLI_RUN_SESSION), so its own onecli commands speak for the session.
 func (o *execOptions) runAddressForm(binary string, args []string, srv *localproxy.Server, sess sessionstore.Session) error {
 	f := o.f
 	ca, err := localproxy.NewRunCA()
@@ -611,6 +616,9 @@ func (o *execOptions) runAddressForm(binary string, args []string, srv *localpro
 	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
 	if sess.VaultID == "" {
 		delete(cfg.Env, vaultEnvVar)
+	}
+	if calls, ok := srv.Local.(*sessionCalls); ok {
+		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)
 	return o.start(binary, args, f.sessionChildEnv(cfg, caPath))

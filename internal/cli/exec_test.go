@@ -234,3 +234,30 @@ func TestExecDryRunSaysWhichWay(t *testing.T) {
 		}
 	}
 }
+
+// A session held only as ONECLI_AGENT_TOKEN: in the address form the
+// command gets no token, and its own onecli commands reach the session at
+// the forwarder's handle, which calls with the token.
+func TestExecInTheAddressFormGivesATokenSessionsHandle(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.ok("exec", "--", "sh", "-c",
+		`env; curl -s --noproxy '*' "$`+runSessionVar+`/v2/agent-sessions/me"`)
+	out := h.stdout.String()
+	env := strings.Split(out, "\n")
+	if strings.Contains(out, testToken) || envLookup(env, sessionenv.TokenVar) != "" {
+		t.Fatal("the command got the session token")
+	}
+	if !runHandleRE.MatchString(envLookup(env, runSessionVar)) {
+		t.Fatalf("the command has no session handle: %q", envLookup(env, runSessionVar))
+	}
+	if !strings.Contains(out, `"ses_1"`) {
+		t.Fatalf("the handle did not answer for the session:\n%s", out)
+	}
+	calls := h.api.callsTo("GET /v2/agent-sessions/me")
+	if len(calls) == 0 || calls[len(calls)-1].Auth != "Bearer "+testToken {
+		t.Fatalf("calls %+v", calls)
+	}
+}

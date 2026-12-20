@@ -142,7 +142,7 @@ func endDay(t time.Time) string { return t.Local().Format("2 Jan") }
 
 // line is the one line that says how the account stands. It never holds
 // the claim link: a command's stderr ends up in logs, some of them public.
-func (s signupOut) line(end time.Time) string {
+func (s signupOut) line(end time.Time, computer string) string {
 	ends := "It ends on " + endDay(end)
 	if s.EndsSoon {
 		ends = "It ends in less than a day, on " + endDay(end)
@@ -153,7 +153,7 @@ func (s signupOut) line(end time.Time) string {
 	case signupOpened:
 		return "onecli: your person opened the claim link and has not claimed this OneCLI account yet. " + ends + ". 'onecli status' shows the link"
 	case signupExpired:
-		return "onecli: nobody claimed this OneCLI account by " + endDay(end) + ", so it ended. Run 'onecli signup' to start again"
+		return "onecli: nobody claimed this OneCLI account by " + endDay(end) + ", so it ended. Run 'onecli signup --computer " + computer + "' to start again"
 	case api.SignupClaimed:
 		who := "Your person"
 		if s.ClaimedBy != nil {
@@ -216,6 +216,10 @@ type signupHere struct {
 	store *auth.Store
 	key   string
 	rec   auth.Signup
+	// preview marks a dry run: a look changes nothing, so it never
+	// collects a replaced key (the old one would stop working) and never
+	// stores a claim.
+	preview bool
 }
 
 // computer is whose computer the key held here makes this: an auth key
@@ -266,7 +270,7 @@ type signupLook struct {
 func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 	client := api.New(h.rec.API, h.key)
 	s, err := client.Signup(ctx)
-	if err == nil && s.ReplaceKey {
+	if err == nil && s.ReplaceKey && !h.preview {
 		if err = h.replaceKey(ctx); err == nil {
 			client = api.New(h.rec.API, h.key)
 			s, err = client.Signup(ctx)
@@ -296,7 +300,8 @@ func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 		return nil, err
 	default:
 		out = h.read(s)
-		if out.claimed() && !h.rec.Claimed {
+		// A dry run stores nothing: the next command learns the claim.
+		if out.claimed() && !h.rec.Claimed && !h.preview {
 			if err := h.learnClaim(ctx, s); err != nil {
 				h.f.Printer().Warn("this account was claimed, and that could not be stored here (" + err.Error() +
 					"): the next command tries again")
@@ -345,6 +350,17 @@ func (h *signupHere) read(s api.Signup) signupOut {
 // said loud: nothing else can collect it again. The shared sessions of
 // the old key are forgotten with it.
 func (h *signupHere) replaceKey(ctx context.Context) error {
+	// Collecting the key and storing it are one step across commands: a
+	// command that waited here finds the key another one stored, and goes
+	// on with it instead of the old one, which works no more.
+	release, err := h.store.LockSignupKey(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if h.storedReplacement() {
+		return nil
+	}
 	key, err := api.New(h.rec.API, h.key).ReplaceSignupKey(ctx)
 	if err != nil {
 		return err
@@ -365,6 +381,29 @@ func (h *signupHere) replaceKey(ctx context.Context) error {
 	h.key, h.rec.TokenID = key, tokenID
 	h.f.useSignIn(auth.SignInOf(key))
 	return nil
+}
+
+// storedReplacement takes the key another command stored in place of the
+// one held here, when it did: the record is kept under the new key's id.
+func (h *signupHere) storedReplacement() bool {
+	rec, ok := h.store.ReadSignup()
+	if !ok || rec.TokenID == h.rec.TokenID {
+		return false
+	}
+	in, _, err := h.store.Read()
+	if err != nil {
+		return false
+	}
+	key := in.DeviceKey
+	if key == "" {
+		key = in.AuthKey
+	}
+	if key == "" || sessionstore.TokenID(key) != rec.TokenID {
+		return false
+	}
+	h.key, h.rec = key, rec
+	h.f.useSignIn(auth.SignInOf(key))
+	return true
 }
 
 // kindWords says what a key makes this computer, for a sentence.
@@ -441,7 +480,7 @@ func (h *signupHere) learnOldClaim(ctx context.Context, deviceID string) error {
 // finds it. Only a full command shows which services are connected, so
 // only it records them as told.
 func (h *signupHere) tell(look *signupLook, full bool) {
-	line := look.out.line(h.rec.ExpiresAt)
+	line := look.out.line(h.rec.ExpiresAt, h.computer())
 	if !look.out.claimed() {
 		look.out.Reminder = line
 	}
@@ -510,7 +549,7 @@ func (f *Factory) signupInFull(ctx context.Context) (*signupOut, error) {
 	if look.out.Status == signupExpired {
 		return nil, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
 			msg:    "nobody claimed this OneCLI account by " + endDay(h.rec.ExpiresAt) + ", so it ended and its key no longer works",
-			action: "run 'onecli signup' to start again"}
+			action: "run 'onecli signup --computer " + h.computer() + "' to start again"}
 	}
 	return &look.out, nil
 }

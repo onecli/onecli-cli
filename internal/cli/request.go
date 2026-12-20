@@ -144,6 +144,7 @@ func runRequest(ctx context.Context, f *Factory, name, vault string, dryRun bool
 	// sign-in it made: a token handed to this place is another account.
 	if way, err := f.sessionWayFor(vault); err == nil && way == waySignIn && vault == "" {
 		if h, ok := f.signupHere(); ok && !h.rec.Claimed {
+			h.preview = dryRun
 			return requestBeforeClaim(ctx, f, h, name, dryRun)
 		}
 	}

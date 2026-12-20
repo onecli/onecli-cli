@@ -240,3 +240,22 @@ func (s *Store) LockSignupChange(ctx context.Context) (func(), error) {
 	}
 	return release, nil
 }
+
+// signupKeyLock is the lock the exchange of a sign-up's key for the one
+// of the kind chosen at the claim is held under.
+const signupKeyLock = "signup-key.lock"
+
+// LockSignupKey takes the lock that makes collecting a sign-up's new key
+// and storing it one step across commands: the server hands the key
+// once, and the old one stops working. It is held across the call to the
+// server, so it is a lock of its own and waits only until ctx ends.
+func (s *Store) LockSignupKey(ctx context.Context) (func(), error) {
+	if err := filelock.PrivateDir(s.dir); err != nil {
+		return nil, fmt.Errorf("creating the credentials folder: %w", err)
+	}
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.dir, signupKeyLock))
+	if err != nil {
+		return nil, fmt.Errorf("waiting for another command that stores this sign-up's new key: %w", err)
+	}
+	return release, nil
+}

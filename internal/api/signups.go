@@ -158,8 +158,8 @@ func (c *Client) DeleteSignup(ctx context.Context) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: signupPath}, nil)
 }
 
-// replacedKey is the answer of POST /v2/signups/me/key.
-type replacedKey struct {
+// ReplacedSignupKey is the answer of POST /v2/signups/me/key.
+type ReplacedSignupKey struct {
 	Key string `json:"key"`
 }
 
@@ -168,7 +168,7 @@ type replacedKey struct {
 // stops working once it answers. Its answer shows a key once, so the call
 // is never sent twice.
 func (c *Client) ReplaceSignupKey(ctx context.Context) (string, error) {
-	var got replacedKey
+	var got ReplacedSignupKey
 	err := c.do(ctx, request{method: http.MethodPost, path: signupPath + "/key"}, &got)
 	return got.Key, err
 }
