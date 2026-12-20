@@ -74,7 +74,28 @@ type signupOut struct {
 type signupServiceOut struct {
 	Name  string `json:"name"`
 	Kind  string `json:"kind"`
+	Label string `json:"label"`
 	State string `json:"state"`
+}
+
+// label is what a person calls the service (Gmail), for words to them.
+// A server that sends none leaves the name.
+func (s signupServiceOut) label() string {
+	if s.Label != "" {
+		return output.Clean(s.Label)
+	}
+	return output.Clean(s.Name)
+}
+
+// labelOf is what a person calls the asked service name: its label in
+// services, or the name itself.
+func labelOf(services []signupServiceOut, name string) string {
+	for _, sv := range services {
+		if sv.Name == name {
+			return sv.label()
+		}
+	}
+	return name
 }
 
 // claimed reports whether a person claimed the account.

@@ -90,14 +90,14 @@ func TestRequestACallPointsToExec(t *testing.T) {
 }
 
 // Before the claim the app is added to what the sign-up asks for,
-// keeping what it asked, and the line is the claim link. Asked again, it
-// changes nothing.
+// keeping what it asked, and the line is the claim link, with the app's
+// name the server gives. Asked again, it changes nothing.
 func TestRequestBeforeTheClaimAsksTheSignup(t *testing.T) {
 	h, s := signupHarness(t)
 	signUp(t, h, s, "--computer", "agent", "--no-proof", "--services", "github")
 	h.ok("request", "gmail")
 	res := h.object()
-	if res["ready"] != false || res["url"] != testClaimURL || res["line"] != "Tap to add gmail: "+testClaimURL {
+	if res["ready"] != false || res["url"] != testClaimURL || res["line"] != "Tap to add Gmail: "+testClaimURL || res["name"] != "Gmail" {
 		t.Fatalf("result = %v", res)
 	}
 	patches := h.api.callsTo("PATCH /v2/signups/me")

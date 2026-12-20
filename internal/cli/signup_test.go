@@ -284,9 +284,14 @@ func signupHarness(t *testing.T) (*harness, *fakeSignups) {
 	return h, s
 }
 
+// appLabels are the catalogue's names of the apps the tests ask for. An
+// app missing here gets no label, as from a server older than labels.
+var appLabels = map[string]string{"github": "GitHub", "gmail": "Gmail", "linear": "Linear"}
+
 // ask records what a sign-up asks for, as the server does: a name with a
-// dot is a host, "githb" is not in the catalogue, and an address gets a
-// mail. Called with s.mu held.
+// dot is a host (its own label), "githb" is not in the catalogue, an app's
+// label is its name in appLabels, and an address gets a mail. Called with
+// s.mu held.
 func (s *fakeSignups) ask(services []string, email string) (unknown []api.UnknownService, mail string) {
 	unknown = []api.UnknownService{}
 	if services != nil {
@@ -297,11 +302,11 @@ func (s *fakeSignups) ask(services []string, email string) (unknown []api.Unknow
 			unknown = append(unknown, api.UnknownService{Name: name, Closest: []string{"github"}})
 			continue
 		}
-		kind := "app"
+		kind, label := "app", appLabels[name]
 		if strings.Contains(name, ".") {
-			kind = "host"
+			kind, label = "host", name
 		}
-		s.account.Services = append(s.account.Services, api.SignupService{Name: name, Kind: kind, State: "asked"})
+		s.account.Services = append(s.account.Services, api.SignupService{Name: name, Kind: kind, Label: label, State: "asked"})
 	}
 	if email == "" {
 		return unknown, "none"
@@ -392,7 +397,7 @@ func TestSignupMakesAnUnclaimedAccountAndProvesIt(t *testing.T) {
 	got := h.object()
 	ends := *s.account.ExpiresAt
 	day, _ := time.Parse(time.RFC3339, ends)
-	message := "I set up OneCLI so I can use github and api.stripe.com for you without holding your keys. " +
+	message := "I set up OneCLI so I can use GitHub and api.stripe.com for you without holding your keys. " +
 		"Open this link to approve me and connect them. It takes about a minute and works until " + day.Local().Format("2 Jan") + ":\n" +
 		testClaimURL + "\nThe page should show the code " + testCode + "."
 	for key, want := range map[string]any{
@@ -1079,7 +1084,7 @@ func TestStatusAndWhoamiShowTheSignup(t *testing.T) {
 	services, _ := json.Marshal(got["services"])
 	if got["status"] != "claimed" || got["claimed_by"] != "a***@example.com" || got["manages"] != true || got["vault_id"] != "vlt_p" ||
 		got["claim_url"] != nil || got["expires_at"] != nil || got["reminder"] != nil ||
-		string(services) != `[{"kind":"app","name":"github","state":"connected"},{"kind":"app","name":"linear","state":"asked"}]` {
+		string(services) != `[{"kind":"app","label":"GitHub","name":"github","state":"connected"},{"kind":"app","label":"Linear","name":"linear","state":"asked"}]` {
 		t.Fatalf("status %s", h.stdout)
 	}
 	h.terminal()

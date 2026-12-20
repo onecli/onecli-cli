@@ -515,7 +515,7 @@ func unknownOuts(unknown []api.UnknownService) []unknownOut {
 // page must show. The link ends its line, so no full stop is taken for
 // part of it.
 func messageForPerson(s signupOut, rec auth.Signup) string {
-	names := mapRows(s.Services, func(sv signupServiceOut) string { return sv.Name })
+	names := mapRows(s.Services, signupServiceOut.label)
 	use, approve := "your apps and keys for you without holding them", "approve me"
 	if len(names) > 0 {
 		use, approve = listWords(names)+" for you without holding your keys", "approve me and connect them"

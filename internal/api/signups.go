@@ -39,10 +39,12 @@ type SignupIdentity struct {
 }
 
 // SignupService is one service the agent asked for. Kind is app or host.
-// State is asked or connected.
+// Label is what a person calls it: the app's name, or the host. State is
+// asked or connected.
 type SignupService struct {
 	Name  string `json:"name"`
 	Kind  string `json:"kind"`
+	Label string `json:"label"`
 	State string `json:"state"`
 }
 

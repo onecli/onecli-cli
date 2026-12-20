@@ -24,7 +24,7 @@ type requestResult struct {
 	Ready   bool   `json:"ready"`
 	Service string `json:"service"`
 	// Name is how the app is called in the lines: the app's name when the
-	// gateway knows it, else what was asked.
+	// server knows it, else what was asked.
 	Name     string            `json:"name"`
 	App      *sessionapi.App   `json:"app"`
 	Decision string            `json:"decision"`
@@ -197,20 +197,23 @@ func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name str
 			msg:    "nobody claimed this OneCLI account by " + endDay(h.rec.ExpiresAt) + ", so it ended",
 			action: "run 'onecli signup --computer " + h.computer() + " --services " + name + "' to start again"}
 	}
-	asked := mapRows(look.out.Services, func(sv signupServiceOut) string { return sv.Name })
+	services := look.out.Services
+	asked := mapRows(services, func(sv signupServiceOut) string { return sv.Name })
 	if !slices.Contains(asked, name) {
 		asked = append(asked, name)
 		if len(asked) > maxAskedServices {
 			return validationErr("the sign-up asks for the most services it can: your person adds more after the claim")
 		}
-		if _, err := api.New(h.rec.API, h.key).ChangeSignup(ctx, api.SignupChange{Services: asked}); err != nil {
+		got, err := api.New(h.rec.API, h.key).ChangeSignup(ctx, api.SignupChange{Services: asked})
+		if err != nil {
 			return ownerFail(err)
 		}
+		services = h.read(got.Signup).Services
 	}
-	r := requestResult{Service: name, Name: name, Decision: "claim_required", URL: new(h.rec.ClaimURL),
+	r := requestResult{Service: name, Name: labelOf(services, name), Decision: "claim_required", URL: new(h.rec.ClaimURL),
 		Reason: "your person has not claimed this OneCLI account yet",
 		Signup: &requestSignupOut{Asked: asked}}
-	r.Line = new(tapLine(name, h.rec.ClaimURL))
-	r.Message = askWords(name, *r.Line)
+	r.Line = new(tapLine(r.Name, h.rec.ClaimURL))
+	r.Message = askWords(r.Name, *r.Line)
 	return f.Printer().Print(r, requestView)
 }
