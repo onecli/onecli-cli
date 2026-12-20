@@ -337,6 +337,9 @@ func (c *runOptions) run(ctx context.Context) error {
 		if a.needsAnthropicKey {
 			env = ensureEnv(env, "ANTHROPIC_API_KEY", anthropicKeyPlaceholder)
 		}
+		if a.defaultEnv.key != "" {
+			env = ensureEnv(env, a.defaultEnv.key, a.defaultEnv.value)
+		}
 
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
 		// HTTPS_PROXY and show a native auth dialog. Inject proxy credentials
@@ -359,6 +362,9 @@ func (c *runOptions) run(ctx context.Context) error {
 				stubs, _ = f.ownerClient()
 			}
 			maybeCreateCodexAuthStub(ctx, out, stubs)
+		}
+		if agentFramework == "jcode" {
+			maybeCreateJcodeAuthStub(out, env)
 		}
 
 		// Agents that run tools in a Docker sandbox (e.g. Hermes) don't inherit
@@ -713,7 +719,11 @@ type agentSpec struct {
 	nativeProxyConfig string // home-relative dir with a TOML config needing proxy_url injection (e.g. ".codex").
 	skillsDir         string // home-relative dir the skill sync writes the agent's skills under; empty means baseDir.
 	ownDir            string // home-relative config dir that shows the agent is installed, when its skills are elsewhere (e.g. ".codex").
+	defaultEnv        envVar // a variable set in the agent's env unless already there (e.g. jcode's account failover off).
 }
+
+// envVar is one KEY=value for an agent's environment.
+type envVar struct{ key, value string }
 
 // supportedAgents maps CLI binary base-names to their gateway integration spec.
 var supportedAgents = []struct {
@@ -733,8 +743,10 @@ var supportedAgents = []struct {
 	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}},
 	// jcode loads skills from ~/.jcode/skills. Its hooks are its own (the
 	// [hooks] table of ~/.jcode/config.toml, not a Claude-style
-	// settings.json), so it takes no hook.
-	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode"}},
+	// settings.json), so it takes no hook. Behind the gateway all of its
+	// accounts of one provider are the same credential, so switching to
+	// another one on a failure only resends the prompt: that is turned off.
+	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", defaultEnv: envVar{"JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false"}}},
 	// OpenCode reads a person's skills from ~/.config/opencode/skills; its
 	// installer puts the binary under ~/.opencode. It runs plugins, not
 	// settings hooks, so it takes no hook.
@@ -752,6 +764,11 @@ var supportedAgents = []struct {
 // this value exists only to pass the agent's local boot check, and is
 // self-describing if it ever surfaces in an upstream 401.
 const anthropicKeyPlaceholder = "sk-ant-onecli-gateway-placeholder"
+
+// gatewayManagedToken stands in for the tokens of an agent's placeholder
+// login; the gateway injects the real credential. It answers Codex's
+// refresh of a token carrying exactly this value itself.
+const gatewayManagedToken = "onecli-managed"
 
 // ensureEnv appends key=value when key is absent. An existing entry wins:
 // POSIX getenv returns the first match, and a user's own shell value (which
@@ -791,13 +808,13 @@ func codexAuthStub() string {
   "OPENAI_API_KEY": null,
   "tokens": {
     "id_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJvbmVjbGktbWFuYWdlZCIsImVtYWlsIjoib25lY2xpQG9uZWNsaS5zaCIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzM1Njg5NjAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJmcmVlIiwiY2hhdGdwdF91c2VyX2lkIjoib25lY2xpLW1hbmFnZWQiLCJjaGF0Z3B0X2FjY291bnRfaWQiOiJvbmVjbGktbWFuYWdlZCJ9fQ.b25lY2xpLW1hbmFnZWQtc2lnbmF0dXJl",
-    "access_token": "onecli-managed",
-    "refresh_token": "onecli-managed",
-    "account_id": "onecli-managed"
+    "access_token": %[1]q,
+    "refresh_token": %[1]q,
+    "account_id": %[1]q
   },
-  "last_refresh": %q
+  "last_refresh": %[2]q
 }
-`, time.Now().UTC().Format(time.RFC3339))
+`, gatewayManagedToken, time.Now().UTC().Format(time.RFC3339))
 }
 
 // maybeCreateCodexAuthStub creates ~/.codex/auth.json with onecli-managed
