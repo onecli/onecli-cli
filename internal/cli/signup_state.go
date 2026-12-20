@@ -450,7 +450,7 @@ func (h *signupHere) tell(look *signupLook, full bool) {
 // remindsItself are the commands the reminder is not said before: the
 // ones that show the sign-up in full themselves, the ones that change the
 // sign-in, and the ones that never call OneCLI.
-var remindsItself = []string{"signup", "wait", "status", "whoami", "login", "logout", "config", "version", "update", "help"}
+var remindsItself = []string{"signup", "wait", "request", "status", "whoami", "login", "logout", "config", "version", "update", "help"}
 
 // remindOfSignup runs before a command: with an unclaimed sign-up here it
 // asks how it stands and says so (see tell). Once the claim was told
