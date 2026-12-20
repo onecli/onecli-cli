@@ -23,6 +23,12 @@ type LlmKeyOrder struct {
 	Services []LlmKeyOrderService `json:"services"`
 }
 
+// LlmKeyOrderInput is the body that sets an order: the vault's keys of
+// one provider, by ID, first to last.
+type LlmKeyOrderInput struct {
+	ServiceIDs []string `json:"serviceIds"`
+}
+
 // llmKeyOrderPath is the route of a vault's key order.
 func llmKeyOrderPath(vaultID string) string {
 	return "/v2/vaults/" + esc(vaultID) + "/llm-key-order"
@@ -42,7 +48,7 @@ func (c *Client) LlmKeyOrders(ctx context.Context, vaultID string) ([]LlmKeyOrde
 func (c *Client) SetLlmKeyOrder(ctx context.Context, vaultID, provider string, serviceIDs []string) (LlmKeyOrder, error) {
 	var out LlmKeyOrder
 	err := c.do(ctx, request{method: http.MethodPut, path: llmKeyOrderPath(vaultID) + "/" + esc(provider),
-		body: map[string]any{"serviceIds": serviceIDs}}, &out)
+		body: LlmKeyOrderInput{ServiceIDs: serviceIDs}}, &out)
 	return out, err
 }
 

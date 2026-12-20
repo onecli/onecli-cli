@@ -192,8 +192,7 @@ once, including shared ones. 'onecli vaults llm-order list' shows them.
 			}
 			if dryRun {
 				return f.Printer().DryRun("Would set the order of the vault's "+providerTitle(provider)+" keys",
-					map[string]any{"method": "PUT", "path": "/v2/vaults/" + vaultID + "/llm-key-order/" + provider,
-						"body": map[string]any{"serviceIds": ids}})
+					llmOrderCall{Method: "PUT", Path: llmOrderPath(vaultID, provider), Body: &api.LlmKeyOrderInput{ServiceIDs: ids}})
 			}
 			order, err := client.SetLlmKeyOrder(cmd.Context(), vaultID, provider, ids)
 			if err != nil {
@@ -243,10 +242,9 @@ It asks first. Where no one can be asked, it needs --yes.`,
 			if err != nil {
 				return err
 			}
-			path := "/v2/vaults/" + vaultID + "/llm-key-order/" + provider
 			if dryRun {
 				return f.Printer().DryRun("Would put the vault's "+providerTitle(provider)+" keys back in the default order",
-					map[string]any{"method": "DELETE", "path": path})
+					llmOrderCall{Method: "DELETE", Path: llmOrderPath(vaultID, provider)})
 			}
 			if err := f.confirm(yes, "Put the "+providerTitle(provider)+" keys of vault "+vaultID+
 				" back in the default order? The custom order is lost."); err != nil {
@@ -266,6 +264,18 @@ It asks first. Where no one can be asked, it needs --yes.`,
 	addYesFlag(cmd, &yes)
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
+}
+
+// llmOrderCall is the call a dry run would make.
+type llmOrderCall struct {
+	Method string                `json:"method"`
+	Path   string                `json:"path"`
+	Body   *api.LlmKeyOrderInput `json:"body,omitempty"`
+}
+
+// llmOrderPath is the route of one provider's order in a vault.
+func llmOrderPath(vaultID, provider string) string {
+	return "/v2/vaults/" + vaultID + "/llm-key-order/" + provider
 }
 
 // llmOrderResetOut is what reset prints.

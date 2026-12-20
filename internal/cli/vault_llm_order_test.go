@@ -1,26 +1,38 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
 // llmOrderAnswer is the vault Team's Anthropic key order, as the API
 // answers it.
-var llmOrderAnswer = map[string]any{"provider": "anthropic", "custom": true, "services": []any{
-	map[string]any{"id": "svc_2", "name": "Stripe", "plan": "subscription", "shared": false, "enabled": true},
-	map[string]any{"id": "svc_1", "name": "GitHub", "plan": "api_key", "shared": true, "enabled": false},
+var llmOrderAnswer = api.LlmKeyOrder{Provider: "anthropic", Custom: true, Services: []api.LlmKeyOrderService{
+	{ID: "svc_2", Name: "Stripe", Plan: "subscription", Shared: false, Enabled: true},
+	{ID: "svc_1", Name: "GitHub", Plan: "api_key", Shared: true, Enabled: false},
 }}
+
+// decodeAs decodes JSON into T, failing the test when it does not fit.
+func decodeAs[T any](t *testing.T, raw []byte) T {
+	t.Helper()
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("not the expected JSON: %v\n%s", err, raw)
+	}
+	return v
+}
 
 func llmOrderHarness(t *testing.T) *harness {
 	t.Helper()
 	h := ownerHarness(t)
 	h.api.on("GET /v2/vaults/vlt_1/llm-key-order", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{"data": []any{llmOrderAnswer}})
+		writeJSON(w, 200, map[string][]api.LlmKeyOrder{"data": {llmOrderAnswer}})
 	})
 	h.api.on("PUT /v2/vaults/vlt_1/llm-key-order/anthropic", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, llmOrderAnswer)
@@ -34,13 +46,12 @@ func llmOrderHarness(t *testing.T) *harness {
 func TestLlmOrderList(t *testing.T) {
 	h := llmOrderHarness(t)
 	h.ok("vaults", "llm-order", "list", "--vault", "Team")
-	l := h.list()
-	if len(l) != 1 || l[0]["provider"] != "anthropic" || l[0]["custom"] != true {
-		t.Fatalf("list = %v", l)
+	l := decodeAs[[]llmOrderOut](t, h.stdout.Bytes())
+	if len(l) != 1 || l[0].Provider != "anthropic" || !l[0].Custom || len(l[0].Services) != 2 {
+		t.Fatalf("list = %+v", l)
 	}
-	first := l[0]["services"].([]any)[0].(map[string]any)
-	if first["id"] != "svc_2" || first["plan"] != "subscription" || first["shared"] != false || first["enabled"] != true {
-		t.Fatalf("first = %v", first)
+	if first := l[0].Services[0]; first != (llmOrderServiceOut{ID: "svc_2", Name: "Stripe", Plan: "subscription", Enabled: true}) {
+		t.Fatalf("first = %+v", first)
 	}
 	h.terminal().ok("vaults", "llm-order", "list", "--vault", "Team")
 	out := h.stdout.String()
@@ -55,11 +66,11 @@ func TestLlmOrderSetResolvesNames(t *testing.T) {
 	h := llmOrderHarness(t)
 	h.ok("vaults", "llm-order", "set", "--vault", "Team", "Stripe", "svc_1")
 	c := h.api.callsTo("PUT /v2/vaults/vlt_1/llm-key-order/anthropic")
-	if len(c) != 1 || !reflect.DeepEqual(c[0].Body["serviceIds"], []any{"svc_2", "svc_1"}) {
+	if len(c) != 1 || !slices.Equal(decodeAs[api.LlmKeyOrderInput](t, []byte(c[0].Raw)).ServiceIDs, []string{"svc_2", "svc_1"}) {
 		t.Fatalf("set = %+v", c)
 	}
-	if got := h.object(); got["provider"] != "anthropic" {
-		t.Fatalf("answer = %v", got)
+	if got := decodeAs[llmOrderOut](t, h.stdout.Bytes()); got.Provider != "anthropic" {
+		t.Fatalf("answer = %+v", got)
 	}
 }
 
@@ -69,9 +80,12 @@ func TestLlmOrderSetDryRunSendsNothing(t *testing.T) {
 	if n := len(h.api.writes()); n != 0 {
 		t.Fatalf("%d writes on a dry run", n)
 	}
-	body := h.object()["payload"].(map[string]any)["body"].(map[string]any)
-	if !reflect.DeepEqual(body["serviceIds"], []any{"svc_1", "svc_2"}) {
-		t.Fatalf("body = %v", body)
+	call := decodeAs[struct {
+		Payload llmOrderCall `json:"payload"`
+	}](t, h.stdout.Bytes()).Payload
+	if call.Method != "PUT" || call.Path != "/v2/vaults/vlt_1/llm-key-order/anthropic" ||
+		call.Body == nil || !slices.Equal(call.Body.ServiceIDs, []string{"svc_1", "svc_2"}) {
+		t.Fatalf("call = %+v", call)
 	}
 }
 
@@ -129,7 +143,7 @@ func TestLlmOrderResetAsksFirst(t *testing.T) {
 	if c := h.api.callsTo("DELETE /v2/vaults/vlt_1/llm-key-order/anthropic"); len(c) != 1 {
 		t.Fatalf("reset = %+v", c)
 	}
-	if got := h.object(); got["reset"] != true || got["provider"] != "anthropic" {
-		t.Fatalf("answer = %v", got)
+	if got := decodeAs[llmOrderResetOut](t, h.stdout.Bytes()); got != (llmOrderResetOut{Provider: "anthropic", Reset: true}) {
+		t.Fatalf("answer = %+v", got)
 	}
 }
