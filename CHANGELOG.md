@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.21.0](https://github.com/onecli/onecli-cli/compare/v3.20.0...v3.21.0) (2026-12-20)
+
+
+### Features
+
+* exec says a call the gateway holds and opens the page to answer it ([#196](https://github.com/onecli/onecli-cli/issues/196)) ([39ad339](https://github.com/onecli/onecli-cli/commit/39ad339e564c4ffaaf10bcebda5223f79598426d))
+
 ## [3.20.0](https://github.com/onecli/onecli-cli/compare/v3.19.0...v3.20.0) (2026-12-18)
 
 

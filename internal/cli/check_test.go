@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"maps"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -160,5 +163,85 @@ func TestCheckShowsTheLinkAndTheApp(t *testing.T) {
 	h.terminal().ok("check", "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
 	if out := h.stdout.String(); !strings.Contains(out, testAddLink) || !strings.Contains(out, "Gmail") {
 		t.Fatalf("text:\n%s", out)
+	}
+}
+
+// The approve link is printed for a held call when the API sends one a
+// person can open. Every other key stays as it was.
+func TestCheckApproveURL(t *testing.T) {
+	held := func(extra map[string]any) map[string]any {
+		answer := map[string]any{"decision": "needs_approval", "service": map[string]any{"id": "svc_1"},
+			"rule": map[string]any{"id": "rul_1", "name": "Refunds need a person"}, "reason": "Your person must approve it."}
+		maps.Copy(answer, extra)
+		return answer
+	}
+	for _, tc := range []struct {
+		name   string
+		answer map[string]any
+		want   string // approve_url, "" when the answer has none
+		line   string // the link as the terminal line shows it
+		keys   []string
+	}{
+		{name: "held with a link", answer: held(map[string]any{"approveUrl": testApproveURL}),
+			want: testApproveURL, line: testApproveURL, keys: []string{"approve_url", "decision", "reason", "rule", "service"}},
+		{name: "held by an older API", answer: held(nil), keys: []string{"decision", "reason", "rule", "service"}},
+		{name: "ignore a stray link", keys: []string{"decision", "reason"},
+			answer: map[string]any{"decision": "allowed", "reason": "Allowed.", "approveUrl": testApproveURL}},
+		{name: "allowed with a null", keys: []string{"decision", "reason", "service"},
+			answer: map[string]any{"decision": "allowed", "service": map[string]any{"id": "svc_1"}, "rule": nil,
+				"reason": "Your service GitHub serves it.", "approveUrl": nil}},
+		{name: "refused with a null keeps the code", keys: []string{"code", "decision", "reason"},
+			answer: map[string]any{"decision": "blocked", "reason": "The monthly limit is used up.", "code": "limit_used_up", "approveUrl": nil}},
+		{name: "an empty code stays", keys: []string{"code", "decision", "reason"},
+			answer: map[string]any{"decision": "blocked", "reason": "A rule forbids it.", "code": ""}},
+		{name: "shell substitution", answer: held(map[string]any{"approveUrl": testApproveURL + "`example`"}),
+			keys: []string{"decision", "reason", "rule", "service"}},
+		{name: "another page", answer: held(map[string]any{"approveUrl": movedApproveURL}),
+			want: movedApproveURL, line: movedApproveURL, keys: []string{"approve_url", "decision", "reason", "rule", "service"}},
+		{name: "not a web link", answer: held(map[string]any{"approveUrl": "file:///etc/hosts"}),
+			keys: []string{"decision", "reason", "rule", "service"}},
+		{name: "a character that reorders text",
+			answer: held(map[string]any{"approveUrl": "https://app.example.com/approve/vlt_1/\u202eses_1"}),
+			keys:   []string{"decision", "reason", "rule", "service"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, tc.answer) }
+			t.Run("json", func(t *testing.T) {
+				sessionHome(t)
+				t.Setenv(sessionenv.TokenVar, testToken)
+				h := newHarness(t)
+				h.api.on(routeCheck, answer)
+				h.ok("check", "POST", "https://api.example.com/v1/refunds")
+				res := h.object()
+				if got := slices.Sorted(maps.Keys(res)); !slices.Equal(got, tc.keys) {
+					t.Fatalf("keys = %v, want %v", got, tc.keys)
+				}
+				if got, _ := res["approve_url"].(string); got != tc.want {
+					t.Fatalf("approve_url = %q, want %q", got, tc.want)
+				}
+				for _, key := range []string{"decision", "reason", "service", "rule", "code"} {
+					if !reflect.DeepEqual(res[key], tc.answer[key]) {
+						t.Fatalf("%s = %v, want %v", key, res[key], tc.answer[key])
+					}
+				}
+			})
+			t.Run("terminal", func(t *testing.T) {
+				sessionHome(t)
+				t.Setenv(sessionenv.TokenVar, testToken)
+				h := newHarness(t).terminal()
+				h.api.on(routeCheck, answer)
+				h.ok("check", "POST", "https://api.example.com/v1/refunds")
+				out := h.stdout.String()
+				if tc.line == "" {
+					if strings.Contains(out, "Approve") {
+						t.Fatalf("check has an approve line with no link:\n%s", out)
+					}
+					return
+				}
+				if !strings.Contains(out, "Approve:  "+tc.line+"\n") {
+					t.Fatalf("check has no approve line for %q:\n%s", tc.line, out)
+				}
+			})
+		})
 	}
 }

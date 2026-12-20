@@ -38,6 +38,11 @@ type execOptions struct {
 	// than one could serve it. "": the gateway asks (409 multiple_services).
 	ServiceID string
 	Args      []string
+
+	// held reads the calls the gateway holds for the command's session,
+	// for the notice while it runs (see holdWatch). Each way of running
+	// sets its own. nil watches nothing.
+	held heldAsk
 }
 
 func newExecCmd(f *Factory) *cobra.Command {
@@ -71,6 +76,11 @@ Where the gateway cannot be used as a proxy (a platform's own proxy
 refuses it), exec sends each call to the gateway's address instead, by
 itself: the command trusts a certificate made for this run only, removed
 when it ends. HTTP/1.1 only, no WebSockets. --dry-run says which way.
+
+While the command runs, onecli says on stderr each call the gateway holds
+for your person's approval, with the page where they answer. On their own
+computer it opens that page in the browser too. 'onecli config set browser
+off' (or ONECLI_BROWSER=off) stops the opening: the link is still printed.
 
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
@@ -291,9 +301,11 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err := o.checkService(ctx, f.SessionAPI(), cfg.Env[sessionenv.TokenVar]); err != nil {
 		return err
 	}
+	client, token := f.SessionAPI(), cfg.Env[sessionenv.TokenVar]
+	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, token) }
 	if callWay == localproxy.WayAddress {
 		srv := &localproxy.Server{Upstream: func(context.Context) (localproxy.Upstream, error) { return up, nil }}
-		return o.runAddressForm(binary, args, srv, sessionstore.Session{Key: sessionstore.Key{API: f.SessionAPI().BaseURL()}})
+		return o.runAddressForm(binary, args, srv, sessionstore.Session{Key: sessionstore.Key{API: client.BaseURL()}})
 	}
 	caPath, err := o.caPath(cfg)
 	if err != nil {
@@ -324,9 +336,11 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	if err != nil {
 		return err
 	}
-	if err := o.checkService(ctx, sessionapi.New(f.APIHost()), sess.Token); err != nil {
+	client := sessionapi.New(f.APIHost())
+	if err := o.checkService(ctx, client, sess.Token); err != nil {
 		return err
 	}
+	o.held = signInHeldAsk(src, client)
 	src.proxyUser = o.proxyUser()
 	src.warn = f.Streams.Err
 	notices := &gatewayNotices{w: f.Streams.Err}
@@ -382,7 +396,27 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 			return err
 		}
 	}
+	// The run's forwarder adds the session's token, as for status and check.
+	// For this read it uses only the session it holds now, and never renews
+	// one: watching alone does not keep the run's session alive.
+	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, "") }
 	return o.start(binary, args, env)
+}
+
+// signInHeldAsk reads the held calls of a sign-in's session with the
+// token the source holds at each ask. The watcher only looks: it never
+// starts a session and never moves one's end, so a command that makes no
+// calls is not kept a session because onecli watches it. With no fresh
+// session held the ask is skipped. The command's own calls renew the
+// session through the forwarder, and the next ask finds that token.
+func signInHeldAsk(src *sessionSource, client *sessionapi.Client) heldAsk {
+	return func(ctx context.Context) (sessionapi.Held, error) {
+		sess, ok := src.held()
+		if !ok {
+			return sessionapi.Held{}, errHoldAskSkipped
+		}
+		return client.HeldCalls(ctx, sess.Token)
+	}
 }
 
 // serviceProxyEnv is env with the forwarder's user name, in each proxy
@@ -485,13 +519,33 @@ func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
 	return writeGatewayCACert(cfg.CACertificate)
 }
 
-// start runs the command with env and ends with its exit code.
+// start runs the command with env and ends with its exit code. While it
+// runs, the calls the gateway holds for it are said on its stderr. The
+// watcher is told to stop the moment the command ends, and what the
+// command answered is never its to change.
 func (o *execOptions) start(binary string, args, env []string) error {
 	cmd := exec.Command(binary, args[1:]...)
 	cmd.Args[0] = args[0]
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.f.Streams.In, o.f.Streams.Out, o.f.Streams.Err
-	if err := cmd.Run(); err != nil {
+	if _, file := cmd.Stderr.(*os.File); !file && o.held != nil {
+		// A file takes whole lines from the command and from onecli at
+		// once. Anything else is copied to by a goroutine of exec.Cmd, so
+		// the two take turns. A stdout that is the same stream stays the
+		// same one for exec.Cmd.
+		shared := &lockedWriter{w: cmd.Stderr}
+		if cmd.Stdout == cmd.Stderr {
+			cmd.Stdout = shared
+		}
+		cmd.Stderr = shared
+	}
+	err := cmd.Start()
+	if err == nil {
+		stop := o.f.watchHolds(o.held, cmd.Stderr)
+		err = cmd.Wait()
+		stop()
+	}
+	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return &exitStatus{code: ee.ExitCode()}
 		}

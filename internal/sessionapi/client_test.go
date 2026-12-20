@@ -120,6 +120,42 @@ func TestSessionCallsUseTheV2Routes(t *testing.T) {
 	}
 }
 
+// The approve link is read from both answers. An older API sends none, and
+// a check that is not held answers null.
+func TestApproveURLIsDecoded(t *testing.T) {
+	const link = "https://app.example.com/approve/vlt_1/ses_1"
+	const me, check = "GET /v2/agent-sessions/me", "POST /v2/agent-sessions/me/check"
+	for _, tt := range []struct {
+		name, me, check string
+		self            string
+		held            *string
+	}{
+		{name: "sent", me: `{"id":"ses_1","approveUrl":"` + link + `"}`,
+			check: `{"decision":"needs_approval","reason":"","approveUrl":"` + link + `"}`, self: link, held: new(link)},
+		{name: "null for a call that is not held", me: `{"id":"ses_1","approveUrl":"` + link + `"}`,
+			check: `{"decision":"allowed","reason":"","approveUrl":null}`, self: link},
+		{name: "an older API sends none", me: `{"id":"ses_1"}`, check: `{"decision":"needs_approval","reason":""}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := recorder(t, map[string]string{me: tt.me, check: tt.check})
+			self, err := c.Me(t.Context(), token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if self.ApproveURL != tt.self {
+				t.Errorf("Self.ApproveURL = %q, want %q", self.ApproveURL, tt.self)
+			}
+			got, err := c.CheckCall(t.Context(), token, CheckRequest{Method: "GET", URL: "https://a.example/x"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got.ApproveURL == nil) != (tt.held == nil) || (tt.held != nil && *got.ApproveURL != *tt.held) {
+				t.Errorf("Check.ApproveURL = %v, want %v", got.ApproveURL, tt.held)
+			}
+		})
+	}
+}
+
 // A 503 from check is an answer, never an allow.
 func TestCheckUnknownIsNeverAllowed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -215,6 +251,57 @@ func TestSkillFile(t *testing.T) {
 	for _, auth := range auths {
 		if auth != "" {
 			t.Fatalf("a credential was sent: %q", auth)
+		}
+	}
+}
+
+// The calls the gateway holds for the session are read with its token.
+// Only what a line about a call needs is kept, and when the call began to
+// wait.
+func TestHeldCallsReadsTheCallsAndThePage(t *testing.T) {
+	c, calls := recorder(t, map[string]string{
+		"GET /v2/agent-sessions/me/approvals": `{"data":[{"id":"apr_1","method":"POST","host":"api.example.com",` +
+			`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:31:05Z"},` +
+			`{"id":"apr_2","method":"GET","host":"api.example.com","path":"/v1/items","createdAt":null,"expiresAt":null}],` +
+			`"nextCursor":null,"approveUrl":"https://app.example.com/approve/vlt_1/ses_1"}`,
+	})
+	got, err := c.HeldCalls(t.Context(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// When each call began to wait is read as the API sent it. One that
+	// does not say reads as empty.
+	want := Held{Calls: []HeldCall{
+		{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds", CreatedAt: "2026-12-17T14:28:05Z"},
+		{ID: "apr_2", Method: "GET", Host: "api.example.com", Path: "/v1/items"},
+	}, ApproveURL: "https://app.example.com/approve/vlt_1/ses_1"}
+	if len(got.Calls) != 2 || got.Calls[0] != want.Calls[0] || got.Calls[1] != want.Calls[1] || got.ApproveURL != want.ApproveURL {
+		t.Fatalf("held = %+v, want %+v", got, want)
+	}
+	if sent := (*calls)[0]; sent.method != "GET" || sent.path != "/v2/agent-sessions/me/approvals" ||
+		sent.auth != "Bearer "+token || sent.body != "" {
+		t.Fatalf("sent %+v", sent)
+	}
+}
+
+// An answer that is not "these calls wait" is an error with its status: an
+// older API has no such route, a machine's session cannot be read, and a
+// gateway that did not answer is never "nothing waits".
+func TestHeldCallsErrorsCarryTheStatus(t *testing.T) {
+	for status, code := range map[int]string{404: "not_found", 409: "conflict", 503: "unavailable"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"code":"` + code + `","message":"No.","details":[]}}`))
+		}))
+		got, err := New(srv.URL).HeldCalls(t.Context(), token)
+		srv.Close()
+		e, ok := errors.AsType[*Error](err)
+		if !ok || e.StatusCode != status || e.Code != code {
+			t.Errorf("%d: err = %v, want an *Error with the status", status, err)
+		}
+		if len(got.Calls) != 0 || got.ApproveURL != "" {
+			t.Errorf("%d: held = %+v with an error", status, got)
 		}
 	}
 }

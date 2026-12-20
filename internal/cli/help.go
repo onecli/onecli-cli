@@ -254,12 +254,14 @@ Error codes, the "code" of a JSON error:
   ONECLI_UPDATE              auto (default), notify or off: updates on their own
   ONECLI_SKILL               auto (default) or off: the OneCLI skill, kept in
                              the skills folder of each coding agent found here
+  ONECLI_BROWSER             auto (default) or off: 'onecli exec' opens the
+                             page where a held call is answered
   NO_COLOR                   any value: no color
-  CI                         any value: never ask, never update or write the
-                             skill on its own
+  CI                         any value: never ask, never update, write the
+                             skill or open a page on its own
 
-Settings saved with 'onecli config set' (api-host, skill, update, vault)
-are read when the variable is not set.
+Settings saved with 'onecli config set' (api-host, browser, skill, update,
+vault) are read when the variable is not set.
 
 A key in the environment (ONECLI_AUTH_KEY, ONECLI_API_KEY, or both) is the
 whole sign-in of that run: nothing 'onecli login' stored is used with it,

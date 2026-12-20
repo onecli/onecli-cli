@@ -27,7 +27,34 @@ func checkMethodOK(m string) bool {
 	return true
 }
 
-var checkView = output.Message(func(c sessionapi.Check, st output.Style) string {
+// checkResult is what `onecli check` prints: the API's answer, with the
+// approve link under the name the CLI prints it by.
+type checkResult struct {
+	Decision string             `json:"decision"`
+	Service  *sessionapi.IDRef  `json:"service,omitempty"`
+	Rule     *sessionapi.RuleOf `json:"rule,omitempty"`
+	Reason   string             `json:"reason"`
+	// Code is the error code the real call would be refused with.
+	Code *string `json:"code,omitempty"`
+	// URL is the link a person opens to make the call work, and App the
+	// app the call is for: both as the API sent them.
+	URL *string         `json:"url,omitempty"`
+	App *sessionapi.App `json:"app,omitempty"`
+	// ApproveURL is the page where the session's person answers the call,
+	// when the decision is needs_approval.
+	ApproveURL string `json:"approve_url,omitempty"`
+}
+
+func newCheckResult(c sessionapi.Check) checkResult {
+	res := checkResult{Decision: c.Decision, Service: c.Service, Rule: c.Rule, Reason: c.Reason, Code: c.Code,
+		URL: c.URL, App: c.App}
+	if c.Decision == "needs_approval" && c.ApproveURL != nil {
+		res.ApproveURL = approveLink(*c.ApproveURL)
+	}
+	return res
+}
+
+var checkView = output.Message(func(c checkResult, st output.Style) string {
 	decision := c.Decision
 	switch decision {
 	case "allowed":
@@ -54,6 +81,9 @@ var checkView = output.Message(func(c sessionapi.Check, st output.Style) string 
 	if c.URL != nil {
 		b.WriteString(st.Dim("Link:    ") + " " + st.Cyan(output.Clean(*c.URL)) + "\n")
 	}
+	if c.ApproveURL != "" {
+		b.WriteString(st.Dim("Approve: ") + " " + c.ApproveURL + "\n")
+	}
 	return b.String()
 })
 
@@ -65,6 +95,8 @@ func newCheckCmd(f *Factory) *cobra.Command {
 		Long: "Ask the gateway what would happen to one call: allowed, held for your\n" +
 			"person's approval, or refused, and by which rule. Nothing is sent.\n" +
 			"An unknown answer is never an allow: the command then fails.\n\n" +
+			"With needs_approval, approve_url is the page where your person\n" +
+			"approves or denies the call once the gateway holds it.\n\n" +
 			"When the vault has a service for the call and this session does not\n" +
 			"list it, the answer is no_service with the code not_in_session.\n" +
 			"'onecli request <app>' gives the line to send your person to add it.\n" +
@@ -120,7 +152,7 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault, serviceID 
 	})
 	if errors.Is(err, sessionapi.ErrUnknown) {
 		// Print the answer, and still fail: unknown is never allowed.
-		_ = f.Printer().Print(got, checkView)
+		_ = f.Printer().Print(newCheckResult(got), checkView)
 		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: got.Reason,
 			action: "the gateway could not answer the check, so nothing is known: the real call still decides. Try the check again later"}
 	}
@@ -130,5 +162,5 @@ func runCheck(ctx context.Context, f *Factory, method, rawURL, vault, serviceID 
 		}
 		return sessionFail(err)
 	}
-	return f.Printer().Print(got, checkView)
+	return f.Printer().Print(newCheckResult(got), checkView)
 }

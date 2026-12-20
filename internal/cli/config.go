@@ -10,11 +10,14 @@ import (
 )
 
 // configKeys are the keys a person sets.
-var configKeys = []string{"api-host", "skill", "update", "vault"}
+var configKeys = []string{"api-host", "browser", "skill", "update", "vault"}
 
 const configKeysHelp = `Keys:
   api-host   The OneCLI API (default https://api.onecli.sh;
              ONECLI_API_HOST wins)
+  browser    auto (default): 'onecli exec' opens the page where your
+             person answers a call the gateway holds; off: it prints
+             the link only (ONECLI_BROWSER wins)
   skill      auto (default): keep the OneCLI skill in the skills folder
              of each coding agent found here; off (ONECLI_SKILL wins)
   update     auto (default): install a release once it is a day old;
