@@ -1,7 +1,7 @@
 Choose the order the gateway tries a vault's LLM keys in. A call that
 names no key gets the first key in the order that is not resting. When a
 key is out of quota, refused or out of credit, the gateway moves the same
-call to the next key whose permission is allow.
+model call to the next key whose permission is allow.
 
 The default order is subscriptions first, then API keys, the vault's own
 key before a shared one. Only Anthropic keys take part.
