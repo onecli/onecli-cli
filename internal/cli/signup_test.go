@@ -1841,3 +1841,62 @@ func TestASwitchedClaimReplacesTheKeyByItself(t *testing.T) {
 		t.Fatalf("%d key replacements", n)
 	}
 }
+
+// --new with no --computer is refused before the account this machine
+// has is deleted: its key and claim link keep working.
+func TestSignupNewWithoutTheComputerKeepsTheAccount(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	h.fails(exitcode.CodeValidation, exitcode.Error, "signup", "--new")
+	if n := len(h.api.callsTo("DELETE /v2/signups/me")); n != 0 || s.made != 1 || s.account == nil {
+		t.Fatalf("deletes %d, made %d", n, s.made)
+	}
+}
+
+// Setup run again after the claim passes the --computer it signed up
+// with: that changes nothing, so the claimed account is shown. Another
+// kind is still refused.
+func TestSignupAfterTheClaimTakesTheSameComputer(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--computer", "agent", "--no-proof")
+	s.claim()
+	h.ok("signup", "--computer", "agent")
+	if got := h.object(); got["status"] != api.SignupClaimed {
+		t.Fatalf("answer %s", h.stdout)
+	}
+	h.fails(exitcode.CodeConflict, exitcode.Conflict, "signup", "--computer", "person")
+}
+
+// whoami that finds a switched claim goes on with the new key: the old
+// one is not sent after it was replaced.
+func TestWhoamiAfterASwitchedClaimUsesTheNewKey(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--no-proof")
+	s.claimAsMachine()
+	h.ok("whoami")
+	replaced := false
+	for _, c := range h.api.allCalls() {
+		if c.Method == http.MethodPost && c.Path == "/v2/signups/me/key" {
+			replaced = true
+			continue
+		}
+		if replaced && c.Auth == "Bearer "+signupKeyCanary {
+			t.Fatalf("the old key was sent after it was replaced: %s %s", c.Method, c.Path)
+		}
+	}
+	if !replaced || h.object()["identity"] == nil {
+		t.Fatalf("answer %s", h.stdout)
+	}
+}
+
+// A record written before the computer was stored is read by the key it
+// goes with: an auth key is the agent's own computer, with no guess.
+func TestARecordWithNoComputerGoesByItsKey(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--computer", "agent", "--no-proof")
+	changeRecord(t, func(r *auth.Signup) { r.Computer = "" })
+	h.ok("signup", "--computer", "agent")
+	if got := h.object(); got["status"] != api.SignupUnclaimed {
+		t.Fatalf("answer %s", h.stdout)
+	}
+}

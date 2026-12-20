@@ -400,4 +400,9 @@ func (f *Factory) useSignIn(in auth.SignIn) {
 	st := f.storedSignIn()
 	st.in = in
 	f.stored = func() storedSignIn { return st }
+	// The run's sign-in held the old key: it holds the new one in its
+	// place, and keeps a person's API key it held beside it.
+	now := f.SignIn()
+	now.DeviceKey, now.DeviceID, now.AuthKey = in.DeviceKey, in.DeviceID, in.AuthKey
+	f.SignIn = func() auth.SignIn { return now }
 }

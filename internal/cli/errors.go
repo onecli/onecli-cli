@@ -225,7 +225,7 @@ func refusedKeyAction(authKey bool) string {
 // actionDeadMachineKey is the next step when the auth key saved here no
 // longer works.
 const actionDeadMachineKey = "this machine's auth key stopped working (revoked, or unused for 90 days): " +
-	"run 'onecli signup --computer agent' and send your person the new claim link"
+	"run 'onecli logout' to remove it, then 'onecli signup --computer agent', and send your person the new claim link"
 
 // answerFail maps a call the server refused onto its code, its exit code
 // and the next step. The message is the server's. on401 is what to do when

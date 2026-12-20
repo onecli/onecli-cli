@@ -218,13 +218,14 @@ type signupHere struct {
 	rec   auth.Signup
 }
 
-// computer is whose computer the sign-up was made for. A record from
-// before the choice is a person's: sign-ups made devices then.
+// computer is whose computer the key held here makes this: an auth key
+// is a machine's, a device key a person's device. The key says it, so a
+// record written before the choice was stored needs no guess.
 func (h *signupHere) computer() string {
-	if h.rec.Computer == "" {
-		return api.ComputerPerson
+	if validate.AuthKey(h.key) == nil {
+		return api.ComputerAgent
 	}
-	return h.rec.Computer
+	return api.ComputerPerson
 }
 
 // signupHere is the sign-up the key of this run made here, when there is

@@ -43,6 +43,7 @@ func newAddressGateway(t *testing.T) *addressGateway {
 		}
 		if r.Header.Get("Authorization") != "Bearer "+addrToken {
 			w.Header().Set(decisionHeader, "unauthenticated")
+			w.Header().Set("WWW-Authenticate", gatewayChallenge)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -55,6 +56,10 @@ func newAddressGateway(t *testing.T) *addressGateway {
 			w.Header().Set("Location", self+"cdn.example.net/file?x=1")
 			w.Header().Set("Link", "<"+self+"api.example.com/items?page=2>; rel=\"next\"")
 			w.WriteHeader(http.StatusFound)
+		case "/app-401":
+			// The app refuses the call the gateway sent on: its own 401.
+			w.Header().Set("WWW-Authenticate", `Bearer realm="api.example.com"`)
+			w.WriteHeader(http.StatusUnauthorized)
 		case "/echo":
 			// Both ways at once, as a streaming upstream answers.
 			_ = http.NewResponseController(w).EnableFullDuplex()
@@ -101,14 +106,19 @@ func addressClient(t *testing.T, g *addressGateway) *http.Client {
 
 func addressClientFor(t *testing.T, g *addressGateway, serviceID string) *http.Client {
 	t.Helper()
+	return addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{ServiceID: serviceID}})
+}
+
+// addressClientWith is addressClientFor with the forwarder s, given its
+// password and the run's CA here.
+func addressClientWith(t *testing.T, s *Server) *http.Client {
+	t.Helper()
 	ca, err := NewRunCA()
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := start(t, &Server{
-		Upstream: static(g.upstream(t)), Password: "pw",
-		Address: &AddressForm{CA: ca, ServiceID: serviceID},
-	})
+	s.Password, s.Address.CA = "pw", ca
+	addr := start(t, s)
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca.PEM()) {
 		t.Fatal("the run's CA PEM holds no certificate")
@@ -340,5 +350,58 @@ func TestAddressFormKeepsTheCommandsOwnServiceHeader(t *testing.T) {
 	_ = resp.Body.Close()
 	if got := g.last(t).header.Get(ServiceIDHeader); got != "svc_own" {
 		t.Errorf("the gateway got %s %q, want the command's own", ServiceIDHeader, got)
+	}
+}
+
+// Only the gateway's own refusal of the token is a refused token: an
+// app's 401 goes to the command as it is, sent once, and the session is
+// kept.
+func TestAddressFormAppRefusalIsNotATokenRefusal(t *testing.T) {
+	g := newAddressGateway(t)
+	good := g.upstream(t)
+	dead := good
+	dead.password = "oc_agent_dead"
+	var mu sync.Mutex
+	current, refused := dead, 0
+	c := addressClientWith(t, &Server{
+		Upstream: func(context.Context) (Upstream, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return current, nil
+		},
+		Refused: func(Upstream) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			refused++
+			current = good
+			return true
+		},
+		Address: &AddressForm{},
+	})
+	get := func(path string) int {
+		t.Helper()
+		resp, err := c.Get("https://api.example.com" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	// The gateway refuses the dead token: a new one is taken, and the
+	// call is sent again with it.
+	if code := get("/first"); code != http.StatusOK || refused != 1 {
+		t.Fatalf("after the gateway's refusal: status %d, refused %d times, want 200 and 1", code, refused)
+	}
+	g.mu.Lock()
+	before := len(g.seen)
+	g.mu.Unlock()
+	if code := get("/app-401"); code != http.StatusUnauthorized {
+		t.Fatalf("the app's 401 came back as %d", code)
+	}
+	g.mu.Lock()
+	sent := len(g.seen) - before
+	g.mu.Unlock()
+	if refused != 1 || sent != 1 {
+		t.Fatalf("the app's 401: refused %d times and sent %d times, want 1 and 1", refused, sent)
 	}
 }

@@ -289,11 +289,16 @@ func (o *signupOptions) run(ctx context.Context) error {
 	}
 	asks := len(o.Services) > 0 || o.Email != ""
 	switch {
-	case look.out.claimed() && (o.New || asks || o.Name != "" || o.UseOnly || o.Computer != ""):
+	case look.out.claimed() && (o.New || asks || o.Name != "" || o.UseOnly || (o.Computer != "" && o.Computer != h.rec.Computer && o.Computer != h.computer())):
 		return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 			msg:    "this machine's account was claimed already: nothing about the sign-up can change now",
 			action: "see 'onecli status'. Your person connects services in the dashboard. To start over as another account, run 'onecli logout' first"}
 	case o.New:
+		// Refused before the delete: a sign-up that cannot be made must
+		// not end the account this machine has.
+		if o.Computer == "" {
+			return errComputer
+		}
 		if o.DryRun {
 			return o.create(ctx, true)
 		}

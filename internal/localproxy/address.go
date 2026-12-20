@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,7 +182,7 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target string, kee
 	}
 	retryable := r.ContentLength == 0
 	resp, u, err := s.sendAddress(r, target)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized && s.Refused != nil && s.Refused(u) && retryable {
+	if err == nil && gatewayRefused(resp) && s.Refused != nil && s.Refused(u) && retryable {
 		_ = resp.Body.Close()
 		resp, u, err = s.sendAddress(r, target)
 	}
@@ -190,7 +191,7 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target string, kee
 		return false
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if s.Accepted != nil && resp.StatusCode != http.StatusUnauthorized {
+	if s.Accepted != nil && !gatewayRefused(resp) {
 		s.Accepted(u)
 	}
 	answerHeaders(resp.Header, base(u)+addressPrefix)
@@ -209,6 +210,17 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target string, kee
 	// next request starts where it should.
 	_, _ = io.Copy(io.Discard, r.Body)
 	return keepAlive
+}
+
+// gatewayChallenge is the WWW-Authenticate the gateway answers with when
+// it refuses the session's token on the address form. An app's own 401
+// carries the app's challenge, or none.
+const gatewayChallenge = `Bearer realm="OneCLI Gateway"`
+
+// gatewayRefused reports whether resp is the gateway refusing the token,
+// not an app refusing a call the gateway sent on.
+func gatewayRefused(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusUnauthorized && slices.Contains(resp.Header.Values("WWW-Authenticate"), gatewayChallenge)
 }
 
 // sendAddress sends r to the current upstream's address form.

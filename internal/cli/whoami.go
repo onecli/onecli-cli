@@ -135,6 +135,9 @@ func (f *Factory) whoami(ctx context.Context) error {
 	if signup != nil {
 		res.Signup = signup.withoutLink()
 	}
+	// Looking at the sign-up may have stored the key of the kind the
+	// person chose at the claim: the rest of the command uses that one.
+	in = f.SignIn()
 	if in.APIKey != "" || in.DeviceKey != "" {
 		client, err := f.ownerClient()
 		if err != nil {

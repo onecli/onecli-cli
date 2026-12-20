@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
@@ -71,6 +72,7 @@ func askWords(name, line string) string {
 
 func newRequestCmd(f *Factory) *cobra.Command {
 	var vault string
+	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "request <app|host>",
 		Short: "Get the line to send your person to add Gmail, GitHub or any app",
@@ -96,11 +98,15 @@ known: no session, a server that did not answer, a name it refused.
 The session is found as for 'onecli check': ONECLI_AGENT_TOKEN, the
 'onecli run' it is inside, agent.env, then your sign-in.
 
+--dry-run shows the change it would make to the sign-up, and sends no
+change. With a session it sends nothing at all.
+
 To ask about one call, use 'onecli check <method> <url>'. To send one,
 use 'onecli exec -- <command>'.`,
 		Example: `  onecli request gmail
   onecli request api.stripe.com
-  onecli request github --fields ready,line`,
+  onecli request github --fields ready,line
+  onecli request linear --dry-run`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 2 && checkMethodOK(args[0]) {
 				return errACall
@@ -108,10 +114,11 @@ use 'onecli exec -- <command>'.`,
 			return exactArgs("<app|host>")(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runRequest(cmd.Context(), f, args[0], vault)
+			return runRequest(cmd.Context(), f, args[0], vault, dryRun)
 		},
 	}
 	addSessionVaultFlag(cmd, &vault)
+	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }
 
@@ -129,12 +136,20 @@ func checkRequestName(name string) error {
 	return nil
 }
 
-func runRequest(ctx context.Context, f *Factory, name, vault string) error {
+func runRequest(ctx context.Context, f *Factory, name, vault string, dryRun bool) error {
 	if err := checkRequestName(name); err != nil {
 		return err
 	}
-	if h, ok := f.signupHere(); ok && !h.rec.Claimed && vault == "" {
-		return requestBeforeClaim(ctx, f, h, name)
+	// The sign-up answers only when the session would come from the
+	// sign-in it made: a token handed to this place is another account.
+	if way, err := f.sessionWayFor(vault); err == nil && way == waySignIn && vault == "" {
+		if h, ok := f.signupHere(); ok && !h.rec.Claimed {
+			return requestBeforeClaim(ctx, f, h, name, dryRun)
+		}
+	}
+	if dryRun {
+		return f.Printer().DryRun("Would ask the session whether it can use "+name+". Nothing is changed",
+			map[string]any{"request": map[string]any{"method": "POST", "path": "/v2/agent-sessions/me/check", "body": sessionapi.CheckRequest{Service: name}}})
 	}
 	return requestOfSession(ctx, f, name, vault)
 }
@@ -183,13 +198,26 @@ func requestAnswer(name string, c sessionapi.Check) requestResult {
 // requestBeforeClaim adds name to what the unclaimed sign-up asks for,
 // keeping what it asked, and answers with the claim link: the person adds
 // the app as they claim.
-func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name string) error {
+func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name string, dryRun bool) error {
+	// Reading the list and sending the longer one is one step: another
+	// request at the same time would otherwise send a list without this
+	// app, or this one without its app.
+	release, err := h.store.LockSignupChange(ctx)
+	if err != nil {
+		return err
+	}
+	release = sync.OnceFunc(release)
+	defer release()
 	look, err := h.look(ctx)
 	if err != nil {
 		return ownerFail(err)
 	}
 	if look == nil || look.out.claimed() {
 		// The claim happened just now: the session answers from here on.
+		release()
+		if dryRun {
+			return f.Printer().DryRun("This machine's account was just claimed: would ask the session whether it can use "+name, nil)
+		}
 		return requestOfSession(ctx, f, name, "")
 	}
 	if look.out.Status == signupExpired {
@@ -204,11 +232,24 @@ func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name str
 		if len(asked) > maxAskedServices {
 			return validationErr("the sign-up asks for the most services it can: your person adds more after the claim")
 		}
-		got, err := api.New(h.rec.API, h.key).ChangeSignup(ctx, api.SignupChange{Services: asked})
+		change := api.SignupChange{Services: asked}
+		if dryRun {
+			return f.Printer().DryRun("Would add "+name+" to what this machine's unclaimed account asks for",
+				map[string]any{"api": h.rec.API, "request": map[string]any{"method": "PATCH", "path": "/v2/signups/me", "body": change}})
+		}
+		got, err := api.New(h.rec.API, h.key).ChangeSignup(ctx, change)
 		if err != nil {
 			return ownerFail(err)
 		}
+		for _, u := range got.UnknownServices {
+			if u.Name == name {
+				return unknownAppErr(u)
+			}
+		}
 		services = h.read(got.Signup).Services
+		asked = mapRows(services, func(sv signupServiceOut) string { return sv.Name })
+	} else if dryRun {
+		return f.Printer().DryRun("The unclaimed account asks for "+name+" already: nothing would change", map[string]any{"api": h.rec.API})
 	}
 	r := requestResult{Service: name, Name: labelOf(services, name), Decision: "claim_required", URL: new(h.rec.ClaimURL),
 		Reason: "your person has not claimed this OneCLI account yet",
@@ -216,4 +257,15 @@ func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name str
 	r.Line = new(tapLine(r.Name, h.rec.ClaimURL))
 	r.Message = askWords(r.Name, *r.Line)
 	return f.Printer().Print(r, requestView)
+}
+
+// unknownAppErr refuses an app the catalogue lacks: the server did not
+// add it to the sign-up, so no line is given for it.
+func unknownAppErr(u api.UnknownService) error {
+	msg := output.Clean(u.Name) + " is not in the catalogue, so it was not added"
+	if len(u.Closest) > 0 {
+		closest := mapRows(u.Closest, output.Clean)
+		msg += ". Closest: " + strings.Join(closest, ", ")
+	}
+	return validationErr(msg)
 }

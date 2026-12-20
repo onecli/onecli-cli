@@ -20,6 +20,9 @@ known: no session, a server that did not answer, a name it refused.
 The session is found as for 'onecli check': ONECLI_AGENT_TOKEN, the
 'onecli run' it is inside, agent.env, then your sign-in.
 
+--dry-run shows the change it would make to the sign-up, and sends no
+change. With a session it sends nothing at all.
+
 To ask about one call, use 'onecli check <method> <url>'. To send one,
 use 'onecli exec -- <command>'.
 
@@ -30,8 +33,10 @@ Examples:
   onecli request gmail
   onecli request api.stripe.com
   onecli request github --fields ready,line
+  onecli request linear --dry-run
 
 Flags:
+      --dry-run       Show the request that would be sent, without sending it
       --vault vault   Use this vault with your sign-in, not the session
                       connected here (id, name or slug)
 

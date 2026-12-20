@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -249,4 +250,61 @@ func TestMoveDevice(t *testing.T) {
 	if err != nil || got != (SignIn{DeviceKey: in.DeviceKey, DeviceID: "dev_p"}) || host != "https://api.example.com" {
 		t.Fatalf("stored %v at %q, %v", got, host, err)
 	}
+}
+
+// The key a switched claim hands over replaces the sign-up's own key
+// only: with another key stored since, or the record of another
+// sign-up, nothing is written and the error says the sign-in changed.
+func TestReplaceSignupKeyOnlyReplacesItsOwnKey(t *testing.T) {
+	const newKey, newID = "oc_auth_mch_two", "mch"
+	for name, tc := range map[string]struct {
+		tokenID, oldKey string
+	}{
+		"another key is stored":    {tokenID: "abc", oldKey: "oc_device_other_one"},
+		"another sign-up's record": {tokenID: "other", oldKey: testSignedUp.DeviceKey},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := NewStore(t.TempDir())
+			signUp(t, s)
+			if err := s.ReplaceSignupKey(tc.tokenID, tc.oldKey, newKey, newID); !errors.Is(err, ErrSignInChanged) {
+				t.Fatalf("err = %v, want ErrSignInChanged", err)
+			}
+			in, host, err := s.Read()
+			rec, ok := s.ReadSignup()
+			if err != nil || in != testSignedUp || host != testSignup().API || !ok || rec.TokenID != "abc" {
+				t.Fatalf("stored %v at %q with the record of %q (%t), %v", in, host, rec.TokenID, ok, err)
+			}
+		})
+	}
+	s := NewStore(t.TempDir())
+	signUp(t, s)
+	if err := s.ReplaceSignupKey("abc", testSignedUp.DeviceKey, newKey, newID); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := s.Read()
+	rec, _ := s.ReadSignup()
+	if err != nil || in != (SignIn{AuthKey: newKey}) || rec.TokenID != newID {
+		t.Fatalf("stored %v with the record of %q, %v", in, rec.TokenID, err)
+	}
+}
+
+// The lock of a change to what the sign-up asks for is held by one
+// command at a time: another waits, and gives up when its time is up.
+func TestLockSignupChangeIsHeldByOne(t *testing.T) {
+	s := NewStore(t.TempDir())
+	release, err := s.LockSignupChange(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := NewStore(s.dir).LockSignupChange(ctx); err == nil {
+		t.Fatal("a second command took the lock while the first held it")
+	}
+	release()
+	again, err := NewStore(s.dir).LockSignupChange(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
 }

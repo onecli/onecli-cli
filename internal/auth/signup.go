@@ -1,12 +1,15 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
@@ -216,4 +219,24 @@ func (s *Store) ReplaceSignupKey(tokenID, oldKey, newKey, newTokenID string) err
 		return err
 	}
 	return s.writeSignup(rec)
+}
+
+// signupChangeLock is the lock a change made of what the sign-up asks
+// for is held under, apart from the sign-in's own lock.
+const signupChangeLock = "signup-change.lock"
+
+// LockSignupChange takes the lock that makes reading what the sign-up
+// asks for and sending the longer list one step across commands: of two
+// commands that each add a service at once, the later reads the list
+// with the earlier's service in it. It is held across the calls to the
+// server, so it is a lock of its own and waits only until ctx ends.
+func (s *Store) LockSignupChange(ctx context.Context) (func(), error) {
+	if err := filelock.PrivateDir(s.dir); err != nil {
+		return nil, fmt.Errorf("creating the credentials folder: %w", err)
+	}
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.dir, signupChangeLock))
+	if err != nil {
+		return nil, fmt.Errorf("waiting for another command that changes the sign-up: %w", err)
+	}
+	return release, nil
 }
