@@ -229,6 +229,16 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		{"GET", "/v2/agent-sessions/me"},
 		{"GET", "/v2/agent-sessions/me/services"},
 		{"POST", "/v2/agent-sessions/me/check"},
+		{"GET", "/v2/agent-sessions/me/approvals"},
+	}
+	// The list is these and no other: a route added to it is added here.
+	if len(sessionCallRoutes) != len(served) {
+		t.Fatalf("the forwarder serves %d routes, and %d are named here", len(sessionCallRoutes), len(served))
+	}
+	for i, c := range served {
+		if r := sessionCallRoutes[i]; r.method != c.method || r.path.String() != "^"+c.path+"$" {
+			t.Fatalf("route %d is %s %s, want %s %s", i, r.method, r.path, c.method, c.path)
+		}
 	}
 	for _, c := range served {
 		t.Run("served "+c.method+" "+c.path, func(t *testing.T) {
@@ -254,6 +264,13 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		t.Fatalf("query passed on: %q", q)
 	}
 
+	// The read of the held calls takes no query.
+	run.call(t, "GET", base+"/v2/agent-sessions/me/approvals?vault=other&limit=5", "", nil)
+	calls = h.api.callsTo("GET /v2/agent-sessions/me/approvals")
+	if q := calls[len(calls)-1].Query; q != "" {
+		t.Fatalf("query passed on: %q", q)
+	}
+
 	before := len(h.api.allCalls())
 	refused := []struct {
 		name, method, path, host string
@@ -267,6 +284,9 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		{name: "another session", method: "GET", path: base + "/v2/agent-sessions/ses_1", status: 404},
 		{name: "a path that climbs", method: "GET", path: base + "/v2/agent-sessions/me/..%2F..%2Fvaults", status: 404},
 		{name: "a path under a served one", method: "GET", path: base + "/v2/agent-sessions/me/services/svc_1", status: 404},
+		{name: "answering a held call", method: "POST", path: base + "/v2/agent-sessions/me/approvals", status: 404},
+		{name: "one held call", method: "GET", path: base + "/v2/agent-sessions/me/approvals/apr_1", status: 404},
+		{name: "a person's held calls", method: "GET", path: base + "/v2/approvals", status: 404},
 		{name: "a preflight", method: "OPTIONS", path: base + "/v2/agent-sessions/me", status: 404},
 		{name: "no secret", method: "GET", path: "/v2/agent-sessions/me", status: 404},
 		{name: "a wrong secret", method: "GET", path: "/" + rand.Text() + "/v2/agent-sessions/me", status: 404},
@@ -299,6 +319,51 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 	if got := len(h.api.allCalls()); got != before {
 		t.Fatalf("%d refused calls reached the API", got-before)
 	}
+}
+
+// The read of the held calls only looks: it goes with the session the run
+// holds now, and with no fresh one it answers 503 without a call. So a
+// command that makes no calls of its own does not keep the run's session
+// alive because `onecli exec` watches it.
+func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
+	h, run := startTestRun(t, nil)
+	_, secretPath, _ := strings.Cut(strings.TrimPrefix(run.handle, "http://"), "/")
+	base := "/" + secretPath
+	const read = "/v2/agent-sessions/me/approvals"
+	changes := func() int {
+		run.sessions.mu.Lock()
+		defer run.sessions.mu.Unlock()
+		return len(run.sessions.started) + len(run.sessions.extended) + len(run.sessions.ended)
+	}
+	noFresh := func(when string) {
+		t.Helper()
+		calls, before := len(h.api.allCalls()), changes()
+		for range 3 {
+			if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusServiceUnavailable {
+				t.Fatalf("%s: status %d, want 503: %s", when, status, body)
+			}
+		}
+		if n := len(h.api.allCalls()); n != calls || changes() != before {
+			t.Fatalf("%s: the read made %d calls and %d changes", when, n-calls, changes()-before)
+		}
+	}
+
+	noFresh("before the run has a session")
+
+	if _, err := run.src.Session(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusOK || !strings.Contains(body, testApproveLink) {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	if asks := h.api.callsTo("GET " + read); len(asks) != 1 || asks[0].Auth != "Bearer "+testRunToken {
+		t.Fatalf("asks: %+v", asks)
+	}
+
+	run.src.mu.Lock()
+	run.src.cur.ExpiresAt = time.Now().Add(sessionstore.MinRemaining / 2)
+	run.src.mu.Unlock()
+	noFresh("with a session that runs low")
 }
 
 // `onecli run --services <a>`, then the agent's `onecli services`: the

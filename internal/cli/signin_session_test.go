@@ -480,8 +480,14 @@ func TestStatusWithASignIn(t *testing.T) {
 	h.mustNotContain(testRunToken)
 	h.terminal()
 	h.ok("status")
-	if !strings.Contains(h.stdout.String(), "This is your sign-in, using vault") {
-		t.Fatalf("status text %q", h.stdout)
+	// The rows end with the sign-in's own line, and nothing comes after it.
+	ends, err := time.Parse(time.RFC3339, got["expires_at"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	footer := "Token       sign-in\n\nThis is your sign-in, using vault \"Team\" until " + ends.Local().Format("15:04 on Jan 2") + ".\n"
+	if !strings.HasSuffix(h.stdout.String(), footer) {
+		t.Fatalf("status text %q, want it to end with %q", h.stdout, footer)
 	}
 }
 
