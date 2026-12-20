@@ -59,11 +59,7 @@ that only starts agent sessions. `onecli devices list` shows your devices.
 
 `run` starts an agent session for that run, for all the vault's services
 (`--services github,Stripe` picks some), keeps it alive while the agent
-runs, and ends it when the agent exits. A password manager paired with the
-vault is never one of "all": `--sources bitwarden` lets the session read
-from it (`onecli vaults get <vault>` lists them, and says which a session
-can be given: one that works for every agent session that has a key
-pointing at it, such as 1Password, cannot be listed).
+runs, and ends it when the agent exits.
 
 An agent, where it runs:
 
@@ -184,7 +180,8 @@ onecli sessions services add <session> <service> | remove <session> <service>
 
 ```
 onecli vaults list | get | create | rename | delete | use
-onecli vaults services list | get | add | rename | move | delete
+onecli vaults services list | get | add | set-value | rename | move | delete
+onecli vaults sources list | connect | disconnect
 onecli machines list --vault <vault> | get | create | update | pause | resume | delete
 onecli machines keys list <machine> | create <machine> | revoke <machine> <key>
 onecli devices list | rename <device> <name> | sign-out <device>
@@ -278,10 +275,35 @@ reads it from standard input. It is sent once and no command shows it again.
 
 ```bash
 onecli vaults services add --vault Production --name Stripe --host api.stripe.com
-op read op://dev/stripe/key | onecli vaults services add --vault Production \
-  --name Stripe --host api.stripe.com
 onecli vaults services add --vault Production --provider anthropic < claude.key
+onecli vaults services set-value <service> < new.key
 ```
+
+### From a secret manager
+
+A key can read its value from 1Password or Bitwarden instead: it holds a
+reference to an item, and the gateway reads the value when a call needs it.
+Connect the secret manager to the vault once. The token or pairing code
+is read from standard input or a hidden prompt, never a flag:
+
+```bash
+onecli vaults sources connect --vault Production --provider 1password < token.txt
+onecli vaults sources connect --vault Production --provider bitwarden   # the code of 'aac listen --psk'
+onecli vaults sources list --vault Production
+
+onecli vaults services add --vault Production --name Stripe --host api.stripe.com \
+  --from 1password --ref op://dev/stripe/credential
+onecli vaults services add --vault Production --name GitHub --host api.github.com \
+  --from bitwarden --find github.com          # approve on your computer
+onecli vaults services add --vault Production --name GitHub --host api.github.com \
+  --from bitwarden --item <item-id> --field password
+onecli vaults services set-value <service> --from 1password --ref op://dev/stripe/new
+onecli vaults sources disconnect bitwarden --vault Production
+```
+
+Everyone who manages the vault can use anything the connected account can
+read: give it access only to what agents need. `vaults services list` and
+`get` show where each key reads from (`source`), never a value.
 
 An API key is sent as `Authorization: Bearer <key>`, as in the dashboard.
 For an API that wants it elsewhere, add `--header X-Api-Key` (that header,

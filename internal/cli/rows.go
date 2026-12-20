@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"strings"
-
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
@@ -31,73 +29,16 @@ type vaultOut struct {
 	CanManage    bool    `json:"can_manage"`
 }
 
-// sessionSources are the password managers among what a session was
-// given: the entries of kind source.
-func sessionSources(given []sessionServiceOut) []sessionServiceOut {
-	var out []sessionServiceOut
-	for _, sv := range given {
-		if sv.Kind == sessionSourceKind {
-			out = append(out, sv)
-		}
-	}
-	return out
-}
-
-// sessionCanUse says how many services and how many password managers a
-// session has, each by its own name. The API's count is of both together:
-// with the list at hand they are counted apart, so a session with only a
-// password manager never reads as having a service. With the count alone
-// (a list of sessions) the number is the API's, of both.
+// sessionCanUse says how many services a session has.
 func sessionCanUse(s sessionOut) string {
-	if len(s.Services) == 0 {
-		if s.ServiceCount == 0 {
-			return "no service"
-		}
-		return plural(s.ServiceCount, "service")
+	n := s.ServiceCount
+	if len(s.Services) > 0 {
+		n = len(s.Services)
 	}
-	sources := len(sessionSources(s.Services))
-	services := "no service"
-	if n := len(s.Services) - sources; n > 0 {
-		services = plural(n, "service")
+	if n == 0 {
+		return "no service"
 	}
-	if sources == 0 {
-		return services
-	}
-	return services + " and " + plural(sources, "password manager")
-}
-
-// sourcesLine says in one line which password managers a session just
-// started may read from, or "" with none.
-func sourcesLine(sources []sessionServiceOut) string {
-	if len(sources) == 0 {
-		return ""
-	}
-	names := make([]string, len(sources))
-	for i, s := range sources {
-		names[i] = output.Clean(s.Name) + " (" + s.ID + ")"
-	}
-	return "It can read from " + plural(len(sources), "password manager") + ": " + strings.Join(names, ", ")
-}
-
-// sourceOut is a password manager paired with a vault.
-type sourceOut struct {
-	ID       string  `json:"id"`
-	Provider string  `json:"provider"`
-	Name     *string `json:"name"`
-	Status   string  `json:"status"`
-	// SessionsCanList says --sources takes it: null when the API did
-	// not say.
-	SessionsCanList *bool `json:"sessions_can_list"`
-}
-
-// vaultDetailOut is one vault with the password managers paired with it.
-type vaultDetailOut struct {
-	vaultOut
-	Sources []sourceOut `json:"sources"`
-}
-
-func toSourceOut(s api.Source) sourceOut {
-	return sourceOut{ID: s.ID, Provider: s.Provider, Name: s.Name, Status: s.Status, SessionsCanList: s.SessionsCanList}
+	return plural(n, "service")
 }
 
 func toVaultOut(v api.Vault) vaultOut {
@@ -252,6 +193,17 @@ type serviceOut struct {
 	LastUsedAt     *string         `json:"last_used_at"`
 	SentAs         *string         `json:"sent_as,omitempty"`
 	AddedBy        *string         `json:"added_by,omitempty"`
+	// Source is the secret manager item the key reads its value from:
+	// null for a value of its own, and for an app.
+	Source *serviceSourceOut `json:"source"`
+}
+
+// serviceSourceOut is the item a key reads its value from: a reference,
+// never the value.
+type serviceSourceOut struct {
+	Provider string   `json:"provider"`
+	Ref      string   `json:"ref"`
+	Label    []string `json:"label"`
 }
 
 func toServiceOut(sv api.Service) serviceOut {
@@ -267,6 +219,9 @@ func toServiceOut(sv api.Service) serviceOut {
 	}
 	if sv.AddedBy != nil {
 		out.AddedBy = &sv.AddedBy.Name
+	}
+	if s := sv.Source; s != nil {
+		out.Source = &serviceSourceOut{Provider: s.Provider, Ref: s.Ref, Label: s.Label}
 	}
 	return out
 }

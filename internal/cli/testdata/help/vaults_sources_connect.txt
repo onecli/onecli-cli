@@ -1,0 +1,43 @@
+Connect 1Password or Bitwarden to a vault, or replace the vault's
+connection to it. Keys of the vault can then read their values from it.
+
+The secret is never taken on the command line, where ps and your shell
+history would show it. It is read from standard input, or asked for
+without echo in a terminal:
+
+  1password   a service account token
+  bitwarden   the pairing code of 'aac listen --psk' on your computer
+
+Everyone who manages this vault can use anything this account can read.
+Give it access only to what agents need.
+
+A <vault> is its id, or its exact name or slug.
+
+Usage:
+  onecli vaults sources connect --vault <vault> --provider <provider> [flags]
+
+Examples:
+  # Asks for the token without echo
+  onecli vaults sources connect --vault Production --provider 1password
+
+  # Reads it from a file
+  onecli vaults sources connect --vault Production --provider 1password \
+    < token.txt
+  onecli vaults sources connect --vault Production --provider bitwarden \
+    < pairing-code.txt
+
+Flags:
+      --dry-run            Show the request that would be sent, without
+                           sending it
+      --provider manager   The secret manager: 1password or bitwarden
+      --vault vault        The vault to connect it to (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

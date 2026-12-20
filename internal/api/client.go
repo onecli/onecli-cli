@@ -232,7 +232,7 @@ func parseAPIError(status int, body []byte) *APIError {
 	if json.Unmarshal(body, &envelope) == nil && envelope.Error.Message != "" {
 		e := &APIError{
 			StatusCode: status,
-			Message:    envelope.Error.Message,
+			Message:    redactSecrets(envelope.Error.Message),
 			Code:       envelope.Error.Code,
 		}
 		for _, d := range envelope.Error.Details {
@@ -246,7 +246,7 @@ func parseAPIError(status int, body []byte) *APIError {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(body, &flat) == nil && flat.Error != "" {
-		return &APIError{StatusCode: status, Message: flat.Error}
+		return &APIError{StatusCode: status, Message: redactSecrets(flat.Error)}
 	}
 	return &APIError{StatusCode: status, Message: http.StatusText(status)}
 }

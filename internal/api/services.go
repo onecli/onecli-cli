@@ -39,19 +39,33 @@ type Service struct {
 	// SentAs and AddedBy come with one service (GET /v2/services/{id}) only.
 	SentAs  *string        `json:"sentAs,omitempty"`
 	AddedBy *ServiceAuthor `json:"addedBy,omitempty"`
+	// Source is where the key reads its value from: nil for a value that
+	// was pasted, and for an app.
+	Source *ServiceSource `json:"source,omitempty"`
+}
+
+// ServiceSource is the item of a connected secret manager a key reads
+// its value from. Ref names the item, never holds the value. Label is the
+// item's path in names (vault, item, field), when the API knows it.
+type ServiceSource struct {
+	Provider string   `json:"provider"`
+	Ref      string   `json:"ref"`
+	Label    []string `json:"label,omitempty"`
 }
 
 // NewService is a key to add to a vault. Value is the secret: it is sent
 // in the request body once and must never be printed, logged or echoed.
 // String and GoString hide it from any %v.
 type NewService struct {
-	Kind        string     `json:"kind"`
-	Name        string     `json:"name,omitempty"`
-	Value       string     `json:"value"`
-	HostPattern string     `json:"hostPattern,omitempty"`
-	PathPattern string     `json:"pathPattern,omitempty"`
-	Injection   *Injection `json:"injectionConfig,omitempty"`
-	Provider    string     `json:"provider,omitempty"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name,omitempty"`
+	Value string `json:"value,omitempty"`
+	// Source, in place of Value: the key reads its value from this item.
+	Source      *ServiceSource `json:"source,omitempty"`
+	HostPattern string         `json:"hostPattern,omitempty"`
+	PathPattern string         `json:"pathPattern,omitempty"`
+	Injection   *Injection     `json:"injectionConfig,omitempty"`
+	Provider    string         `json:"provider,omitempty"`
 }
 
 // Injection is how the gateway puts an API key into a call: in a header
@@ -68,8 +82,12 @@ type Injection struct {
 const Hidden = "[hidden]"
 
 // Redacted is the service as it may be shown: the value replaced by Hidden.
+// With a source and no value there is nothing to hide, and nothing is
+// shown in its place: any value at all is hidden.
 func (n NewService) Redacted() NewService {
-	n.Value = Hidden
+	if n.Source == nil || n.Value != "" {
+		n.Value = Hidden
+	}
 	return n
 }
 
@@ -119,4 +137,35 @@ func (c *Client) ChangeService(ctx context.Context, id string, change ServiceCha
 // DeleteService deletes a service. It can be restored for 30 days.
 func (c *Client) DeleteService(ctx context.Context, id string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: "/v2/services/" + esc(id)}, nil)
+}
+
+// ServiceValue is a key's new value: Value, the secret, or Source, the
+// item it reads it from. String and GoString hide the value from any %v.
+type ServiceValue struct {
+	Value  string         `json:"value,omitempty"`
+	Source *ServiceSource `json:"source,omitempty"`
+}
+
+// Redacted is the new value as it may be shown: the value replaced by Hidden.
+func (v ServiceValue) Redacted() ServiceValue {
+	if v.Source == nil || v.Value != "" {
+		v.Value = Hidden
+	}
+	return v
+}
+
+// String hides the value from %v and %s.
+func (v ServiceValue) String() string { return fmt.Sprintf("%+v", serviceValueShown(v.Redacted())) }
+
+// GoString hides the value from %#v.
+func (v ServiceValue) GoString() string { return v.String() }
+
+type serviceValueShown ServiceValue
+
+// SetServiceValue gives a key a new value, or points it at an item of a
+// source: a new version of the key.
+func (c *Client) SetServiceValue(ctx context.Context, id string, in ServiceValue) (Service, error) {
+	var sv Service
+	err := c.do(ctx, request{method: http.MethodPut, path: "/v2/services/" + esc(id) + "/value", body: in}, &sv)
+	return sv, err
 }

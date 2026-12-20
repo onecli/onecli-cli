@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.20.0](https://github.com/onecli/onecli-cli/compare/v3.19.0...v3.20.0) (2026-12-18)
+
+
+### Features
+
+* keys read their value from a connected password manager ([#197](https://github.com/onecli/onecli-cli/issues/197)) ([939e8be](https://github.com/onecli/onecli-cli/commit/939e8be9aa8d576c88c2ee0eb8da85dc0746832a))
+
 ## [3.19.0](https://github.com/onecli/onecli-cli/compare/v3.18.0...v3.19.0) (2026-12-16)
 
 

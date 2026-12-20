@@ -1,0 +1,42 @@
+Give a key a new value: a new version of it, used from the next call on.
+
+The value is read from standard input, or asked for without echo in a
+terminal. Or the key reads it from a secret manager connected to its
+vault, with the same flags as 'onecli vaults services add':
+  --from 1password --ref op://<vault>/<item>/<field>
+  --from bitwarden --item <id> [--field password|username]
+  --from bitwarden --find <website>
+A key that read from a secret manager goes back to a value of its own
+when you give it one.
+
+Usage:
+  onecli vaults services set-value <service> [flags]
+
+Examples:
+  onecli vaults services set-value <service> < new.key
+  onecli vaults services set-value <service> --from 1password \
+    --ref op://dev/stripe/key
+  onecli vaults services set-value <service> --from bitwarden \
+    --item <item-id> --field username
+
+Flags:
+      --dry-run         Show the request that would be sent, without sending it
+      --field field     With --from bitwarden: the field to read, password
+                        or username (unset: password)
+      --find website    With --from bitwarden: find the item for this
+                        website, approved on your computer
+      --from manager    Read the value from this connected secret manager:
+                        1password or bitwarden
+      --item id         With --from bitwarden: the item's id
+      --ref reference   With --from 1password: the reference
+                        op://<vault>/<item>/<field>
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli
