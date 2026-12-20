@@ -20,16 +20,6 @@ import (
 
 // ---- connect ----
 
-const pollSecret = "oc_poll_SECRET"
-
-// requestStarted answers a new agent session request.
-func requestStarted(expiresAt string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 201, map[string]any{"id": "asr_1", "userCode": "KTRM-DQWX", "verificationUrl": "https://app.example.com/connect-agent",
-			"pollToken": pollSecret, "expiresAt": expiresAt, "interval": 5})
-	}
-}
-
 // startedSession is the answer that ends a wait: the session, with its
 // token and the gateway.
 func startedSession() map[string]any {
@@ -38,159 +28,12 @@ func startedSession() map[string]any {
 		"gateway": map[string]any{"address": "gw.example.com:10255", "scheme": "http"}}
 }
 
-const (
-	routeRequests = "POST /v2/agent-session-requests"
-	routePoll     = "POST /v2/agent-session-requests/asr_1/token"
-)
-
-// With no token and no vault, connect asks a person: it shows the link
-// and the code, polls, and writes agent.env with the session's token. The
-// poll token and the session's token are in no output.
-func TestConnectAsksAPersonAndWritesAgentEnv(t *testing.T) {
-	home, dir := sessionHome(t)
-	t.Setenv("CLAUDECODE", "1")
-	h := newHarness(t)
-	h.api.on(routeRequests, requestStarted(time.Now().Add(15*time.Minute).UTC().Format(time.RFC3339)))
-	polls := 0
-	h.api.on(routePoll, func(w http.ResponseWriter, _ *http.Request) {
-		polls++
-		switch polls {
-		case 1:
-			writeV2Error(w, 400, "authorization_pending", "Not yet.")
-		case 2:
-			writeV2Error(w, 400, "slow_down", "Too soon.")
-		default:
-			writeJSON(w, 200, startedSession())
-		}
-	})
-	h.ok("connect", "--name", "bot", "--timeout", "1h")
-	res := h.object()
-	if res["session_id"] != "ses_9" || res["vault_id"] != "vlt_1" || res["expires_at"] != "2026-12-08T10:00:00Z" ||
-		res["gateway"] != "http://gw.example.com:10255" {
-		t.Fatalf("result = %v", res)
-	}
-	started := h.api.callsTo(routeRequests)
-	if len(started) != 1 || started[0].Body["kind"] != "claude" || started[0].Body["name"] != "bot" || started[0].Auth != "" {
-		t.Fatalf("request = %+v", started)
-	}
-	// No terminal: one JSON line on stderr for the program to relay.
-	var waiting connectWaiting
-	if err := json.Unmarshal([]byte(strings.SplitN(h.stderr.String(), "\n", 2)[0]), &waiting); err != nil ||
-		waiting.UserCode != "KTRM-DQWX" || !strings.Contains(waiting.VerificationURL, "connect-agent") {
-		t.Fatalf("the person is not shown the link and code: %s", h.stderr)
-	}
-	h.mustNotContain(pollSecret, testToken)
-	want := []time.Duration{5 * time.Second, 5 * time.Second, 10 * time.Second}
-	if len(h.slept) != 3 || h.slept[0] != want[0] || h.slept[2] != want[2] {
-		t.Fatalf("sleeps = %v, want %v", h.slept, want)
-	}
-	for _, c := range h.api.callsTo(routePoll) {
-		if c.Body["pollToken"] != pollSecret {
-			t.Fatalf("poll body = %v", c.Body)
-		}
-	}
-
-	envPath := filepath.Join(dir, sessionenv.FileName)
-	st, err := os.Stat(envPath)
-	if err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("agent.env: %v mode %v", err, st)
-	}
-	vals, _ := sessionenv.Read(envPath)
-	if vals[sessionenv.TokenVar] != testToken || vals["HTTPS_PROXY"] != "http://x:"+testToken+"@gw.example.com:10255" ||
-		vals[sessionenv.SessionIDVar] != "ses_9" || vals[sessionenv.VaultIDVar] != "vlt_1" {
-		t.Fatalf("agent.env = %v", vals)
-	}
-	// The api that started the session, so the agent's own calls go back
-	// to it and not to the hosted default.
-	if vals[sessionenv.APIHostVar] != h.api.sessionSrv.URL {
-		t.Fatalf("%s = %q, want %q", sessionenv.APIHostVar, vals[sessionenv.APIHostVar], h.api.sessionSrv.URL)
-	}
-	// The poll token is in no file.
-	for _, p := range []string{envPath, filepath.Join(dir, sessionenv.CAFileName), filepath.Join(home, ".profile")} {
-		data, _ := os.ReadFile(p)
-		if strings.Contains(string(data), pollSecret) {
-			t.Fatalf("%s holds the poll token", p)
-		}
-	}
-	profile, _ := os.ReadFile(filepath.Join(home, ".profile"))
-	if !strings.Contains(string(profile), sessionenv.ProfileLine(envPath)) {
-		t.Fatalf("the profile does not read agent.env: %q", profile)
-	}
-}
-
-func TestConnectShowsAPersonPlainWords(t *testing.T) {
-	sessionHome(t)
-	h := newHarness(t).terminal()
-	h.api.on(routeRequests, requestStarted(""))
-	h.api.on(routePoll, func(w http.ResponseWriter, _ *http.Request) { writeV2Error(w, 400, "access_denied", "No.") })
-	h.run("connect", "--timeout", "1m")
-	if !strings.Contains(h.stderr.String(), "The page shows a code. It must be KTRM-DQWX: if it shows another, they should not go on.") || strings.Contains(h.stderr.String(), `"user_code"`) {
-		t.Fatalf("stderr = %q", h.stderr)
-	}
-	if !strings.Contains(h.stderr.String(), "✗ your person did not start the session") {
-		t.Fatalf("the error is not for a person: %q", h.stderr)
-	}
-}
-
-func TestConnectEndsOfAWait(t *testing.T) {
-	cases := []struct {
-		name   string
-		answer func(w http.ResponseWriter)
-		code   string
-		exit   int
-	}{
-		{"denied", func(w http.ResponseWriter) { writeV2Error(w, 400, "access_denied", "No.") }, exitcode.CodeAccessDenied, exitcode.Forbidden},
-		{"expired", func(w http.ResponseWriter) { writeV2Error(w, 400, "expired_token", "Over.") }, exitcode.CodeExpired, exitcode.Error},
-		{"bad poll token", func(w http.ResponseWriter) { writeV2Error(w, 401, "unauthenticated", "Invalid poll token.") }, exitcode.CodeAuthRequired, exitcode.AuthRequired},
-		{"timeout", func(w http.ResponseWriter) { writeV2Error(w, 400, "authorization_pending", "Not yet.") }, exitcode.CodeExpired, exitcode.Error},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, dir := sessionHome(t)
-			h := newHarness(t)
-			h.api.on(routeRequests, requestStarted(""))
-			h.api.on(routePoll, func(w http.ResponseWriter, _ *http.Request) { tc.answer(w) })
-			h.fails(tc.code, tc.exit, "connect", "--timeout", "1m")
-			if _, serr := os.Stat(filepath.Join(dir, sessionenv.FileName)); !os.IsNotExist(serr) {
-				t.Fatal("agent.env written")
-			}
-		})
-	}
-}
-
-// Too many requests came from this address: connect shows the server's
-// words as they are, and the wait in minutes with the commands to run.
-// Nothing is written.
-func TestConnectRateLimitedSaysTheWaitAndTheOtherWay(t *testing.T) {
-	const serverWords = "Too many requests from this address. Try again in 59 minutes. Or your person can start the agent session in the dashboard and give you its token (ONECLI_AGENT_TOKEN): that needs no request."
-	_, dir := sessionHome(t)
-	h := newHarness(t)
-	h.api.on(routeRequests, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "3497")
-		writeV2Error(w, 429, "rate_limited", serverWords)
-	})
-	e := h.fails(exitcode.CodeRateLimited, exitcode.Error, "connect")
-	want := "wait 59 minutes (3497 seconds), then run 'onecli connect' again. With a token from whoever can manage your session, run 'ONECLI_API_HOST=<api> onecli connect --token -' with the API that issued it"
-	if e.Action != want || e.Error != serverWords {
-		t.Fatalf("error %q, action %q", e.Error, e.Action)
-	}
-	if _, serr := os.Stat(filepath.Join(dir, sessionenv.FileName)); !os.IsNotExist(serr) {
-		t.Fatal("agent.env written")
-	}
-}
-
 // connectForms are the ways connect starts a session that is not held
-// yet: asking a person, where there is no sign-in, and with the sign-in,
-// on the vault it picks or the one --vault names.
+// yet: with the sign-in, on the vault it picks or the one --vault names.
 var connectForms = map[string]struct {
 	harness func(*testing.T) *harness
 	args    []string
 }{
-	"asking": {func(t *testing.T) *harness {
-		h := ownerHarness(t)
-		h.key = ""
-		return h
-	}, []string{"connect", "--timeout", "1m"}},
 	"the sign-in": {func(t *testing.T) *harness {
 		h := ownerHarness(t)
 		t.Setenv(vaultEnvVar, "vlt_1")
@@ -217,19 +60,20 @@ func TestConnectRefusesWhenThisPlaceHoldsASession(t *testing.T) {
 	}
 }
 
-func TestConnectRefusesAnUnsafeID(t *testing.T) {
-	sessionHome(t)
+// With no token and no sign-in, connect starts nothing and names the two
+// ways to an account. Nothing is sent.
+func TestConnectWithNothingNamesTheTwoWays(t *testing.T) {
+	_, dir := sessionHome(t)
 	h := newHarness(t)
-	h.api.on(routeRequests, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 201, map[string]any{"id": "../agent-sessions", "userCode": "A", "verificationUrl": "u", "pollToken": "p", "expiresAt": "", "interval": 5})
-	})
-	if h.run("connect", "--timeout", "1m") == 0 {
-		t.Fatal("polled an unsafe id")
+	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "connect")
+	if !strings.Contains(e.Action, "onecli signup --computer agent") || !strings.Contains(e.Action, "onecli login") {
+		t.Fatalf("action = %q", e.Action)
 	}
-	for _, c := range h.api.allCalls() {
-		if strings.Contains(c.Path, "/token") {
-			t.Fatalf("polled with an unsafe id: %s", c.Path)
-		}
+	if n := len(h.api.allCalls()); n != 0 {
+		t.Fatalf("%d calls with no way in", n)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, sessionenv.FileName)); !os.IsNotExist(serr) {
+		t.Fatal("agent.env written")
 	}
 }
 
@@ -283,8 +127,8 @@ func TestConnectRefusals(t *testing.T) {
 		{name: "from-env with nothing set", args: []string{"connect", "--from-env"}, code: exitcode.CodeValidation, exit: exitcode.Error},
 		{name: "a token the server refuses", args: []string{"connect", "--from-env"}, env: "oc_agent_ended", code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired},
 		{name: "token and vault", args: []string{"connect", "--token", "-", "--vault", "vlt_1"}, code: exitcode.CodeUsage, exit: exitcode.Error},
-		{name: "services without a vault", args: []string{"connect", "--services", "github"}, code: exitcode.CodeValidation, exit: exitcode.Error},
-		{name: "a life without a vault", args: []string{"connect", "--for", "7d"}, code: exitcode.CodeValidation, exit: exitcode.Error},
+		{name: "services with no sign-in", args: []string{"connect", "--services", "github"}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired},
+		{name: "a life with no sign-in", args: []string{"connect", "--for", "7d"}, code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired},
 		{name: "a name with a held token", args: []string{"connect", "--from-env", "--name", "bot"}, env: testToken, code: exitcode.CodeValidation, exit: exitcode.Error},
 		{name: "an empty vault", args: []string{"connect", "--vault", ""}, code: exitcode.CodeValidation, exit: exitcode.Error},
 		{name: "a kind that is not a label", args: []string{"connect", "--kind", "Claude Code!"}, code: exitcode.CodeValidation, exit: exitcode.Error},
@@ -383,10 +227,7 @@ func TestPlainConnectStartsASessionWithTheSignIn(t *testing.T) {
 				t.Fatalf("result = %v", res)
 			}
 			h.mustNotContain(testRunToken, testKey, testAuthKey)
-			if n := len(h.api.callsTo(routeRequests)); n != 0 {
-				t.Fatalf("%d requests to a person although this computer has a sign-in", n)
-			}
-			if strings.Contains(h.stderr.String(), "user_code") || !strings.Contains(h.stderr.String(), "Using vault ") {
+			if !strings.Contains(h.stderr.String(), "Using vault ") {
 				t.Fatalf("stderr = %q", h.stderr)
 			}
 			if s.count() != 1 || s.starters[0] != tc.key+tc.authKey {
@@ -446,8 +287,8 @@ func TestPlainConnectWithASignInTakesServicesAndAnEnd(t *testing.T) {
 	h.mustNotContain(sessionCanary, testKey)
 }
 
-// With no sign-in, what a session can use and when it ends are not the
-// agent's to say, and the refusal says who decides.
+// With a held token, what a session can use and when it ends are its
+// session's already.
 func TestConnectSaysWhyServicesAndAnEndAreRefused(t *testing.T) {
 	cases := []struct {
 		name string
@@ -455,8 +296,6 @@ func TestConnectSaysWhyServicesAndAnEndAreRefused(t *testing.T) {
 		env  string
 		want string
 	}{
-		{name: "no sign-in", args: []string{"connect", "--services", "github"},
-			want: "--services, --for and --no-expiry need a sign-in ('onecli login'): with none, your person picks them on the page the link opens"},
 		{name: "a held token", args: []string{"connect", "--from-env", "--for", "7d"}, env: testToken,
 			want: "--services, --for and --no-expiry do not go with a token you already hold: its session has them already"},
 	}
@@ -480,7 +319,7 @@ func TestConnectSaysWhyServicesAndAnEndAreRefused(t *testing.T) {
 func TestTheNextStepSaysWhatConnectDoesHere(t *testing.T) {
 	for name, tc := range map[string]struct{ key, want string }{
 		"a sign-in":  {testKey, actionConnectSignIn},
-		"no sign-in": {"", actionConnectAsk},
+		"no sign-in": {"", actionSignIn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := ownerHarness(t)
@@ -502,14 +341,14 @@ func mustJSON(t *testing.T, v any) []byte {
 }
 
 func TestConnectNoCertificateStartsNothing(t *testing.T) {
-	_, dir := sessionHome(t)
-	h := newHarness(t)
+	h := ownerHarness(t)
+	dir := os.Getenv(sessionenv.HomeVar)
 	h.api.on("GET /v1/gateway/ca", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
-	if h.run("connect", "--timeout", "1m") == 0 {
+	if h.run("connect", "--vault", "vlt_1") == 0 {
 		t.Fatal("connected with no certificate")
 	}
-	if n := len(h.api.callsTo(routeRequests)); n != 0 {
-		t.Fatalf("%d requests started with no certificate", n)
+	if n := len(h.api.callsTo("POST /v2/agent-sessions")); n != 0 {
+		t.Fatalf("%d sessions started with no certificate", n)
 	}
 	if _, err := os.Stat(filepath.Join(dir, sessionenv.FileName)); !os.IsNotExist(err) {
 		t.Fatal("agent.env written with no certificate")
@@ -523,7 +362,6 @@ func TestConnectDryRunSendsNothing(t *testing.T) {
 		// vault what ONECLI_VAULT names.
 		key, vault, path string
 	}{
-		"asking":       {[]string{"connect", "--dry-run"}, "", "", "/v2/agent-session-requests"},
 		"the sign-in":  {[]string{"connect", "--services", "github", "--dry-run"}, testKey, "Team", "/v2/agent-sessions"},
 		"a vault":      {[]string{"connect", "--vault", "Team", "--services", "github", "--dry-run"}, testKey, "", "/v2/agent-sessions"},
 		"a held token": {[]string{"connect", "--from-env", "--dry-run"}, testKey, "", "/v2/agent-sessions/me"},
@@ -568,7 +406,7 @@ func TestAnAgentEnvWithNoTokenIsNoSession(t *testing.T) {
 	for _, args := range [][]string{{"status"}, {"services"}, {"check", "GET", "https://api.github.com/user"},
 		{"exec", "--", "true"}} {
 		e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
-		if !strings.Contains(e.Error, "holds no session token") || !strings.Contains(e.Action, "onecli connect") {
+		if !strings.Contains(e.Error, "holds no session token") || !strings.Contains(e.Action, "onecli login") {
 			t.Fatalf("%v: %+v", args, e)
 		}
 		h.mustNotContain(other)
@@ -967,9 +805,6 @@ func TestConnectWithARefusedSignInSaysWhatStoppedWorking(t *testing.T) {
 			e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "connect", "--vault", "Team")
 			if !strings.Contains(e.Action, tc.want) || (tc.env == "" && !strings.Contains(e.Action, "onecli login")) {
 				t.Fatalf("action = %q", e.Action)
-			}
-			if len(h.api.callsTo(routeRequests)) != 0 {
-				t.Fatal("asked a person after the sign-in was refused")
 			}
 			h.mustNotContain(testDeviceKey, testAuthKey, testKey)
 		})

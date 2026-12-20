@@ -50,13 +50,9 @@ func usageErr(cmd *cobra.Command, msg string) error {
 		action: "see '" + cmd.CommandPath() + " --help'"}
 }
 
-// The next step when there is no agent session here, by what plain
-// 'onecli connect' does in this place: with a sign-in it starts the
-// session itself, with none it asks a person.
-const (
-	actionConnectSignIn = "connect first: 'onecli connect' starts an agent session here with your sign-in. Nobody is asked"
-	actionConnectAsk    = "connect first: 'onecli connect' asks your person to start an agent session here"
-)
+// actionConnectSignIn is the next step when there is no agent session
+// here and a sign-in can start one. With no sign-in it is actionSignIn.
+const actionConnectSignIn = "connect first: 'onecli connect' starts an agent session here with your sign-in. Nobody is asked"
 
 // actionRunAgain is the next step where a session is over inside an
 // `onecli run`: connect is refused there, and the run's session is for
@@ -72,7 +68,7 @@ func (f *Factory) connectAction() string {
 	case f.hasSignIn():
 		return actionConnectSignIn
 	}
-	return actionConnectAsk
+	return actionSignIn
 }
 
 // insideRun reports whether this command was started by an `onecli run`.

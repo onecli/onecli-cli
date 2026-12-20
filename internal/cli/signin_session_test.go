@@ -211,11 +211,11 @@ func TestTheSessionHeldHereWinsOverTheSignIn(t *testing.T) {
 	}
 }
 
-func TestNoSessionAndNoKeyNamesLoginAndConnect(t *testing.T) {
+func TestNoSessionAndNoKeyNamesLoginAndSignup(t *testing.T) {
 	h, _ := sessionHarness(t, sessionVaults)
 	h.key = ""
 	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "services")
-	if !strings.Contains(e.Action, "onecli login") || !strings.Contains(e.Action, "onecli connect") {
+	if !strings.Contains(e.Action, "onecli login") || !strings.Contains(e.Action, "onecli signup --computer agent") {
 		t.Fatalf("action %q", e.Action)
 	}
 }

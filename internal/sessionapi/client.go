@@ -264,50 +264,6 @@ type Session struct {
 	Token     string  `json:"token"`
 }
 
-// SessionRequest is a started agent session request: an agent with no
-// token asks a person to start a session for it.
-type SessionRequest struct {
-	ID              string `json:"id"`
-	UserCode        string `json:"userCode"`
-	VerificationURL string `json:"verificationUrl"`
-	PollToken       string `json:"pollToken"`
-	ExpiresAt       string `json:"expiresAt"`
-	Interval        int    `json:"interval"`
-}
-
-// SessionRequestInput is the body that starts an agent session request.
-// Kind is which agent this is ("claude", "codex"). A label only.
-type SessionRequestInput struct {
-	Name    string `json:"name,omitempty"`
-	Runtime string `json:"runtime,omitempty"`
-	Kind    string `json:"kind,omitempty"`
-}
-
-// RequestSession starts an agent session request:
-// POST /v2/agent-session-requests, no token.
-func (c *Client) RequestSession(ctx context.Context, in SessionRequestInput) (SessionRequest, error) {
-	status, body, err := c.do(ctx, request{method: http.MethodPost, path: "/v2/agent-session-requests", body: in})
-	if err != nil {
-		return SessionRequest{}, err
-	}
-	return decode[SessionRequest](status, body)
-}
-
-// PollSessionRequest polls once: POST /v2/agent-session-requests/{id}/token.
-// A pending request answers an *Error with Code authorization_pending or
-// slow_down.
-func (c *Client) PollSessionRequest(ctx context.Context, id, pollToken string) (Session, error) {
-	status, body, err := c.do(ctx, request{
-		method: http.MethodPost,
-		path:   "/v2/agent-session-requests/" + url.PathEscape(id) + "/token",
-		body:   map[string]string{"pollToken": pollToken},
-	})
-	if err != nil {
-		return Session{}, err
-	}
-	return decode[Session](status, body)
-}
-
 // Self is the calling session: GET /v2/agent-sessions/me.
 type Self struct {
 	ID        string  `json:"id"`
@@ -398,6 +354,18 @@ type Check struct {
 	// Code is the error code the real call would be refused with, when a
 	// usage limit refuses it (for example limit_used_up).
 	Code *string `json:"code,omitempty"`
+	// URL is the link a person opens to make the call work: add the app,
+	// add it to the session, set what agents may do, reconnect. null when
+	// there is nothing for a person to do.
+	URL *string `json:"url"`
+	// App is the app the call is for, when the gateway knows it.
+	App *App `json:"app"`
+}
+
+// App is an app of the catalogue: its id (gmail) and its name (Gmail).
+type App struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // IDRef names a thing by id.
@@ -414,15 +382,19 @@ type RuleOf struct {
 // ErrUnknown is returned with a Check when the gateway could not decide (503).
 var ErrUnknown = errors.New("the gateway could not decide; never read this as allowed")
 
-// CheckRequest is the call a check asks about. ServiceID, when set, is the
+// CheckRequest is what a check asks about: one call (Method and URL), or
+// one app or host (Service), never both. ServiceID, when set, is the
 // service the call would name with its x-onecli-service-id header.
 type CheckRequest struct {
-	Method    string `json:"method"`
-	URL       string `json:"url"`
+	Method    string `json:"method,omitempty"`
+	URL       string `json:"url,omitempty"`
 	ServiceID string `json:"serviceId,omitempty"`
+	// Service is an app id of the catalogue (gmail) or a host
+	// (api.stripe.com).
+	Service string `json:"service,omitempty"`
 }
 
-// CheckCall asks what would happen to one call:
+// CheckCall asks what would happen to one call, or to calls to one app:
 // POST /v2/agent-sessions/me/check.
 func (c *Client) CheckCall(ctx context.Context, token string, call CheckRequest) (Check, error) {
 	status, body, err := c.do(ctx, request{

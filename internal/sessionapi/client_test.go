@@ -120,33 +120,6 @@ func TestSessionCallsUseTheV2Routes(t *testing.T) {
 	}
 }
 
-// An agent session request is started and polled with no bearer: the poll
-// token goes in the body. The answer that ends the wait carries the
-// session's token.
-func TestSessionRequestCalls(t *testing.T) {
-	ctx := t.Context()
-	c, calls := recorder(t, map[string]string{
-		"POST /v2/agent-session-requests":             `{"id":"asr_1","userCode":"ABCD-1234","verificationUrl":"https://app.example/c","pollToken":"oc_poll_x","expiresAt":"2026-12-01T00:15:00Z","interval":5}`,
-		"POST /v2/agent-session-requests/asr_1/token": `{"id":"ses_1","name":"Bot","vaultId":"v1","expiresAt":null,"token":"` + token + `","gateway":{"address":"gw:1","scheme":"https"}}`,
-	})
-	started, err := c.RequestSession(ctx, SessionRequestInput{Name: "Bot", Runtime: "linux", Kind: "claude"})
-	if err != nil || started.ID != "asr_1" || started.PollToken != "oc_poll_x" || started.Interval != 5 {
-		t.Fatalf("started = %+v, err %v", started, err)
-	}
-	session, err := c.PollSessionRequest(ctx, started.ID, started.PollToken)
-	if err != nil || session.Token != token || session.ID != "ses_1" || session.Gateway.Address != "gw:1" || session.ExpiresAt != nil {
-		t.Fatalf("session = %+v, err %v", session, err)
-	}
-	if (*calls)[0].body != `{"name":"Bot","runtime":"linux","kind":"claude"}` || (*calls)[1].body != `{"pollToken":"oc_poll_x"}` {
-		t.Errorf("bodies = %s, %s", (*calls)[0].body, (*calls)[1].body)
-	}
-	for _, got := range *calls {
-		if got.auth != "" {
-			t.Errorf("%s %s was sent with a bearer", got.method, got.path)
-		}
-	}
-}
-
 // A 503 from check is an answer, never an allow.
 func TestCheckUnknownIsNeverAllowed(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -39,7 +39,6 @@ func TestAPausedSessionInItsOwnPlaceIsNeverToldToConnect(t *testing.T) {
 		{name: "disconnect", args: []string{"disconnect"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
 		{name: "connect with another token", args: []string{"connect", "--token", "-"}, stdin: "oc_agent_other_token_0000000000000000\n",
 			code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
-		{name: "connect by asking", args: []string{"connect"}, code: exitcode.CodeSessionPaused, exit: exitcode.AuthRequired},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,7 +61,7 @@ func TestAPausedSessionInItsOwnPlaceIsNeverToldToConnect(t *testing.T) {
 				t.Fatalf("a paused session is told to connect: %q", e.Action)
 			}
 			for _, c := range h.api.allCalls() {
-				if c.Method == http.MethodPost && (c.Path == "/v2/agent-sessions" || c.Path == "/v2/agent-session-requests") {
+				if c.Method == http.MethodPost && (c.Path == "/v2/agent-sessions") {
 					t.Fatalf("a session was started or asked for: %s %s", c.Method, c.Path)
 				}
 			}
@@ -147,15 +146,14 @@ func TestASessionThatIsOverIsToldToConnectAgain(t *testing.T) {
 		}
 	})
 	t.Run("connect may replace it", func(t *testing.T) {
-		_, dir := sessionHome(t)
-		writeEnvFile(t, dir)
-		h := newHarness(t)
+		h := ownerHarness(t)
+		writeEnvFile(t, os.Getenv(sessionenv.HomeVar))
 		h.api.on("GET /v2/agent-sessions/me", over)
-		h.api.on(routeRequests, func(w http.ResponseWriter, _ *http.Request) { writeV2Error(w, 503, "unavailable", "Later.") })
-		// It gets as far as asking: the held session did not stop it.
-		h.fails(exitcode.CodeUnavailable, exitcode.Error, "connect")
-		if n := len(h.api.callsTo(routeRequests)); n != 1 {
-			t.Fatalf("%d requests for a new session", n)
+		h.api.on("POST /v2/agent-sessions", func(w http.ResponseWriter, _ *http.Request) { writeV2Error(w, 503, "unavailable", "Later.") })
+		// It gets as far as starting one: the held session did not stop it.
+		h.fails(exitcode.CodeUnavailable, exitcode.Error, "connect", "--vault", "vlt_1")
+		if n := len(h.api.callsTo("POST /v2/agent-sessions")); n != 1 {
+			t.Fatalf("%d starts of a new session", n)
 		}
 	})
 }

@@ -1273,12 +1273,6 @@ func TestConnectAndRunWaitForTheClaim(t *testing.T) {
 	h.ok("run", "--dry-run", "--", "true")
 }
 
-// connect takes --no-open as login does.
-func TestConnectTakesNoOpen(t *testing.T) {
-	h := ownerHarness(t)
-	h.ok("connect", "--no-open", "--vault", "Team", "--dry-run")
-}
-
 // The reminder on a command that is not about the sign-up: said when the
 // state changed, then at most every half hour, on stderr, with no link.
 func TestTheReminderIsSaidEveryHalfHourAndOnEachChange(t *testing.T) {
@@ -1746,7 +1740,7 @@ func TestOnlyASharedSessionFollowsItsVault(t *testing.T) {
 func TestTheWaysInNameEachOther(t *testing.T) {
 	h, _ := signupHarness(t)
 	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "vaults", "list")
-	if !strings.Contains(e.Action, "'onecli login' when your person is here") || !strings.Contains(e.Action, "'onecli signup' when they are not") {
+	if !strings.Contains(e.Action, "'onecli login' (your person is here)") || !strings.Contains(e.Action, "'onecli signup --computer agent' (your own computer)") {
 		t.Fatalf("action %q", e.Action)
 	}
 	e = h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "services")

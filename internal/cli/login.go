@@ -675,7 +675,7 @@ func (b *browserLogin) run(ctx context.Context) (*api.CLIAuthPoll, error) {
 
 // actionNobodyAnswered is the next step after a browser sign-in nobody
 // confirmed: again with a person, or the way in that needs none.
-const actionNobodyAnswered = "run 'onecli login' again and confirm in the browser. With no person here, run 'onecli signup': it needs none"
+const actionNobodyAnswered = "run 'onecli login' again and confirm in the browser. With no person here, run 'onecli signup --computer agent': it needs none"
 
 // checkHandedKeys refuses an approved sign-in that hands over no device
 // key, or one of the wrong shape.

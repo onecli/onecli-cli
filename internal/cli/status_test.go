@@ -29,7 +29,7 @@ func TestStatus(t *testing.T) {
 			h := newHarness(t)
 			if tc.code != "" {
 				e := h.fails(tc.code, tc.exit, "status")
-				if !strings.Contains(e.Action, "onecli connect") {
+				if !strings.Contains(e.Action, "onecli signup --computer agent") {
 					t.Fatalf("action = %q", e.Action)
 				}
 				return

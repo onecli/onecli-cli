@@ -28,7 +28,7 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 			h := ownerHarness(t)
 			h.key = ""
 			e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...)
-			if e.Action != actionLoginOrSignup {
+			if e.Action != actionSignIn {
 				t.Fatalf("action = %q", e.Action)
 			}
 			if n := len(h.api.allCalls()); n != 0 {

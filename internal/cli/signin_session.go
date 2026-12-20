@@ -79,12 +79,9 @@ func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
 	cmd.Flags().StringVar(vault, "vault", "", "Use this `vault` with your sign-in, not the session connected here (id, name or slug)")
 }
 
-// actionSignIn is the next step when this place has no way in at all.
-const actionSignIn = "sign in: " + actionLoginOrSignup + "; or ask your person for an agent session: 'onecli connect'"
-
-// actionLoginOrSignup names both ways to an account, by whether a person
-// is here to approve in a browser.
-const actionLoginOrSignup = "'onecli login' when your person is here, 'onecli signup' when they are not"
+// actionSignIn is the next step when this place has no way in at all: the
+// two ways to an account, by whose computer this is.
+const actionSignIn = "run 'onecli signup --computer agent' (your own computer) or 'onecli login' (your person is here)"
 
 // sessionWay is how an agent command reaches its agent session.
 type sessionWay int

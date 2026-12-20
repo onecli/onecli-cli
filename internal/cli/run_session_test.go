@@ -70,11 +70,11 @@ func TestRunWithTheSessionHeldHere(t *testing.T) {
 	}
 }
 
-func TestRunWithNoWayInNamesLoginAndConnect(t *testing.T) {
+func TestRunWithNoWayInNamesLoginAndSignup(t *testing.T) {
 	sessionHome(t)
 	h := newHarness(t)
 	e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "run", "--", "sh")
-	if !strings.Contains(e.Action, "onecli login") || !strings.Contains(e.Action, "onecli connect") {
+	if !strings.Contains(e.Action, "onecli login") || !strings.Contains(e.Action, "onecli signup --computer agent") {
 		t.Fatalf("action = %q", e.Action)
 	}
 	if n := len(h.api.allCalls()); n != 0 {
