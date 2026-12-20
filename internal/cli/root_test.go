@@ -21,6 +21,7 @@ func TestHelpGolden(t *testing.T) {
 	for _, args := range [][]string{
 		{"--help"},
 		{"connect", "--help"},
+		{"request", "--help"},
 		{"run", "--help"},
 		{"vaults", "--help"},
 		{"vaults", "services", "add", "--help"},

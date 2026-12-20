@@ -6,6 +6,7 @@ Usage:
   onecli <command> [flags]
 
 Agent commands (run them where the agent runs):
+  request     Get the line to send your person to add Gmail, GitHub or any app
   connect     Connect this shell to an agent session
   status      Show this agent session
   services    List the services this session can use

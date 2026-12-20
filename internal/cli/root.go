@@ -125,7 +125,7 @@ func NewRootCmd(f *Factory) *cobra.Command {
 		&cobra.Group{ID: groupOther, Title: "Other commands:"},
 	)
 	inGroup(groupAgent, root,
-		newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f),
+		newRequestCmd(f), newConnectCmd(f), newStatusCmd(f), newServicesCmd(f), newCheckCmd(f),
 		newExecCmd(f), newDisconnectCmd(f),
 	)
 	inGroup(groupSignIn, root, newLoginCmd(f), newSignupCmd(f), newWaitCmd(f), newLogoutCmd(f), newWhoamiCmd(f))
