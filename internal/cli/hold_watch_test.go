@@ -1071,6 +1071,11 @@ func TestExecSaysAHeldCallAndOpensThePage(t *testing.T) {
 	t.Run("inside an onecli run", func(t *testing.T) {
 		h, run := startTestRun(t, nil)
 		run.inside(t)
+		// The held call went out through the run's forwarder, which started
+		// the session for it. The watcher only reads with that session.
+		if _, err := run.src.Session(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		shortHoldTimes(t)
 		personAtAMac(t, h)
 		seen := holdingAPI(t, h)

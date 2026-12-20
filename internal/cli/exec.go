@@ -373,6 +373,8 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 		}
 	}
 	// The run's forwarder adds the session's token, as for status and check.
+	// For this read it uses only the session it holds now, and never renews
+	// one: watching alone does not keep the run's session alive.
 	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, "") }
 	return o.start(binary, args, env)
 }

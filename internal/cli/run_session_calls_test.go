@@ -321,6 +321,51 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 	}
 }
 
+// The read of the held calls only looks: it goes with the session the run
+// holds now, and with no fresh one it answers 503 without a call. So a
+// command that makes no calls of its own does not keep the run's session
+// alive because `onecli exec` watches it.
+func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
+	h, run := startTestRun(t, nil)
+	_, secretPath, _ := strings.Cut(strings.TrimPrefix(run.handle, "http://"), "/")
+	base := "/" + secretPath
+	const read = "/v2/agent-sessions/me/approvals"
+	changes := func() int {
+		run.sessions.mu.Lock()
+		defer run.sessions.mu.Unlock()
+		return len(run.sessions.started) + len(run.sessions.extended) + len(run.sessions.ended)
+	}
+	noFresh := func(when string) {
+		t.Helper()
+		calls, before := len(h.api.allCalls()), changes()
+		for range 3 {
+			if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusServiceUnavailable {
+				t.Fatalf("%s: status %d, want 503: %s", when, status, body)
+			}
+		}
+		if n := len(h.api.allCalls()); n != calls || changes() != before {
+			t.Fatalf("%s: the read made %d calls and %d changes", when, n-calls, changes()-before)
+		}
+	}
+
+	noFresh("before the run has a session")
+
+	if _, err := run.src.Session(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusOK || !strings.Contains(body, testApproveLink) {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	if asks := h.api.callsTo("GET " + read); len(asks) != 1 || asks[0].Auth != "Bearer "+testRunToken {
+		t.Fatalf("asks: %+v", asks)
+	}
+
+	run.src.mu.Lock()
+	run.src.cur.ExpiresAt = time.Now().Add(sessionstore.MinRemaining / 2)
+	run.src.mu.Unlock()
+	noFresh("with a session that runs low")
+}
+
 // `onecli run --services <a>`, then the agent's `onecli services`: the
 // run's session, with only a, and not the sign-in's shared session.
 func TestServicesInsideARunAreTheRunsOwn(t *testing.T) {

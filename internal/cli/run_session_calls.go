@@ -6,13 +6,15 @@ package cli
 // `request` reach the same forwarder at a handle only this run knows
 // (ONECLI_RUN_SESSION), and so does the read of the calls the gateway holds
 // that `exec` makes. The forwarder makes those calls with the
-// session's token. So they speak for exactly the run's session, and the
-// token still never leaves the forwarder.
+// session's token, and the read of held calls with the session it holds
+// now and no other (sessionCalls.look). So they speak for exactly the
+// run's session, and the token still never leaves the forwarder.
 
 import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -85,11 +87,15 @@ var sessionCallRoutes = []struct {
 	path   *regexp.Regexp
 	// query names the query parameters passed on.
 	query []string
+	// look marks a read that only looks: the watcher of held calls asks it
+	// all along a command, so it must not keep the session alive by itself
+	// (sessionCalls.look).
+	look bool
 }{
-	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me$`), nil},
-	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/services$`), []string{"limit", "cursor"}},
-	{http.MethodPost, regexp.MustCompile(`^/v2/agent-sessions/me/check$`), nil},
-	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/approvals$`), nil},
+	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me$`), nil, false},
+	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/services$`), []string{"limit", "cursor"}, false},
+	{http.MethodPost, regexp.MustCompile(`^/v2/agent-sessions/me/check$`), nil, false},
+	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/approvals$`), nil, true},
 }
 
 // sessionCalls answers the session's own calls at /<secret>/..., for the
@@ -121,10 +127,10 @@ func (h *sessionCalls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := "/" + rest
 	var query []string
-	served := false
+	served, look := false, false
 	for _, route := range sessionCallRoutes {
 		if route.method == r.Method && route.path.MatchString(path) {
-			served, query = true, route.query
+			served, query, look = true, route.query, route.look
 			break
 		}
 	}
@@ -149,9 +155,19 @@ func (h *sessionCalls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	got, err := h.pass(r.Context(), r.Method, path, r.Header.Get("Content-Type"), body)
+	call := h.pass
+	if look {
+		call = h.look
+	}
+	got, err := call(r.Context(), r.Method, path, r.Header.Get("Content-Type"), body)
 	if h.src.isStopped() {
 		writeCallError(w, http.StatusUnauthorized, "unauthorized", "The agent session of this onecli run has stopped.")
+		return
+	}
+	if errors.Is(err, errNoFreshSession) {
+		// Not an answer about what waits: the watcher asks again later,
+		// once the command's own calls have renewed the session.
+		writeCallError(w, http.StatusServiceUnavailable, "unavailable", "The run holds no fresh agent session right now. Ask again later.")
 		return
 	}
 	if err != nil {
@@ -187,6 +203,21 @@ func (h *sessionCalls) pass(ctx context.Context, method, path, contentType strin
 	}
 	if sess, err = h.src.Session(ctx); err != nil {
 		return sessionapi.Passed{}, err
+	}
+	return h.api.Pass(ctx, method, path, sess.Token, contentType, body)
+}
+
+// errNoFreshSession is look's answer when the run holds no fresh session.
+var errNoFreshSession = errors.New("no fresh agent session is held")
+
+// look makes a read that only looks with the session held now
+// (sessionSource.held). It starts no session, moves no end and replaces
+// none the API refuses, so a command that makes no calls of its own does
+// not keep the run's session alive because onecli watches it.
+func (h *sessionCalls) look(ctx context.Context, method, path, contentType string, body []byte) (sessionapi.Passed, error) {
+	sess, ok := h.src.held()
+	if !ok {
+		return sessionapi.Passed{}, errNoFreshSession
 	}
 	return h.api.Pass(ctx, method, path, sess.Token, contentType, body)
 }
