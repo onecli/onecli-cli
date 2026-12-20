@@ -60,6 +60,9 @@ func (a *AddressForm) client(u Upstream) *http.Transport {
 			DialContext:         (&net.Dialer{Timeout: dialTimeout}).DialContext,
 			TLSClientConfig:     tc,
 			TLSHandshakeTimeout: dialTimeout,
+			// The command's own Accept-Encoding goes on as it is, and its
+			// answer comes back as the upstream sent it.
+			DisableCompression:  true,
 			MaxIdleConnsPerHost: 8,
 			IdleConnTimeout:     90 * time.Second,
 		}
@@ -194,6 +197,11 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target string, kee
 	resp.Proto, resp.ProtoMajor, resp.ProtoMinor = "HTTP/1.1", 1, 1
 	keepAlive = keepAlive && !r.Close && !resp.Close
 	resp.Close = !keepAlive
+	if resp.ContentLength < 0 && keepAlive {
+		// A body of unknown length is sent chunked, so the connection
+		// can carry the next request.
+		resp.TransferEncoding = []string{"chunked"}
+	}
 	if err := resp.Write(w); err != nil {
 		return false
 	}
