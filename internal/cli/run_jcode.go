@@ -73,15 +73,20 @@ func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
 }
 
 // writeNewFile creates path with mode 0600, and fails with fs.ErrExist
-// when something is already there: it never overwrites.
+// when something is already there: it never overwrites. A file it could
+// not finish is removed, so a later run writes it whole instead of
+// finding a broken one in its place.
 func writeNewFile(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
-	return f.Close()
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }

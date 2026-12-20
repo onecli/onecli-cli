@@ -766,8 +766,8 @@ var supportedAgents = []struct {
 const anthropicKeyPlaceholder = "sk-ant-onecli-gateway-placeholder"
 
 // gatewayManagedToken stands in for the tokens of an agent's placeholder
-// login; the gateway injects the real credential. It answers Codex's
-// refresh of a token carrying exactly this value itself.
+// login; the gateway injects the real credential. The gateway also answers
+// Codex's refresh of a token carrying exactly this value itself.
 const gatewayManagedToken = "onecli-managed"
 
 // ensureEnv appends key=value when key is absent. An existing entry wins:
