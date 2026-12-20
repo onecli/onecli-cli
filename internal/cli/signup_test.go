@@ -1867,6 +1867,27 @@ func TestSignupAfterTheClaimTakesTheSameComputer(t *testing.T) {
 	h.fails(exitcode.CodeConflict, exitcode.Conflict, "signup", "--computer", "person")
 }
 
+// The person chose the other kind at the claim: setup run again with the
+// kind it signed up with still shows the claimed account, before the key
+// is replaced and after.
+func TestSignupAfterASwitchedClaimTakesTheFirstComputer(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--computer", "person", "--no-proof")
+	s.claimAsMachine()
+	for range 2 {
+		h.ok("signup", "--computer", "person")
+		if got := h.object(); got["status"] != api.SignupClaimed {
+			t.Fatalf("answer %s", h.stdout)
+		}
+		// The next run holds what is stored now: the machine's new key.
+		in, _, err := signupStore(t).Read()
+		if err != nil || in.AuthKey == "" {
+			t.Fatalf("stored sign-in %+v, %v", in, err)
+		}
+		h.holdKey(in.AuthKey)
+	}
+}
+
 // whoami that finds a switched claim goes on with the new key: the old
 // one is not sent after it was replaced.
 func TestWhoamiAfterASwitchedClaimUsesTheNewKey(t *testing.T) {

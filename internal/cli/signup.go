@@ -289,7 +289,7 @@ func (o *signupOptions) run(ctx context.Context) error {
 	}
 	asks := len(o.Services) > 0 || o.Email != ""
 	switch {
-	case look.out.claimed() && (o.New || asks || o.Name != "" || o.UseOnly || (o.Computer != "" && o.Computer != h.rec.Computer && o.Computer != h.computer())):
+	case look.out.claimed() && (o.New || asks || o.Name != "" || o.UseOnly || !o.sameComputer(h)):
 		return &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
 			msg:    "this machine's account was claimed already: nothing about the sign-up can change now",
 			action: "see 'onecli status'. Your person connects services in the dashboard. To start over as another account, run 'onecli logout' first"}
@@ -306,7 +306,7 @@ func (o *signupOptions) run(ctx context.Context) error {
 			return ownerFail(err)
 		}
 		return o.create(ctx, false)
-	case o.Name != "" || o.UseOnly || (o.Computer != "" && o.Computer != h.computer()):
+	case o.Name != "" || o.UseOnly || !o.sameComputer(h):
 		return validationErr("--computer, --name and --use-only are set when the account is made: add --new to delete this one and start over")
 	case asks:
 		return o.change(ctx, h)
@@ -315,6 +315,14 @@ func (o *signupOptions) run(ctx context.Context) error {
 		return f.Printer().DryRun("Would show the account this machine signed up for, and change nothing", map[string]any{"api": h.rec.API})
 	}
 	return o.finish(ctx, h, look, signupResult{Services: askedOut{Unknown: []unknownOut{}}})
+}
+
+// sameComputer reports whether --computer, when given, names this
+// sign-up's kind: the one it was made with, or the one of the key held
+// here, which a claim that chose the other kind changes. Setup run again
+// passes the first one.
+func (o *signupOptions) sameComputer(h *signupHere) bool {
+	return o.Computer == "" || o.Computer == h.rec.Computer || o.Computer == h.computer()
 }
 
 // signedInAnotherWay says how this machine is signed in when it is, and
