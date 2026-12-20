@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,27 +303,18 @@ func TestHoldWatchSaysNothingOnceStopped(t *testing.T) {
 }
 
 // The watcher stops for good after an answer that says this session's
-// calls cannot be read, and after three failures in a row of another kind.
+// calls cannot be read. Any other failure is not read as nothing held:
+// the watcher asks again, and says what is held once the API answers.
 func TestHoldWatchStops(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		answers []heldAnswer
 		asks    int
-		stderr  string
 	}{
-		{"after a 404, an older API", []heldAnswer{refusing(404), holding(heldRefund)}, 1, ""},
-		{"after a 409, a machine's session", []heldAnswer{refusing(409), holding(heldRefund)}, 1, ""},
-		{"after a 401, a token that stopped", []heldAnswer{holding(), refusing(401), holding(heldRefund)}, 2, ""},
-		{"after a 403", []heldAnswer{refusing(403), holding(heldRefund)}, 1, ""},
-		{"after three 429 in a row, as after any failure", []heldAnswer{refusing(429), refusing(429), refusing(429), holding(heldRefund)}, 3, ""},
-		{"not after one 429",
-			[]heldAnswer{refusing(429), refusing(503), holding(heldRefund), refusing(429), refusing(429), refusing(404)},
-			6, heldRefundLine + heldOpenedLine},
-		{"after 3 failures in a row", []heldAnswer{refusing(503), refusing(503), refusing(503), holding(heldRefund)}, 3, ""},
-		{"a good answer between failures resets the count",
-			[]heldAnswer{refusing(503), refusing(503), holding(), refusing(503), refusing(503), holding(heldRefund),
-				refusing(503), refusing(503), refusing(503), holding(heldDelete)},
-			9, heldRefundLine + heldOpenedLine},
+		{"after a 404, an older API", []heldAnswer{refusing(404), holding(heldRefund)}, 1},
+		{"after a 409, a machine's session", []heldAnswer{refusing(409), holding(heldRefund)}, 1},
+		{"after a 401, a token that stopped", []heldAnswer{holding(), refusing(401), holding(heldRefund)}, 2},
+		{"after a 403", []heldAnswer{refusing(403), holding(heldRefund)}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newHoldAPI(t, tc.answers...)
@@ -331,39 +323,83 @@ func TestHoldWatchStops(t *testing.T) {
 			if got := api.asked(); got != tc.asks {
 				t.Errorf("%d asks, want %d", got, tc.asks)
 			}
-			if got := w.stderr.String(); got != tc.stderr {
-				t.Errorf("stderr %q, want %q", got, tc.stderr)
+			if got := w.stderr.String(); got != "" {
+				t.Errorf("stderr %q", got)
 			}
 		})
 	}
-	t.Run("after 3 asks that reach nothing", func(t *testing.T) {
-		asks := 0
-		w := newWatched(t, func(context.Context) (sessionapi.Held, error) {
-			asks++
-			return sessionapi.Held{}, errors.New("could not reach the API")
+}
+
+func TestHoldWatchGoesOnAfterFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers []heldAnswer
+	}{
+		{"429s", []heldAnswer{refusing(429), refusing(429), refusing(429), refusing(429), holding(heldRefund)}},
+		{"503s, the gateway did not answer", []heldAnswer{refusing(503), refusing(503), refusing(503), refusing(503), holding(heldRefund)}},
+		{"500s", []heldAnswer{refusing(500), refusing(502), refusing(500), refusing(500), holding(heldRefund)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newHoldAPI(t, tc.answers...)
+			w := newWatched(t, api.ask)
+			w.runUntil(t, api.after(len(tc.answers)+1))
+			if got := w.stderr.String(); got != heldRefundLine+heldOpenedLine {
+				t.Fatalf("stderr %q", got)
+			}
 		})
-		w.runUntil(t, nil)
-		if asks != 3 || w.stderr.Len() != 0 {
-			t.Fatalf("%d asks, stderr %q", asks, w.stderr)
-		}
-	})
-	t.Run("an ask that takes too long is a failure", func(t *testing.T) {
-		asks := 0
-		w := newWatched(t, func(ctx context.Context) (sessionapi.Held, error) {
-			asks++
+	}
+	for name, ask := range map[string]heldAsk{
+		"asks that reach nothing": func(context.Context) (sessionapi.Held, error) {
+			return sessionapi.Held{}, errors.New("could not reach the API")
+		},
+		"asks that take too long": func(ctx context.Context) (sessionapi.Held, error) {
 			<-ctx.Done()
 			return sessionapi.Held{}, ctx.Err()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asks atomic.Int32
+			reached := make(chan struct{})
+			w := newWatched(t, func(ctx context.Context) (sessionapi.Held, error) {
+				if asks.Add(1) == 5 {
+					close(reached)
+				}
+				return ask(ctx)
+			})
+			w.times.Ask = 2 * time.Millisecond
+			w.runUntil(t, reached)
+			if w.stderr.Len() != 0 {
+				t.Fatalf("stderr %q", w.stderr)
+			}
 		})
-		w.times.Ask = 2 * time.Millisecond
-		w.runUntil(t, nil)
-		if asks != 3 {
-			t.Fatalf("%d asks, want 3", asks)
+	}
+}
+
+// Failures in a row stretch the wait, up to Slow. A good answer starts
+// again at Fast: run resets the count.
+func TestHoldTimesNext(t *testing.T) {
+	times := holdTimes{Fast: 2 * time.Second, FastFor: 4 * time.Minute, Slow: 10 * time.Second}
+	for _, tc := range []struct {
+		elapsed  time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{0, 0, 2 * time.Second},
+		{0, 1, 4 * time.Second},
+		{0, 2, 8 * time.Second},
+		{0, 3, 10 * time.Second},
+		{0, 1000, 10 * time.Second},
+		{5 * time.Minute, 0, 10 * time.Second},
+		{5 * time.Minute, 1, 10 * time.Second},
+	} {
+		if got := times.next(tc.elapsed, tc.failures); got != tc.want {
+			t.Errorf("next(%v, %d) = %v, want %v", tc.elapsed, tc.failures, got, tc.want)
 		}
-	})
+	}
 }
 
 // An ask that was not made is not a failure and not an answer: the
-// watcher goes on, says nothing, and the count of failures stays.
+// watcher goes on and says nothing.
 func TestHoldWatchGoesOnAfterAnAskThatWasSkipped(t *testing.T) {
 	api := newHoldAPI(t, refusing(503), refusing(503), holding(heldRefund))
 	asks := 0
@@ -377,22 +413,6 @@ func TestHoldWatchGoesOnAfterAnAskThatWasSkipped(t *testing.T) {
 	w.runUntil(t, api.after(5))
 	if got := w.stderr.String(); got != heldRefundLine+heldOpenedLine {
 		t.Fatalf("stderr:\n%s", got)
-	}
-	skipped := 0
-	w2 := newWatched(t, func(context.Context) (sessionapi.Held, error) {
-		skipped++
-		if skipped <= 2 {
-			return sessionapi.Held{}, errors.New("could not reach the API")
-		}
-		if skipped <= 12 {
-			return sessionapi.Held{}, errHoldAskSkipped
-		}
-		// The third failure in a row: the skipped asks did not reset it.
-		return sessionapi.Held{}, errors.New("could not reach the API")
-	})
-	w2.runUntil(t, nil)
-	if skipped != 13 || w2.stderr.Len() != 0 {
-		t.Fatalf("%d asks, stderr %q", skipped, w2.stderr)
 	}
 }
 

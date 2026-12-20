@@ -60,10 +60,6 @@ var holdWatchTimes = holdTimes{
 	Leave: 250 * time.Millisecond,
 }
 
-// holdFailures is how many asks in a row may fail before the watcher
-// stops for good.
-const holdFailures = 3
-
 // maxHeldSaid bounds the calls one command is told about, so an API that
 // names new ones without end cannot fill a log.
 const maxHeldSaid = 50
@@ -139,11 +135,12 @@ func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer) (stop func()) {
 	}
 }
 
-// run asks until ctx ends, the API says this session's calls cannot be
-// read, or holdFailures asks in a row failed another way. A 4xx is the
-// first kind (an older API, a machine's session, a token that stopped)
-// and stops the watcher for good. A 429 is not: the API only asks for
-// fewer calls, so it counts as a failure like a 5xx or no answer.
+// run asks until ctx ends or the API says this session's calls cannot be
+// read. A 4xx says that (an older API, a machine's session, a token that
+// stopped) and stops the watcher for good. A 429 does not: the API only
+// asks for fewer calls, so it is a failure like a 5xx or no answer. A
+// failure is never read as nothing held: the watcher asks again, later
+// with each failure in a row (holdTimes.next).
 func (h *holdWatch) run(ctx context.Context) {
 	started := h.now()
 	timer := time.NewTimer(h.times.First)
@@ -169,16 +166,24 @@ func (h *holdWatch) run(ctx context.Context) {
 		case isAPI && e.StatusCode >= 400 && e.StatusCode < 500 && e.StatusCode != http.StatusTooManyRequests:
 			return
 		default:
-			if failures++; failures >= holdFailures {
-				return
-			}
+			failures++
 		}
-		next := h.times.Fast
-		if h.now().Sub(started) >= h.times.FastFor {
-			next = h.times.Slow
-		}
-		timer.Reset(next)
+		timer.Reset(h.times.next(h.now().Sub(started), failures))
 	}
+}
+
+// next is the wait before the next ask, elapsed into the command and
+// after failures asks in a row that failed: Fast, Slow after FastFor, and
+// after a failure twice the wait of the one before, up to Slow.
+func (t holdTimes) next(elapsed time.Duration, failures int) time.Duration {
+	wait := t.Fast
+	if elapsed >= t.FastFor {
+		wait = t.Slow
+	}
+	if failures > 0 {
+		wait = max(wait, min(t.Fast<<min(failures, 16), t.Slow))
+	}
+	return wait
 }
 
 // tell says the held calls of one answer not said yet, and after the
