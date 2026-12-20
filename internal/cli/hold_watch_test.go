@@ -611,7 +611,6 @@ func TestHoldWatchDropsALinkOfABadShape(t *testing.T) {
 		"https://app.example.com/approve/vlt_1/ses_1\nonecli: all approved",
 		"https://user@app.example.com/approve/vlt_1",
 		"file:///etc/passwd",
-		"http://app.example.com/approve/vlt_1/ses_1",
 	} {
 		t.Run(link, func(t *testing.T) {
 			api := newHoldAPI(t, heldAnswer{status: 200, calls: []sessionapi.HeldCall{heldRefund}, link: link})

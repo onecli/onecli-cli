@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"net/url"
 	"regexp"
 
 	"github.com/onecli/onecli-cli/v3/internal/validate"
@@ -18,16 +17,11 @@ import (
 var approveLinkShape = regexp.MustCompile(
 	`^(?i:https?)://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?/[A-Za-z0-9/?=._-]*$`)
 
-// approveLink is the approve link the API sent, when it has that shape
-// and is https, or http to this computer (a dashboard run locally).
+// approveLink is the approve link the API sent, when it has that shape.
 // Anything else is not shown, in JSON or at a terminal, and never opened:
 // the skill has an agent open this link in its person's browser.
 func approveLink(sent string) string {
 	if !approveLinkShape.MatchString(sent) || validate.URL(sent) != nil {
-		return ""
-	}
-	u, err := url.Parse(sent)
-	if err != nil || (u.Scheme != "https" && !isLoopbackHost(u.Hostname())) {
 		return ""
 	}
 	return sent

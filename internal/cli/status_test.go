@@ -73,6 +73,7 @@ func selfAnswer(extra map[string]any) http.HandlerFunc {
 const (
 	testApproveURL  = "https://app.example.com/approve/vlt_1/ses_1"
 	localApproveURL = "http://[::1]:10254/approve/vlt_1/ses-1"
+	lanApproveURL   = "http://onecli.lan:10254/approve/vlt_1/ses_1"
 	// An install set up long ago spells its address its own way.
 	spelledApproveURL = "HTTPS://OneCLI.Example.com:443/onecli/approve/vlt_1/ses_1"
 	// The page a later API may name instead, with a query.
@@ -105,7 +106,7 @@ func TestStatusApproveURL(t *testing.T) {
 		{name: "an older API sends none"},
 		{name: "empty", extra: map[string]any{"approveUrl": ""}},
 		{name: "not a web link", extra: map[string]any{"approveUrl": "javascript:alert(1)"}},
-		{name: "http to another computer", extra: map[string]any{"approveUrl": "http://app.example.com/approve/vlt_1/ses_1"}},
+		{name: "http to a self-hosted dashboard", extra: map[string]any{"approveUrl": lanApproveURL}, want: lanApproveURL, row: lanApproveURL},
 		{name: "a file", extra: map[string]any{"approveUrl": "file:///etc/passwd"}},
 		{name: "no host", extra: map[string]any{"approveUrl": "https:///approve/vlt_1"}},
 		{name: "a character that reorders text",

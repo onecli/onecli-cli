@@ -350,8 +350,8 @@ computer: not in CI (`CI` set), not over SSH, and on Linux only with a
 display. Commands that run together open one page. A later call opens it
 again once the earlier ones are answered, and while one still waits, once a
 minute at most. Anywhere else the second line reads `your person
-approves or denies at:` and nothing opens. Only an `https` link, or an
-`http` one to this computer, is printed or opened. To stop the opening, run
+approves or denies at:` and nothing opens. Only an `http` or `https` link of
+the expected shape is printed or opened. To stop the opening, run
 `onecli config set browser off`. `ONECLI_BROWSER=auto|off` wins over the
 setting, and any other value turns it off. The setting does not change
 `onecli login` or `onecli connect`, which open a page you asked for. The
