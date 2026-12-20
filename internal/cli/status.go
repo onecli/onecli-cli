@@ -2,11 +2,9 @@ package cli
 
 import (
 	"context"
-	"regexp"
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/output"
-	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -44,27 +42,6 @@ func statusView(r statusResult) output.DetailView {
 		lines = append(lines, output.Column{Title: "Approve at", Key: "approve_url"})
 	}
 	return output.Detail(lines...)
-}
-
-// approveLinkShape is a link a person can open and an agent can hand to a
-// command as it is: http or https, a host with or without a port, then a
-// path and a query of letters, digits and / ? = . _ - alone. The API builds
-// the link from its own address and two ids, which need nothing more. A
-// character a shell acts on ($, a backtick, a quote, &, %, a space) is
-// not in it, nor a name before the host, nor a character a terminal hides
-// or reorders. Which page the path names is the API's to say: it is not
-// checked here, so the page can move without a new CLI.
-var approveLinkShape = regexp.MustCompile(
-	`^(?i:https?)://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?/[A-Za-z0-9/?=._-]*$`)
-
-// approveLink is the approve link the API sent, when it has that shape.
-// Anything else is not shown, in JSON or at a terminal: the skill has an
-// agent open this link in its person's browser.
-func approveLink(sent string) string {
-	if !approveLinkShape.MatchString(sent) || validate.URL(sent) != nil {
-		return ""
-	}
-	return sent
 }
 
 // heldStatusFooter ends status with a session token held here.

@@ -105,6 +105,8 @@ func TestStatusApproveURL(t *testing.T) {
 		{name: "an older API sends none"},
 		{name: "empty", extra: map[string]any{"approveUrl": ""}},
 		{name: "not a web link", extra: map[string]any{"approveUrl": "javascript:alert(1)"}},
+		{name: "http to another computer", extra: map[string]any{"approveUrl": "http://app.example.com/approve/vlt_1/ses_1"}},
+		{name: "a file", extra: map[string]any{"approveUrl": "file:///etc/passwd"}},
 		{name: "no host", extra: map[string]any{"approveUrl": "https:///approve/vlt_1"}},
 		{name: "a character that reorders text",
 			extra: map[string]any{"approveUrl": "https://app.example.com/approve/vlt_1/\u202eses_1"}},
