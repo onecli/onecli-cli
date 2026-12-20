@@ -137,10 +137,11 @@ func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer) (stop func()) {
 
 // run asks until ctx ends or the API says this session's calls cannot be
 // read. A 4xx says that (an older API, a machine's session, a token that
-// stopped) and stops the watcher for good. A 429 does not: the API only
-// asks for fewer calls, so it is a failure like a 5xx or no answer. A
-// failure is never read as nothing held: the watcher asks again, later
-// with each failure in a row (holdTimes.next).
+// stopped) and stops the watcher for good. A 408 and a 429 do not: a
+// proxy gave up waiting, or the API only asks for fewer calls, so each is
+// a failure like a 5xx or no answer. A failure is never read as nothing
+// held: the watcher asks again, later with each failure in a row
+// (holdTimes.next).
 func (h *holdWatch) run(ctx context.Context) {
 	started := h.now()
 	timer := time.NewTimer(h.times.First)
@@ -163,7 +164,8 @@ func (h *holdWatch) run(ctx context.Context) {
 			failures = 0
 			h.tell(held)
 		case errors.Is(err, errHoldAskSkipped):
-		case isAPI && e.StatusCode >= 400 && e.StatusCode < 500 && e.StatusCode != http.StatusTooManyRequests:
+		case isAPI && e.StatusCode >= 400 && e.StatusCode < 500 &&
+			e.StatusCode != http.StatusRequestTimeout && e.StatusCode != http.StatusTooManyRequests:
 			return
 		default:
 			failures++

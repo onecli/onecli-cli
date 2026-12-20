@@ -336,6 +336,7 @@ func TestHoldWatchGoesOnAfterFailures(t *testing.T) {
 		answers []heldAnswer
 	}{
 		{"429s", []heldAnswer{refusing(429), refusing(429), refusing(429), refusing(429), holding(heldRefund)}},
+		{"408s, a proxy gave up waiting", []heldAnswer{refusing(408), refusing(408), holding(heldRefund)}},
 		{"503s, the gateway did not answer", []heldAnswer{refusing(503), refusing(503), refusing(503), refusing(503), holding(heldRefund)}},
 		{"500s", []heldAnswer{refusing(500), refusing(502), refusing(500), refusing(500), holding(heldRefund)}},
 	} {
