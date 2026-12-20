@@ -14,7 +14,7 @@ var sessionServicesView = output.Table(
 	output.Column{Title: "Allows", Key: "allows"},
 	output.Column{Title: "Approval", Key: "needs_approval"},
 	output.Column{Title: "State", Key: "state"},
-).Empty("This session has no services yet. Ask whoever can manage your session to add one")
+).Empty("This session has no services yet. To add one: onecli request <app>")
 
 func newServicesCmd(f *Factory) *cobra.Command {
 	var vault string
@@ -24,8 +24,8 @@ func newServicesCmd(f *Factory) *cobra.Command {
 		Long: `List the services this agent session can use, the apps and keys picked
 when it started, and the hosts each one is for. Never a value: the
 gateway adds it to the call. The id is the one 'onecli exec --service-id'
-takes. For one that is not listed, ask whoever can manage your session to
-add it, or to start a new session.
+takes. For one that is not listed, 'onecli request <app>' gives the one
+line to send your person to add it.
 
 Signed in with 'onecli login', it lists what your sign-in's session can use.`,
 		Example: `  onecli services

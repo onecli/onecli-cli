@@ -48,6 +48,12 @@ var checkView = output.Message(func(c sessionapi.Check, st output.Style) string 
 	if c.Rule != nil {
 		b.WriteString(st.Dim("Rule:    ") + " " + c.Rule.Name + "\n")
 	}
+	if c.App != nil {
+		b.WriteString(st.Dim("App:     ") + " " + output.Clean(c.App.Name) + "\n")
+	}
+	if c.URL != nil {
+		b.WriteString(st.Dim("Link:    ") + " " + st.Cyan(output.Clean(*c.URL)) + "\n")
+	}
 	return b.String()
 })
 
@@ -61,12 +67,14 @@ func newCheckCmd(f *Factory) *cobra.Command {
 			"An unknown answer is never an allow: the command then fails.\n\n" +
 			"When the vault has a service for the call and this session does not\n" +
 			"list it, the answer is no_service with the code not_in_session.\n" +
-			"Whoever can manage your session can add the service.\n" +
+			"'onecli request <app>' gives the line to send your person to add it.\n" +
 			"When the session lists the service and the vault does not give it to\n" +
 			"agents, the answer is no_service with the code permission_not_set\n" +
 			"(nobody set what agents may do with it) or permission_never (it is set\n" +
-			"to never). Only your person can change that, so there is nothing to\n" +
-			"ask for, and the call would go out with no credential.\n\n" +
+			"to never). Only your person can change that, and the call would go\n" +
+			"out with no credential.\n\n" +
+			"When a person can fix it, the answer's url is the one link they open\n" +
+			"(and app the app the call is for): send it as it is, and nothing else.\n\n" +
 			"When more than one service of the session could serve the call,\n" +
 			"--service-id answers for the one the call would name with its\n" +
 			"x-onecli-service-id header (as 'onecli exec --service-id' does).\n" +
