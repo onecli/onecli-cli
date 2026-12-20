@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -211,7 +212,7 @@ once, including shared ones. 'onecli vaults llm-order list' shows them.
 // the ones named, so the next step is to read them again.
 func orderFail(err error) error {
 	err = ownerFail(err)
-	if ce, ok := err.(*cliError); ok && ce.exit == exitcode.Conflict {
+	if ce, ok := errors.AsType[*cliError](err); ok && ce.exit == exitcode.Conflict {
 		ce.action = "the vault's keys changed: see them with 'onecli vaults llm-order list --vault <vault>', then set the order again with every key"
 	}
 	return err
