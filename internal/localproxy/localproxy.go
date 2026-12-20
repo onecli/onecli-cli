@@ -187,7 +187,7 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 	if s.Address != nil {
-		s.serveAddress(conn, br, req)
+		s.serveAddress(conn, br, req, user)
 		return
 	}
 	upstream, err := s.dial()

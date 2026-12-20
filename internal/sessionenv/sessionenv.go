@@ -84,9 +84,16 @@ func ValidServiceID(id string) bool { return serviceIDRE.MatchString(id) }
 func ServiceProxyUser(id string) string { return serviceProxyUserPrefix + id }
 
 // IsServiceProxyUser reports whether user is a name ServiceProxyUser makes.
-func IsServiceProxyUser(user string) bool {
+func IsServiceProxyUser(user string) bool { return ServiceIDOf(user) != "" }
+
+// ServiceIDOf is the service id a name ServiceProxyUser makes carries,
+// "" for any other name.
+func ServiceIDOf(user string) string {
 	id, ok := strings.CutPrefix(user, serviceProxyUserPrefix)
-	return ok && ValidServiceID(id)
+	if !ok || !ValidServiceID(id) {
+		return ""
+	}
+	return id
 }
 
 // Plain reports whether s holds only letters, digits and underscores.

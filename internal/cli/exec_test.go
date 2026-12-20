@@ -2,10 +2,14 @@ package cli
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
@@ -259,5 +263,49 @@ func TestExecInTheAddressFormGivesATokenSessionsHandle(t *testing.T) {
 	calls := h.api.callsTo("GET /v2/agent-sessions/me")
 	if len(calls) == 0 || calls[len(calls)-1].Auth != "Bearer "+testToken {
 		t.Fatalf("calls %+v", calls)
+	}
+}
+
+// A nested `onecli exec --service-id svc_2` inside a token session's
+// command in the address form reaches this forwarder by the proxy user
+// name that names the service (serviceProxyEnv): the forwarder takes it
+// and each of its requests names svc_2 for the gateway. The command's own
+// requests keep the user name onecli and name no service.
+func TestExecInTheAddressFormTakesANestedExecsService(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	var mu sync.Mutex
+	var seen []http.Header
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Clone())
+		mu.Unlock()
+		_, _ = io.WriteString(w, "from "+r.URL.Path)
+	}))
+	t.Cleanup(gw.Close)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{
+			"id": "ses_1", "name": "linux-ab12", "vault": map[string]any{"id": "vlt_1", "name": "Team"},
+			"expiresAt": nil, "gateway": map[string]any{"address": strings.TrimPrefix(gw.URL, "http://"), "scheme": "http"},
+		})
+	}))
+	h.ok("exec", "--", "sh", "-c",
+		`curl -s -w ' %{http_code}\n' http://api.example.com/own; `+
+			`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//`+localproxy.Username+`:#//`+sessionenv.ServiceProxyUser("svc_2")+`:#'); `+
+			`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`)
+	if out := h.stdout.String(); out != "from /r/api.example.com/own 200\nfrom /r/api.example.com/nested 200\n" {
+		t.Fatalf("the command got:\n%s", out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0].Get(localproxy.ServiceIDHeader) != "" || seen[1].Get(localproxy.ServiceIDHeader) != "svc_2" {
+		t.Fatalf("the gateway got %v", seen)
+	}
+	for _, hd := range seen {
+		if hd.Get("Authorization") != "Bearer "+testToken {
+			t.Fatalf("the gateway got Authorization %q", hd.Get("Authorization"))
+		}
 	}
 }

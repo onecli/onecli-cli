@@ -611,13 +611,21 @@ func (o *execOptions) runAddressForm(binary string, args []string, srv *localpro
 	password := rand.Text()
 	srv.Password = password
 	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, ServiceID: o.ServiceID}
+	calls, handle := srv.Local.(*sessionCalls)
+	if handle {
+		// A nested exec --service-id reaches this forwarder through the
+		// handle and names its service by the proxy user name, as with a
+		// run's forwarder: each of its requests carries that service.
+		srv.Users = sessionenv.IsServiceProxyUser
+		srv.Address.UserService = sessionenv.ServiceIDOf
+	}
 	go func() { _ = srv.Serve(ln) }()
 
 	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
 	if sess.VaultID == "" {
 		delete(cfg.Env, vaultEnvVar)
 	}
-	if calls, ok := srv.Local.(*sessionCalls); ok {
+	if handle {
 		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)

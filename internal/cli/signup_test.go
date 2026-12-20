@@ -2039,3 +2039,106 @@ func TestAKeyAnotherCommandCollectedIsTakenFromTheStore(t *testing.T) {
 		t.Fatalf("stored %v, record %+v", in, record(t))
 	}
 }
+
+// Another terminal logged out and signed up again while this command
+// read the switched claim: the key stored now is another sign-up's, at
+// another API or with another claim link. This command adopts none of
+// it: it collects no key, sends the stored key nowhere, and overwrites
+// nothing.
+func TestAKeyOfAnotherSignupIsNeverTaken(t *testing.T) {
+	const otherKey = "oc_auth_othersign_CANARY555"
+	for name, change := range map[string]func(*auth.Signup){
+		"another API":    func(r *auth.Signup) { r.API = "https://other.example.test" },
+		"another record": func(r *auth.Signup) { r.ClaimURL += "-other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, s := signupHarness(t)
+			signUp(t, h, s, "--no-proof")
+			s.claimAsMachine()
+			first := true
+			var other auth.Signup
+			h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, r *http.Request) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if first {
+					first = false
+					store := signupStore(t)
+					was, _, err := store.Read()
+					if err != nil {
+						t.Error(err)
+					}
+					other = record(t)
+					other.TokenID = "othersign"
+					change(&other)
+					if err := store.StoreSignup(was, auth.SignInOf(otherKey), other.API, other, func() {}); err != nil {
+						t.Error(err)
+					}
+				}
+				writeJSON(w, 200, *s.account)
+			})
+			h.fails(exitcode.CodeError, exitcode.Error, "wait")
+			if n := len(h.api.callsTo("POST /v2/signups/me/key")); n != 0 {
+				t.Fatalf("%d key replacements", n)
+			}
+			for _, c := range h.api.allCalls() {
+				if c.Auth == "Bearer "+otherKey {
+					t.Fatalf("the other sign-up's key was sent: %s %s", c.Method, c.Path)
+				}
+			}
+			in, _, err := signupStore(t).Read()
+			if err != nil || in.AuthKey != otherKey || in.DeviceKey != "" {
+				t.Fatalf("stored %v, %v", in, err)
+			}
+			if got := record(t); got.TokenID != other.TokenID || got.API != other.API || got.ClaimURL != other.ClaimURL || got.Claimed {
+				t.Fatalf("record %+v, want %+v", got, other)
+			}
+			h.mustNotContain(otherKey)
+		})
+	}
+}
+
+// wait holds the old key while another command (status) collects the
+// switched claim's new key and stores it: between two asks, or while
+// wait's ask is on its way and the server refuses the old key. wait goes
+// on with the stored key and never collects one itself.
+func TestWaitTakesTheKeyAnotherCommandCollected(t *testing.T) {
+	for name, during := range map[string]bool{"between two asks": false, "during an ask": true} {
+		t.Run(name, func(t *testing.T) {
+			h, s := signupHarness(t)
+			signUp(t, h, s, "--no-proof")
+			asks := 0
+			h.api.on("GET /v2/signups/me", func(w http.ResponseWriter, r *http.Request) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				asks++
+				if asks == 1 && during || asks == 2 && !during {
+					// The other command collects and stores the new key now.
+					s.mu.Unlock()
+					s.claimAsMachine()
+					s.mu.Lock()
+					s.account.ReplaceKey, s.key = false, signupKeyMachine
+					store := signupStore(t)
+					rec, _ := store.ReadSignup()
+					if err := store.ReplaceSignupKey(rec.TokenID, signupKeyCanary, signupKeyMachine, "signupmch"); err != nil {
+						t.Error(err)
+					}
+				}
+				if r.Header.Get("Authorization") != "Bearer "+s.key {
+					writeV2Error(w, 401, "unauthenticated", "Invalid API key or token.")
+					return
+				}
+				writeJSON(w, 200, *s.account)
+			})
+			h.ok("wait")
+			if n := len(h.api.callsTo("POST /v2/signups/me/key")); n != 0 {
+				t.Fatalf("%d key replacements", n)
+			}
+			if got := h.object()["status"]; got != api.SignupClaimed {
+				t.Fatalf("answer %s", h.stdout)
+			}
+			if in, _, _ := signupStore(t).Read(); in.AuthKey != signupKeyMachine || !record(t).Claimed {
+				t.Fatalf("stored %v, record %+v", in, record(t))
+			}
+		})
+	}
+}

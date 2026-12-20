@@ -268,8 +268,28 @@ type signupLook struct {
 // key the server no longer knows, the account ended: the record says so.
 // A nil look with no error means there is no sign-up to show any more.
 func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
+	// Another command may have collected this sign-up's new key since
+	// this one read the store (wait asks again and again): the key held
+	// here works no more, and the stored one is sent in its place.
+	if _, ok := h.store.ReadSignup(); ok {
+		if _, err := h.storedReplacement(); err != nil {
+			return nil, err
+		}
+	}
 	client := api.New(h.rec.API, h.key)
 	s, err := client.Signup(ctx)
+	if api.IsStatus(err, http.StatusUnauthorized) {
+		// The key was refused: another command may be collecting its
+		// replacement right now. Once it stored it, ask again with it.
+		adopted, rerr := h.waitedReplacement(ctx)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if adopted {
+			client = api.New(h.rec.API, h.key)
+			s, err = client.Signup(ctx)
+		}
+	}
 	if err == nil && s.ReplaceKey && !h.preview {
 		if err = h.replaceKey(ctx); err == nil {
 			client = api.New(h.rec.API, h.key)
@@ -358,8 +378,8 @@ func (h *signupHere) replaceKey(ctx context.Context) error {
 		return err
 	}
 	defer release()
-	if h.storedReplacement() {
-		return nil
+	if adopted, err := h.storedReplacement(); adopted || err != nil {
+		return err
 	}
 	key, err := api.New(h.rec.API, h.key).ReplaceSignupKey(ctx)
 	if err != nil {
@@ -383,27 +403,46 @@ func (h *signupHere) replaceKey(ctx context.Context) error {
 	return nil
 }
 
+// waitedReplacement is storedReplacement once no other command is
+// collecting this sign-up's new key.
+func (h *signupHere) waitedReplacement(ctx context.Context) (bool, error) {
+	release, err := h.store.LockSignupKey(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	return h.storedReplacement()
+}
+
 // storedReplacement takes the key another command stored in place of the
 // one held here, when it did: the record is kept under the new key's id.
-func (h *signupHere) storedReplacement() bool {
+// It adopts that key only when the record stored is this sign-up's (the
+// same claim link, made at the same API) and the sign-in stored is at
+// that API: a key stored by a logout and another sign-up meanwhile is
+// someone else's, and the answer is auth.ErrSignInChanged, with nothing
+// sent and nothing written.
+func (h *signupHere) storedReplacement() (bool, error) {
 	rec, ok := h.store.ReadSignup()
-	if !ok || rec.TokenID == h.rec.TokenID {
-		return false
+	if ok && rec.TokenID == h.rec.TokenID && rec.API == h.rec.API && rec.ClaimURL == h.rec.ClaimURL {
+		return false, nil
 	}
-	in, _, err := h.store.Read()
+	if !ok || rec.API != h.rec.API || rec.ClaimURL != h.rec.ClaimURL {
+		return false, auth.ErrSignInChanged
+	}
+	in, apiHost, err := h.store.Read()
 	if err != nil {
-		return false
+		return false, auth.ErrSignInChanged
 	}
 	key := in.DeviceKey
 	if key == "" {
 		key = in.AuthKey
 	}
-	if key == "" || sessionstore.TokenID(key) != rec.TokenID {
-		return false
+	if key == "" || sessionstore.TokenID(key) != rec.TokenID || (apiHost != "" && apiHost != h.rec.API) {
+		return false, auth.ErrSignInChanged
 	}
 	h.key, h.rec = key, rec
 	h.f.useSignIn(auth.SignInOf(key))
-	return true
+	return true, nil
 }
 
 // kindWords says what a key makes this computer, for a sentence.
