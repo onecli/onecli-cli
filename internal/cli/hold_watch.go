@@ -145,7 +145,7 @@ func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer) (stop func()) {
 // and stops the watcher for good. A 429 is not: the API only asks for
 // fewer calls, so it counts as a failure like a 5xx or no answer.
 func (h *holdWatch) run(ctx context.Context) {
-	started := time.Now()
+	started := h.now()
 	timer := time.NewTimer(h.times.First)
 	defer timer.Stop()
 	failures := 0
@@ -174,7 +174,7 @@ func (h *holdWatch) run(ctx context.Context) {
 			}
 		}
 		next := h.times.Fast
-		if time.Since(started) >= h.times.FastFor {
+		if h.now().Sub(started) >= h.times.FastFor {
 			next = h.times.Slow
 		}
 		timer.Reset(next)
@@ -417,12 +417,11 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 
 // firstRunes is s cut to its first n characters.
 func firstRunes(s string, n int) string {
-	if len(s) <= n {
-		return s
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
 	}
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
+	return s
 }
