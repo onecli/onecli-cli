@@ -384,15 +384,27 @@ const (
 )
 
 // heldWhat is how a line names one held call: METHOD host/path, the path
-// without its query. Every part comes from a server, so none can end the
+// without its query and the host without its default port, as the
+// dashboard shows it. Every part comes from a server, so none can end the
 // line, move the cursor or run on without end.
 func heldWhat(call sessionapi.HeldCall) string {
 	path, _, _ := strings.Cut(call.Path, "?")
-	what := firstRunes(output.Clean(call.Host), heldHostMax) + firstRunes(output.Clean(path), heldPathMax)
+	what := firstRunes(output.Clean(bareHost(call.Host)), heldHostMax) + firstRunes(output.Clean(path), heldPathMax)
 	if heldMethodRE.MatchString(call.Method) {
 		what = call.Method + " " + what
 	}
 	return strings.TrimSpace(what)
+}
+
+// bareHost is host without the port a scheme implies (:443, :80). The
+// gateway names a call it holds by the host and port it was asked for.
+func bareHost(host string) string {
+	for _, port := range []string{":443", ":80"} {
+		if bare, ok := strings.CutSuffix(host, port); ok {
+			return bare
+		}
+	}
+	return host
 }
 
 // heldLine is the line for n new held calls that heldWhat names what.

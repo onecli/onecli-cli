@@ -672,6 +672,12 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 		want string
 	}{
 		{"a plain call", heldRefund, head + ": POST api.example.com/v1/refunds"},
+		{"the default port is left out", sessionapi.HeldCall{Method: "GET", Host: "api.example.com:443", Path: "/get"},
+			head + ": GET api.example.com/get"},
+		{"so is port 80", sessionapi.HeldCall{Method: "GET", Host: "api.example.com:80", Path: "/get"},
+			head + ": GET api.example.com/get"},
+		{"another port stays", sessionapi.HeldCall{Method: "GET", Host: "localhost:8443", Path: "/get"},
+			head + ": GET localhost:8443/get"},
 		{"the query is cut", sessionapi.HeldCall{Method: "GET", Host: "api.example.com", Path: "/v1/cards?number=4111&cvc=123"},
 			head + ": GET api.example.com/v1/cards"},
 		{"an escape sequence in the method", sessionapi.HeldCall{Method: "\x1b[31mPOST", Host: "api.example.com", Path: "/x"},
