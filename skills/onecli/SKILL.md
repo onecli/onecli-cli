@@ -36,7 +36,7 @@ yours (it becomes a machine on one vault), `--computer person` when it
 is your person's (it becomes their device).
 
 ```bash
-onecli signup --computer agent --services github,linear   # what you need: app ids or hosts
+onecli signup --computer agent --name Muse --services github,linear   # your name; what you need
 onecli exec -- curl https://httpbin.org/bearer    # works at once, with the Test key
 onecli wait                              # returns when your person opened, claimed or connected
 onecli status                            # the account, the link and the code, at any time
