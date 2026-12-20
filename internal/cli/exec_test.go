@@ -15,6 +15,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -286,9 +287,9 @@ func TestExecInTheAddressFormTakesANestedExecsService(t *testing.T) {
 	h := newHarness(t)
 	h.detect = addressWay
 	h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]any{
-			"id": "ses_1", "name": "linux-ab12", "vault": map[string]any{"id": "vlt_1", "name": "Team"},
-			"expiresAt": nil, "gateway": map[string]any{"address": strings.TrimPrefix(gw.URL, "http://"), "scheme": "http"},
+		writeJSON(w, 200, sessionapi.Self{
+			ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
+			Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
 		})
 	}))
 	h.ok("exec", "--", "sh", "-c",

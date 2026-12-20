@@ -712,7 +712,7 @@ func TestSignupRefusesAnAnswerItCannotStore(t *testing.T) {
 		s.mu.Lock()
 		s.account, s.key = &api.Signup{ID: "sgn_1", Status: api.SignupUnclaimed}, signupKeyCanary
 		s.mu.Unlock()
-		writeJSON(w, 201, map[string]any{"key": signupKeyCanary, "claimUrl": "javascript:alert(1)", "code": testCode})
+		writeJSON(w, 201, api.CreatedSignup{Key: signupKeyCanary, ClaimURL: "javascript:alert(1)", Code: testCode})
 	})
 	if code := h.run("signup", "--computer", "person"); code != exitcode.Error {
 		t.Fatalf("exit %d: %s", code, h.stderr)
