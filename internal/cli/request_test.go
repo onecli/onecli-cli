@@ -50,6 +50,10 @@ func TestRequest(t *testing.T) {
 			if res["ready"] != tc.ready || res["service"] != tc.service || res["message"] != strings.TrimSuffix(tc.text, "\n") {
 				t.Fatalf("result = %v", res)
 			}
+			// No link, no line: null, as the SDKs answer it.
+			if (res["line"] == nil) != (tc.answer["url"] == nil) {
+				t.Fatalf("line = %v with url %v", res["line"], tc.answer["url"])
+			}
 			calls := h.api.callsTo(routeCheck)
 			if len(calls) != 1 || calls[0].Body["service"] != tc.service || len(calls[0].Body) != 1 {
 				t.Fatalf("calls = %+v", calls)

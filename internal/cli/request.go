@@ -17,8 +17,9 @@ import (
 
 // requestResult is what `onecli request` prints. Ready says the session
 // can call the app now. Otherwise Line is the one line to send the
-// person, and URL the link in it. Message is the whole text as a person
-// reads it: one line when ready, three otherwise.
+// person, and URL the link in it: both null when there is no link.
+// Message is the whole text as a person reads it: one line when ready,
+// three otherwise.
 type requestResult struct {
 	Ready   bool   `json:"ready"`
 	Service string `json:"service"`
@@ -30,7 +31,7 @@ type requestResult struct {
 	Reason   string            `json:"reason"`
 	Code     *string           `json:"code"`
 	URL      *string           `json:"url"`
-	Line     string            `json:"line"`
+	Line     *string           `json:"line"`
 	Message  string            `json:"message"`
 	Signup   *requestSignupOut `json:"signup"`
 }
@@ -52,8 +53,8 @@ var requestView = output.Message(func(r requestResult, st output.Style) string {
 
 // requestWords is the text of an answer that is not ready.
 func requestWords(r requestResult) string {
-	if r.Line != "" {
-		return askWords(r.Name, r.Line)
+	if r.Line != nil {
+		return askWords(r.Name, *r.Line)
 	}
 	return "Nothing was sent. " + r.Name + " is not ready: " + strings.TrimSuffix(r.Reason, ".") +
 		".\nThere is no link for this: tell your person."
@@ -170,8 +171,8 @@ func requestAnswer(name string, c sessionapi.Check) requestResult {
 	case c.Decision == "allowed" || c.Decision == "needs_approval":
 		r.Ready, r.Message = true, readyWords(r.Name)
 	case c.URL != nil:
-		r.Line = tapLine(r.Name, output.Clean(*c.URL))
-		r.Message = askWords(r.Name, r.Line)
+		r.Line = new(tapLine(r.Name, output.Clean(*c.URL)))
+		r.Message = askWords(r.Name, *r.Line)
 	default:
 		// Nothing a person can open fixes it: a rule refuses it, say.
 		r.Message = requestWords(r)
@@ -209,7 +210,7 @@ func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name str
 	r := requestResult{Service: name, Name: name, Decision: "claim_required", URL: new(h.rec.ClaimURL),
 		Reason: "your person has not claimed this OneCLI account yet",
 		Signup: &requestSignupOut{Asked: asked}}
-	r.Line = tapLine(name, h.rec.ClaimURL)
-	r.Message = askWords(name, r.Line)
+	r.Line = new(tapLine(name, h.rec.ClaimURL))
+	r.Message = askWords(name, *r.Line)
 	return f.Printer().Print(r, requestView)
 }
