@@ -1,14 +1,22 @@
 Make a OneCLI account for this machine with no person here: no email, no
-password, no browser, no question. It is unclaimed: an account of its own
-with one vault and the Test key, which lasts 7 days. Your person claims
-it with the link this prints, signing in or signing up the normal way.
-That approves this machine into their own organization as one of their
-devices, where what you asked for is listed for them to connect.
+password, no browser. It is unclaimed: an account of its own with one
+vault and the Test key, which lasts 7 days. Your person claims it with
+the link this prints, signing in or signing up the normal way, and what
+you asked for is listed for them to connect.
 
-It stores a device key in ~/.onecli/credentials (device-key, mode 0600)
-and never prints it. The key only starts agent sessions until the claim.
-From the claim on the same key works in your person's account, and
-manages there unless you signed up with --use-only.
+--computer says whose computer this is, and is required:
+  agent    this computer is yours: it becomes a machine on one vault of
+           your person's. It stores an auth key (auth-key) that only
+           starts agent sessions, and has no end date: it stops by itself
+           after 90 days unused
+  person   this computer is your person's: it becomes one of their
+           devices. It stores a device key (device-key) that manages as
+           them too, unless you add --use-only
+
+The key goes in ~/.onecli/credentials (mode 0600) and is never printed.
+It only starts agent sessions until the claim. Your person may choose
+the other kind on the claim page: then the next command collects the
+key of that kind by itself, and the old one stops working.
 
 It then proves the setup: one call to the Test key's host directly, which
 answers 401, and the same call through OneCLI, which answers 200.
@@ -27,8 +35,9 @@ closest names. --email lets only a sign-in with that address claim, and
 OneCLI sends it one mail. Pass only an address your person gave you.
 
 Run again, it shows the account and changes nothing. With --services or
---email it changes what was asked. --new deletes the unclaimed account
-and starts over. On a machine that is signed in, it makes nothing.
+--email it changes what was asked, and --computer may be left out. --new
+deletes the unclaimed account and starts over. On a machine that is
+signed in, it makes nothing.
 
 With your person here, 'onecli login' signs in at once instead.
 
@@ -36,13 +45,15 @@ Usage:
   onecli signup [flags]
 
 Examples:
-  onecli signup
-  onecli signup --services github,linear
-  onecli signup --services github,api.stripe.com --email ada@example.com
-  onecli signup --email ada@example.com
-  onecli signup --new --services github
+  onecli signup --computer agent
+  onecli signup --computer agent --services github,linear
+  onecli signup --computer person --services github --email ada@example.com
+  onecli signup --services gmail
+  onecli signup --computer agent --new --services github
 
 Flags:
+      --computer computer   Whose computer this is: agent (yours, a
+                            machine) or person (theirs, a device)
       --dry-run             Show the request that would be sent, without
                             sending it
       --email address       Your person's address: only it can claim, and
@@ -54,8 +65,8 @@ Flags:
       --no-proof            Do not run the proof
       --services services   The services you need, comma-separated: app
                             ids of the catalogue or hosts
-      --use-only            After the claim this machine only starts agent
-                            sessions, and manages nothing
+      --use-only            With --computer person: after the claim this
+                            device only starts agent sessions
       --wait                Then wait for the first change, as 'onecli
                             wait' does
 

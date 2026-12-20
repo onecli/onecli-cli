@@ -21,6 +21,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -196,10 +197,24 @@ type signupHere struct {
 	rec   auth.Signup
 }
 
-// signupHere is the sign-up the device key of this run made here, when
-// there is one: the stored record is that key's, made at the API in use.
+// computer is whose computer the sign-up was made for. A record from
+// before the choice is a person's: sign-ups made devices then.
+func (h *signupHere) computer() string {
+	if h.rec.Computer == "" {
+		return api.ComputerPerson
+	}
+	return h.rec.Computer
+}
+
+// signupHere is the sign-up the key of this run made here, when there is
+// one: the stored record is that key's (a device key, or a machine's
+// auth key), made at the API in use.
 func (f *Factory) signupHere() (*signupHere, bool) {
-	key := f.SignIn().DeviceKey
+	in := f.SignIn()
+	key := in.DeviceKey
+	if key == "" {
+		key = in.AuthKey
+	}
 	if key == "" {
 		return nil, false
 	}
@@ -229,6 +244,12 @@ type signupLook struct {
 func (h *signupHere) look(ctx context.Context) (*signupLook, error) {
 	client := api.New(h.rec.API, h.key)
 	s, err := client.Signup(ctx)
+	if err == nil && s.ReplaceKey {
+		if err = h.replaceKey(ctx); err == nil {
+			client = api.New(h.rec.API, h.key)
+			s, err = client.Signup(ctx)
+		}
+	}
 	pastEnd := !h.rec.Claimed && !time.Now().Before(h.rec.ExpiresAt)
 	if pastEnd && api.IsStatus(err, http.StatusNotFound) {
 		// The server has no sign-up for this key: it kept a claimed one
@@ -295,6 +316,43 @@ func (h *signupHere) read(s api.Signup) signupOut {
 	return out
 }
 
+// replaceKey collects the key of the kind the person chose at the claim
+// (see api.Signup.ReplaceKey) and stores it in place of the one held: a
+// device key in device-key, an auth key in auth-key. The old key stops
+// working once the server answered, so a key that cannot be stored is
+// said loud: nothing else can collect it again. The shared sessions of
+// the old key are forgotten with it.
+func (h *signupHere) replaceKey(ctx context.Context) error {
+	key, err := api.New(h.rec.API, h.key).ReplaceSignupKey(ctx)
+	if err != nil {
+		return err
+	}
+	tokenID := sessionstore.TokenID(key)
+	if (validate.DeviceKey(key) != nil && validate.AuthKey(key) != nil) || tokenID == "" {
+		return errors.New("the server's new key is not one that is safe to store, so nothing was saved")
+	}
+	if err := h.store.ReplaceSignupKey(h.rec.TokenID, h.key, key, tokenID); err != nil {
+		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
+			msg:    "your person chose another kind for this computer, and its new key could not be stored (" + err.Error() + ")",
+			action: "make the credentials folder (~/.onecli/credentials) writable by you, then ask your person to claim again with 'onecli signup --new'"}
+	}
+	if dir, err := config.CredentialsDir(); err == nil {
+		_ = sessionstore.NewStore(dir).Forget(ctx, sessionstore.Key{API: h.rec.API, TokenID: h.rec.TokenID, Vault: h.rec.VaultID})
+	}
+	h.f.Printer().Stderr("onecli: your person made this computer " + kindWords(key) + ". Its new key is stored, and the old one no longer works")
+	h.key, h.rec.TokenID = key, tokenID
+	h.f.useSignIn(auth.SignInOf(key))
+	return nil
+}
+
+// kindWords says what a key makes this computer, for a sentence.
+func kindWords(key string) string {
+	if validate.AuthKey(key) == nil {
+		return "a machine on one vault"
+	}
+	return "one of their devices"
+}
+
 // learnClaim takes over what a claim changed. The key is the one this
 // machine has, and from the claim on it belongs to a device of the person
 // who claimed, in their organization, with another vault:
@@ -313,7 +371,7 @@ func (h *signupHere) read(s api.Signup) signupOut {
 // stored: a sign-in another command stored since keeps the vault saved
 // for it.
 func (h *signupHere) learnClaim(ctx context.Context, s api.Signup) error {
-	if err := h.leaveUnclaimedVault(ctx, s.Device.ID); err != nil {
+	if err := h.leaveUnclaimedVault(ctx, s.Identity.ID); err != nil {
 		return err
 	}
 	var vaultErr error

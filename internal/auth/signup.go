@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
 
 // signupFile holds what this machine keeps of the sign-up it made with
@@ -18,9 +21,11 @@ const signupFile = "signup.json"
 // what the agent hands to its person, and nobody else.
 type Signup struct {
 	// API and TokenID say whose record this is: the API the account was
-	// made at, and the id inside its device key (never the key).
+	// made at, and the id inside its key (never the key).
 	API     string `json:"api"`
 	TokenID string `json:"tokenId"`
+	// Computer is whose computer the agent said this is: person or agent.
+	Computer string `json:"computer,omitempty"`
 
 	ClaimURL  string    `json:"claimUrl"`
 	Code      string    `json:"code"`
@@ -173,4 +178,42 @@ func (s *Store) MoveDevice(key, id string) error {
 		return fmt.Errorf("writing the %s file: %w", deviceFile, err)
 	}
 	return nil
+}
+
+// SignInOf is the sign-in that holds key alone: in the device-key file
+// for a device key, in the auth-key file for a machine's auth key.
+func SignInOf(key string) SignIn {
+	if strings.HasPrefix(key, validate.AuthKeyPrefix) {
+		return SignIn{AuthKey: key}
+	}
+	return SignIn{DeviceKey: key}
+}
+
+// ReplaceSignupKey stores newKey in place of oldKey, the key of the
+// sign-up whose record has the id tokenID: the person chose the other
+// kind at the claim, and the server handed the key of that kind. The key
+// goes in its own file (see SignInOf), the old one and its device id go,
+// and the record is kept under the new key's id, newTokenID. Checking
+// what is stored and writing are one step, across processes too. When
+// the stored sign-in no longer holds oldKey, or the record is another
+// sign-up's, nothing is written and the error is ErrSignInChanged.
+func (s *Store) ReplaceSignupKey(tokenID, oldKey, newKey, newTokenID string) error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	in, apiHost, err := s.read()
+	if err != nil {
+		return err
+	}
+	rec, ok := s.ReadSignup()
+	if (in.DeviceKey != oldKey && in.AuthKey != oldKey) || !ok || rec.TokenID != tokenID {
+		return ErrSignInChanged
+	}
+	rec.TokenID = newTokenID
+	if err := s.save(SignInOf(newKey), apiHost); err != nil {
+		return err
+	}
+	return s.writeSignup(rec)
 }

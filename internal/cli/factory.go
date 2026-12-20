@@ -381,3 +381,12 @@ func (f *Factory) signInElsewhere() (signedIn, named string, elsewhere bool) {
 func sameAPI(a, b string) bool {
 	return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(b, "/"))
 }
+
+// useSignIn makes in the stored sign-in of the rest of this run: a sign-up
+// replaced its key in the credentials folder, and the commands after
+// must not send the old one, which works nowhere now.
+func (f *Factory) useSignIn(in auth.SignIn) {
+	st := f.storedSignIn()
+	st.in = in
+	f.stored = func() storedSignIn { return st }
+}

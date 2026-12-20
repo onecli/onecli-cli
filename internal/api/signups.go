@@ -15,28 +15,26 @@ const (
 	SignupServiceConnected = "connected"
 )
 
-// Instance is what a OneCLI server says about itself: GET /v1/instance.
-type Instance struct {
-	Capabilities InstanceCapabilities `json:"capabilities"`
-}
+// The computers a sign-up is made for: the person's, which becomes one
+// of their devices, or the agent's own, which becomes a machine on one
+// vault.
+const (
+	ComputerPerson = "person"
+	ComputerAgent  = "agent"
+)
 
-// InstanceCapabilities are the features a server's build has.
-// AgentSignUps is false for a server from before agent sign-ups.
-type InstanceCapabilities struct {
-	AgentSignUps bool `json:"agentSignUps"`
-}
+// The kinds of identity a sign-up's key belongs to.
+const (
+	IdentityDevice  = "device"
+	IdentityMachine = "machine"
+)
 
-// Instance reads what the server says about itself. It needs no key.
-func (c *Client) Instance(ctx context.Context) (Instance, error) {
-	var in Instance
-	err := c.do(ctx, request{method: http.MethodGet, path: "/v1/instance"}, &in)
-	return in, err
-}
-
-// SignupDevice is the device a sign-up's key belongs to: the unclaimed
-// account's own before the claim, the person's after it.
-type SignupDevice struct {
+// SignupIdentity is what a sign-up's key belongs to now: the unclaimed
+// account's device or machine before the claim, the person's after it.
+// Kind is device or machine.
+type SignupIdentity struct {
 	ID   string `json:"id"`
+	Kind string `json:"kind"`
 	Name string `json:"name"`
 }
 
@@ -55,9 +53,12 @@ type UnknownService struct {
 	Closest []string `json:"closest"`
 }
 
-// Signup is an agent's sign-up as its own device key sees it. ClaimedBy
-// and Email are masked addresses. VaultID and Device are where the key
-// works now: they change at the claim.
+// Signup is an agent's sign-up as its own key sees it. ClaimedBy and
+// Email are masked addresses. VaultID and Identity are where the key
+// works now: they change at the claim. Computer is what the agent said
+// (person or agent), ClaimedAs what the person chose (device or machine,
+// nil until the claim). ReplaceKey says the person chose the other kind:
+// the holder collects the new key with ReplaceSignupKey.
 type Signup struct {
 	ID             string          `json:"id"`
 	Status         string          `json:"status"`
@@ -65,18 +66,24 @@ type Signup struct {
 	OpenedAt       *string         `json:"openedAt"`
 	ClaimedAt      *string         `json:"claimedAt"`
 	ClaimedBy      *string         `json:"claimedBy"`
+	Computer       string          `json:"computer"`
+	ClaimedAs      *string         `json:"claimedAs"`
+	ReplaceKey     bool            `json:"replaceKey"`
 	Manages        bool            `json:"manages"`
 	OrganizationID string          `json:"organizationId"`
 	VaultID        string          `json:"vaultId"`
-	Device         SignupDevice    `json:"device"`
+	Identity       SignupIdentity  `json:"identity"`
 	Email          *string         `json:"email"`
 	Services       []SignupService `json:"services"`
 }
 
-// NewSignup is what an agent signs up with. Every field is optional.
+// NewSignup is what an agent signs up with. Computer is required
+// (ComputerPerson or ComputerAgent), every other field is optional.
 // Services are catalogue ids or hosts. Email binds the claim to one
-// address, which gets one mail.
+// address, which gets one mail. UseOnly goes with a person's computer
+// only.
 type NewSignup struct {
+	Computer string   `json:"computer"`
 	Name     string   `json:"name,omitempty"`
 	Kind     string   `json:"kind,omitempty"`
 	Services []string `json:"services,omitempty"`
@@ -101,13 +108,14 @@ type ChangedSignup struct {
 }
 
 // CreatedSignup is a new sign-up with its two secrets, returned once: the
-// device key, and the claim link the agent hands to its person. String
-// and GoString hide both from any %v.
+// key (a device key for a person's computer, an auth key for the agent's
+// own), and the claim link the agent hands to its person. String and
+// GoString hide both from any %v.
 type CreatedSignup struct {
 	ChangedSignup
-	DeviceKey string `json:"deviceKey"`
-	ClaimURL  string `json:"claimUrl"`
-	Code      string `json:"code"`
+	Key      string `json:"key"`
+	ClaimURL string `json:"claimUrl"`
+	Code     string `json:"code"`
 }
 
 // String hides the key and the link from %v and %s.
@@ -124,10 +132,10 @@ func (c *Client) SignUp(ctx context.Context, in NewSignup) (CreatedSignup, error
 	return s, err
 }
 
-// signupPath is the sign-up of the device key the call carries.
+// signupPath is the sign-up of the key the call carries.
 const signupPath = "/v2/signups/me"
 
-// Signup reads the sign-up this client's device key made. It answers
+// Signup reads the sign-up this client's key made. It answers
 // before and after the claim.
 func (c *Client) Signup(ctx context.Context) (Signup, error) {
 	var s Signup
@@ -146,4 +154,19 @@ func (c *Client) ChangeSignup(ctx context.Context, change SignupChange) (Changed
 // stops working.
 func (c *Client) DeleteSignup(ctx context.Context) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: signupPath}, nil)
+}
+
+// replacedKey is the answer of POST /v2/signups/me/key.
+type replacedKey struct {
+	Key string `json:"key"`
+}
+
+// ReplaceSignupKey collects the key of the kind the person chose at the
+// claim, when the sign-up says ReplaceKey. The key this client holds
+// stops working once it answers. Its answer shows a key once, so the call
+// is never sent twice.
+func (c *Client) ReplaceSignupKey(ctx context.Context) (string, error) {
+	var got replacedKey
+	err := c.do(ctx, request{method: http.MethodPost, path: signupPath + "/key"}, &got)
+	return got.Key, err
 }
