@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.21.1](https://github.com/onecli/onecli-cli/compare/v3.21.0...v3.21.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **run:** give jcode one placeholder login and no same-provider account failover ([#201](https://github.com/onecli/onecli-cli/issues/201)) ([3ba9a43](https://github.com/onecli/onecli-cli/commit/3ba9a43bb9b03d067b456d7cd31f608a856bc171))
+
 ## [3.21.0](https://github.com/onecli/onecli-cli/compare/v3.20.0...v3.21.0) (2026-12-20)
 
 
