@@ -5,14 +5,15 @@ Usage:
   onecli vaults <command> [flags]
 
 Commands:
-  list      List every vault you can use
-  get       Show one vault
-  use       Pick the vault your sign-in uses by default
-  create    Make a vault
-  rename    Rename a vault
-  delete    Delete a vault, its services and its agent sessions
-  services  Manage the services in a vault
-  sources   Manage the secret managers a vault reads keys from
+  list       List every vault you can use
+  get        Show one vault
+  use        Pick the vault your sign-in uses by default
+  create     Make a vault
+  rename     Rename a vault
+  delete     Delete a vault, its services and its agent sessions
+  services   Manage the services in a vault
+  sources    Manage the secret managers a vault reads keys from
+  llm-order  Choose which LLM key the gateway tries first
 
 Examples:
   onecli vaults list

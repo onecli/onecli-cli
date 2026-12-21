@@ -65,6 +65,7 @@ func newVaultsCmd(f *Factory) *cobra.Command {
 		newVaultsDeleteCmd(f),
 		newVaultServicesCmd(f),
 		newVaultSourcesCmd(f),
+		newVaultLlmOrderCmd(f),
 	)
 	return cmd
 }
