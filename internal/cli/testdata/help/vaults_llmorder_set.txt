@@ -1,6 +1,7 @@
 Set the order the gateway tries a vault's LLM keys in: the first one
 named is tried first. Name every key of the provider in the vault, each
 once, including shared ones. 'onecli vaults llm-order list' shows them.
+It prints the new order as 'list' does, resting keys included.
 A <service> is its id or its exact name, or an app (github) or a host
 (api.stripe.com) when the vault has exactly one service for it.
 

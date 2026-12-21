@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -43,12 +44,9 @@ type llmRestOut struct {
 	Reason *string `json:"reason"`
 }
 
-func toLlmOrderOut(o api.LlmKeyOrder) llmOrderOut {
-	return toLlmOrderOutWithRests(o, nil)
-}
-
-// toLlmOrderOutWithRests is an order with each key's rest, by service ID.
-func toLlmOrderOutWithRests(o api.LlmKeyOrder, rests map[string]api.LlmKeyRest) llmOrderOut {
+// toLlmOrderOut is an order with each key's rest, by service ID: none when
+// rests is nil.
+func toLlmOrderOut(o api.LlmKeyOrder, rests map[string]api.LlmKeyRest) llmOrderOut {
 	out := llmOrderOut{Provider: o.Provider, Custom: o.Custom, Services: make([]llmOrderServiceOut, len(o.Services))}
 	for i, s := range o.Services {
 		out.Services[i] = llmOrderServiceOut{ID: s.ID, Name: s.Name, Plan: s.Plan, Shared: s.Shared, Enabled: s.Enabled}
@@ -57,6 +55,32 @@ func toLlmOrderOutWithRests(o api.LlmKeyOrder, rests map[string]api.LlmKeyRest) 
 		}
 	}
 	return out
+}
+
+// readRests starts reading which of a vault's LLM keys rest, to show beside
+// its order. The function it returns waits for the answer: each rest by
+// service ID, or false when they could not be read.
+func readRests(ctx context.Context, client *api.Client, vaultID string) func() (map[string]api.LlmKeyRest, bool) {
+	var rests []api.LlmKeyRest
+	var err error
+	var wg sync.WaitGroup
+	wg.Go(func() { rests, err = client.LlmKeyRests(ctx, vaultID) })
+	return func() (map[string]api.LlmKeyRest, bool) {
+		wg.Wait()
+		if err != nil {
+			return nil, false
+		}
+		byID := make(map[string]api.LlmKeyRest, len(rests))
+		for _, r := range rests {
+			byID[r.ServiceID] = r
+		}
+		return byID, true
+	}
+}
+
+// warnNoRests says the order is shown without its rests.
+func warnNoRests(f *Factory) {
+	f.Printer().Warn("could not read which keys are resting: the order is shown without them")
 }
 
 // restReasonWords is a rest's reason code as a person reads it.
@@ -208,25 +232,18 @@ func newLlmOrderListCmd(f *Factory) *cobra.Command {
 			}
 			// The rests are read alongside the order: without them the
 			// order still prints, with a warning.
-			var rests []api.LlmKeyRest
-			var restsErr error
-			var wg sync.WaitGroup
-			wg.Go(func() { rests, restsErr = client.LlmKeyRests(cmd.Context(), id) })
+			rests := readRests(cmd.Context(), client, id)
 			orders, err := client.LlmKeyOrders(cmd.Context(), id)
-			wg.Wait()
+			byID, restsRead := rests()
 			if err != nil {
 				return ownerFail(err)
 			}
-			if restsErr != nil {
-				f.Printer().Warn("could not read which keys are resting: the order is shown without them")
-			}
-			byID := make(map[string]api.LlmKeyRest, len(rests))
-			for _, r := range rests {
-				byID[r.ServiceID] = r
+			if !restsRead {
+				warnNoRests(f)
 			}
 			list := make([]llmOrderOut, len(orders))
 			for i, o := range orders {
-				list[i] = toLlmOrderOutWithRests(o, byID)
+				list[i] = toLlmOrderOut(o, byID)
 			}
 			return f.Printer().Print(list, llmOrderListView)
 		},
@@ -244,6 +261,7 @@ func newLlmOrderSetCmd(f *Factory) *cobra.Command {
 		Long: `Set the order the gateway tries a vault's LLM keys in: the first one
 named is tried first. Name every key of the provider in the vault, each
 once, including shared ones. 'onecli vaults llm-order list' shows them.
+It prints the new order as 'list' does, resting keys included.
 ` + serviceArgHelp,
 		Example: `  onecli vaults llm-order set --vault Production "Claude Max" "Claude API"
   onecli vaults llm-order set --vault Production <service> <service> --dry-run`,
@@ -276,11 +294,16 @@ once, including shared ones. 'onecli vaults llm-order list' shows them.
 				return f.Printer().DryRun("Would set the order of the vault's "+providerTitle(provider)+" keys",
 					llmOrderCall{Method: "PUT", Path: llmOrderPath(vaultID, provider), Body: &api.LlmKeyOrderInput{ServiceIDs: ids}})
 			}
+			rests := readRests(cmd.Context(), client, vaultID)
 			order, err := client.SetLlmKeyOrder(cmd.Context(), vaultID, provider, ids)
+			byID, restsRead := rests()
 			if err != nil {
 				return orderFail(err)
 			}
-			return f.Printer().Print(toLlmOrderOut(order), llmOrderView)
+			if !restsRead {
+				warnNoRests(f)
+			}
+			return f.Printer().Print(toLlmOrderOut(order, byID), llmOrderView)
 		},
 	}
 	addVaultFlag(cmd, &vault, "The `vault` whose keys to order")
@@ -390,7 +413,7 @@ here wakes it in every vault.
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref := strings.TrimSpace(args[0])
-			if ref == "" || len(ref) > 255 || validate.NoControlChars(ref) != nil {
+			if ref == "" || textLength(ref) > 255 || validate.NoControlChars(ref) != nil {
 				return validationErr("invalid key: give its id or its exact name")
 			}
 			client, err := f.ownerClient()

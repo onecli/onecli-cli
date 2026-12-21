@@ -234,6 +234,36 @@ func TestLlmOrderWakeByNameOrID(t *testing.T) {
 	}
 }
 
+func TestLlmOrderWakeTakesALongNameAsTheServerCountsIt(t *testing.T) {
+	// 128 characters, 256 bytes: a name the server takes.
+	name := strings.Repeat("é", 128)
+	h := wakeHarness(t)
+	h.api.on("GET /v2/vaults/vlt_1/llm-key-order", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string][]api.LlmKeyOrder{"data": {{Provider: "anthropic", Services: []api.LlmKeyOrderService{
+			{ID: "svc_2", Name: name, Plan: "subscription", Enabled: true},
+			{ID: "svc_1", Name: "GitHub", Plan: "api_key", Enabled: true},
+		}}}})
+	})
+	h.ok("vaults", "llm-order", "wake", "--vault", "Team", name)
+	if c := h.api.callsTo("DELETE /v2/vaults/vlt_1/llm-key-rests/svc_2"); len(c) != 1 {
+		t.Fatalf("wake = %+v", c)
+	}
+}
+
+func TestLlmOrderSetShowsRests(t *testing.T) {
+	h := llmOrderHarness(t)
+	until := time.Now().Add(time.Minute).UTC().Truncate(time.Second).Format(time.RFC3339)
+	restsAnswer(h, until)
+	h.ok("vaults", "llm-order", "set", "--vault", "Team", "Stripe", "GitHub")
+	o := decodeAs[llmOrderOut](t, h.stdout.Bytes())
+	if r := o.Services[0].Rest; r == nil || r.Until != until || o.Services[1].Rest != nil {
+		t.Fatalf("order = %+v", o)
+	}
+	if h.stderr.Len() != 0 {
+		t.Fatalf("stderr = %s", h.stderr)
+	}
+}
+
 func TestLlmOrderWakeDryRunSendsNothing(t *testing.T) {
 	h := wakeHarness(t)
 	h.ok("vaults", "llm-order", "wake", "--vault", "Team", "Stripe", "--dry-run")
