@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.23.0](https://github.com/onecli/onecli-cli/compare/v3.22.0...v3.23.0) (2026-12-21)
+
+
+### Features
+
+* **vaults:** llm-order list, set and reset ([#205](https://github.com/onecli/onecli-cli/issues/205)) ([3fb22df](https://github.com/onecli/onecli-cli/commit/3fb22df54f60d86a3cc22cfc71ba7a742e1a1fc4))
+
 ## [3.22.0](https://github.com/onecli/onecli-cli/compare/v3.21.1...v3.22.0) (2026-12-20)
 
 
