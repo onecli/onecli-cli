@@ -56,3 +56,33 @@ func (c *Client) SetLlmKeyOrder(ctx context.Context, vaultID, provider string, s
 func (c *Client) ResetLlmKeyOrder(ctx context.Context, vaultID, provider string) error {
 	return c.do(ctx, request{method: http.MethodDelete, path: llmKeyOrderPath(vaultID) + "/" + esc(provider)}, nil)
 }
+
+// LlmKeyRest is an LLM key of a vault that is resting: the gateway skips
+// it until Until. Reason is a code (plan_limit_reached, rate_limited,
+// key_refused, no_credit), or empty when the gateway did not say.
+type LlmKeyRest struct {
+	ServiceID string  `json:"serviceId"`
+	Provider  string  `json:"provider"`
+	Until     string  `json:"until"`
+	Reason    *string `json:"reason"`
+}
+
+// llmKeyRestsPath is the route of a vault's resting LLM keys.
+func llmKeyRestsPath(vaultID string) string {
+	return "/v2/vaults/" + esc(vaultID) + "/llm-key-rests"
+}
+
+// LlmKeyRests reads the vault's LLM keys that are resting now.
+func (c *Client) LlmKeyRests(ctx context.Context, vaultID string) ([]LlmKeyRest, error) {
+	var out struct {
+		Data []LlmKeyRest `json:"data"`
+	}
+	err := c.do(ctx, request{method: http.MethodGet, path: llmKeyRestsPath(vaultID)}, &out)
+	return out.Data, err
+}
+
+// WakeLlmKey ends a key's rest, so the gateway tries it again on the next
+// call. A key that is not resting is fine.
+func (c *Client) WakeLlmKey(ctx context.Context, vaultID, serviceID string) error {
+	return c.do(ctx, request{method: http.MethodDelete, path: llmKeyRestsPath(vaultID) + "/" + esc(serviceID)}, nil)
+}

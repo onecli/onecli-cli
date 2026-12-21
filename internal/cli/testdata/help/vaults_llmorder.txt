@@ -6,6 +6,9 @@ model call to the next key whose permission is allow.
 The default order is subscriptions first, then API keys, the vault's own
 key before a shared one. Only Anthropic keys take part.
 
+A key the gateway moved past rests for a while: 'list' shows until when
+and why, and 'wake' puts it back in the order before then.
+
 Usage:
   onecli vaults llm-order <command> [flags]
 
@@ -13,10 +16,12 @@ Commands:
   list   Show the order of a vault's LLM keys
   set    Set the order of a vault's LLM keys
   reset  Put a vault's LLM keys back in the default order
+  wake   Put a resting LLM key back in the order now
 
 Examples:
   onecli vaults llm-order list --vault Production
   onecli vaults llm-order set --vault Production "Claude Max" "Claude API"
+  onecli vaults llm-order wake --vault Production "Claude Max"
   onecli vaults llm-order reset --vault Production
 
 Global flags:

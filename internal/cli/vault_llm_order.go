@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
+	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
 
@@ -29,18 +32,68 @@ type llmOrderServiceOut struct {
 	Plan    string `json:"plan"`
 	Shared  bool   `json:"shared"`
 	Enabled bool   `json:"enabled"`
+	// Rest is set while the gateway skips the key, null otherwise.
+	Rest *llmRestOut `json:"rest"`
+}
+
+// llmRestOut is a key's rest: until when (ISO 8601) and why, a code or
+// null when the gateway did not say.
+type llmRestOut struct {
+	Until  string  `json:"until"`
+	Reason *string `json:"reason"`
 }
 
 func toLlmOrderOut(o api.LlmKeyOrder) llmOrderOut {
+	return toLlmOrderOutWithRests(o, nil)
+}
+
+// toLlmOrderOutWithRests is an order with each key's rest, by service ID.
+func toLlmOrderOutWithRests(o api.LlmKeyOrder, rests map[string]api.LlmKeyRest) llmOrderOut {
 	out := llmOrderOut{Provider: o.Provider, Custom: o.Custom, Services: make([]llmOrderServiceOut, len(o.Services))}
 	for i, s := range o.Services {
-		out.Services[i] = llmOrderServiceOut(s)
+		out.Services[i] = llmOrderServiceOut{ID: s.ID, Name: s.Name, Plan: s.Plan, Shared: s.Shared, Enabled: s.Enabled}
+		if r, ok := rests[s.ID]; ok {
+			out.Services[i].Rest = &llmRestOut{Until: r.Until, Reason: r.Reason}
+		}
 	}
 	return out
 }
 
+// restReasonWords is a rest's reason code as a person reads it.
+var restReasonWords = map[string]string{
+	"plan_limit_reached": "usage limit reached",
+	"rate_limited":       "rate limited",
+	"key_refused":        "refused: sign in again or replace it",
+	"no_credit":          "out of credit",
+}
+
+// restNote is how a rest reads at a terminal: "resting until 15:40 (usage
+// limit reached)", in local time, with the day when it is not today.
+func restNote(r llmRestOut, now time.Time) string {
+	note := "resting"
+	if t, err := time.Parse(time.RFC3339, r.Until); err == nil {
+		t, now = t.Local(), now.Local()
+		if y, m, d := t.Date(); y == now.Year() && m == now.Month() && d == now.Day() {
+			note += " until " + t.Format("15:04")
+		} else {
+			note += " until " + t.Format("Mon 2 Jan 15:04")
+		}
+	}
+	if r.Reason != nil {
+		if w, ok := restReasonWords[*r.Reason]; ok {
+			note += " (" + w + ")"
+		}
+	}
+	return note
+}
+
 // llmOrderText is how one provider's order reads at a terminal.
 func llmOrderText(o llmOrderOut, st output.Style) string {
+	return llmOrderTextAt(o, st, time.Now())
+}
+
+// llmOrderTextAt is llmOrderText with the time now, for the rests.
+func llmOrderTextAt(o llmOrderOut, st output.Style, now time.Time) string {
 	var b strings.Builder
 	which := "default order"
 	if o.Custom {
@@ -62,6 +115,9 @@ func llmOrderText(o llmOrderOut, st output.Style) string {
 		}
 		if !s.Enabled {
 			notes = append(notes, "off")
+		}
+		if s.Rest != nil {
+			notes = append(notes, restNote(*s.Rest, now))
 		}
 		line := fmt.Sprintf("  %d. %s  %s  %s", i+1, output.Clean(s.Name), plan, st.Dim(output.Clean(s.ID)))
 		if len(notes) > 0 {
@@ -98,14 +154,19 @@ key is out of quota, refused or out of credit, the gateway moves the same
 model call to the next key whose permission is allow.
 
 The default order is subscriptions first, then API keys, the vault's own
-key before a shared one. Only Anthropic keys take part.`
+key before a shared one. Only Anthropic keys take part.
+
+A key the gateway moved past rests for a while: 'list' shows until when
+and why, and 'wake' puts it back in the order before then.`
 	cmd.Example = `  onecli vaults llm-order list --vault Production
   onecli vaults llm-order set --vault Production "Claude Max" "Claude API"
+  onecli vaults llm-order wake --vault Production "Claude Max"
   onecli vaults llm-order reset --vault Production`
 	cmd.AddCommand(
 		newLlmOrderListCmd(f),
 		newLlmOrderSetCmd(f),
 		newLlmOrderResetCmd(f),
+		newLlmOrderWakeCmd(f),
 	)
 	return cmd
 }
@@ -130,7 +191,10 @@ func newLlmOrderListCmd(f *Factory) *cobra.Command {
 		Use:   "list --vault <vault>",
 		Short: "Show the order of a vault's LLM keys",
 		Long: "Show the order the gateway tries a vault's LLM keys in, for each\n" +
-			"provider, and whether it is the default order or a custom one.\n" + vaultArgHelp,
+			"provider, and whether it is the default order or a custom one. A key\n" +
+			"that is resting shows until when, in local time, and why: the\n" +
+			"gateway skips it until then. In JSON each key has 'rest', with\n" +
+			"'until' and 'reason', or null.\n" + vaultArgHelp,
 		Example: `  onecli vaults llm-order list --vault Production`,
 		Args:    exactArgs(),
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -142,11 +206,29 @@ func newLlmOrderListCmd(f *Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// The rests are read alongside the order: without them the
+			// order still prints, with a warning.
+			var rests []api.LlmKeyRest
+			var restsErr error
+			var wg sync.WaitGroup
+			wg.Go(func() { rests, restsErr = client.LlmKeyRests(cmd.Context(), id) })
 			orders, err := client.LlmKeyOrders(cmd.Context(), id)
+			wg.Wait()
 			if err != nil {
 				return ownerFail(err)
 			}
-			return f.Printer().Print(mapRows(orders, toLlmOrderOut), llmOrderListView)
+			if restsErr != nil {
+				f.Printer().Warn("could not read which keys are resting: the order is shown without them")
+			}
+			byID := make(map[string]api.LlmKeyRest, len(rests))
+			for _, r := range rests {
+				byID[r.ServiceID] = r
+			}
+			list := make([]llmOrderOut, len(orders))
+			for i, o := range orders {
+				list[i] = toLlmOrderOutWithRests(o, byID)
+			}
+			return f.Printer().Print(list, llmOrderListView)
 		},
 	}
 	addVaultFlag(cmd, &vault, "The `vault` whose keys to show")
@@ -282,4 +364,100 @@ func llmOrderPath(vaultID, provider string) string {
 type llmOrderResetOut struct {
 	Provider string `json:"provider"`
 	Reset    bool   `json:"reset"`
+}
+
+func newLlmOrderWakeCmd(f *Factory) *cobra.Command {
+	var vault string
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "wake --vault <vault> <key>",
+		Short: "Put a resting LLM key back in the order now",
+		Long: `Put a resting LLM key back in the order: the gateway tries it again on
+the next call instead of waiting for its rest to end. A key that is not
+resting is fine. A shared key's rest is the organization's: waking it
+here wakes it in every vault.
+
+<key> is the id or the exact name of a key in the vault's order, as
+'onecli vaults llm-order list' shows it.`,
+		Example: `  onecli vaults llm-order wake --vault Production "Claude Max"
+  onecli vaults llm-order wake --vault Production svc_123 --dry-run`,
+		Args: func(cmd *cobra.Command, got []string) error {
+			if len(got) != 1 {
+				return usageErr(cmd, "give one <key>: "+cmd.UseLine())
+			}
+			return nil
+		},
+		ValidArgsFunction: cobra.NoFileCompletions,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ref := strings.TrimSpace(args[0])
+			if ref == "" || len(ref) > 255 || validate.NoControlChars(ref) != nil {
+				return validationErr("invalid key: give its id or its exact name")
+			}
+			client, err := f.ownerClient()
+			if err != nil {
+				return err
+			}
+			vaultID, err := resolveVaultID(cmd.Context(), client, vault)
+			if err != nil {
+				return err
+			}
+			orders, err := client.LlmKeyOrders(cmd.Context(), vaultID)
+			if err != nil {
+				return ownerFail(err)
+			}
+			key, err := pickOrderKey(orders, ref)
+			if err != nil {
+				return err
+			}
+			if dryRun {
+				return f.Printer().DryRun("Would wake "+output.Clean(key.Name),
+					llmOrderCall{Method: "DELETE", Path: "/v2/vaults/" + vaultID + "/llm-key-rests/" + key.ID})
+			}
+			if err := client.WakeLlmKey(cmd.Context(), vaultID, key.ID); err != nil {
+				return ownerFail(err)
+			}
+			return f.Printer().Print(llmWakeOut{ID: key.ID, Name: key.Name, Woken: true},
+				output.Message(func(r llmWakeOut, st output.Style) string {
+					return st.Success("Woke "+output.Clean(r.Name)+". It is back in the order for the next call.") + "\n"
+				}))
+		},
+	}
+	addVaultFlag(cmd, &vault, "The `vault` whose key to wake")
+	addDryRunFlag(cmd, &dryRun)
+	return cmd
+}
+
+// pickOrderKey is the one key among the vault's orders that ref names: its
+// id, else its exact name. What was typed is not repeated in an error.
+func pickOrderKey(orders []api.LlmKeyOrder, ref string) (api.LlmKeyOrderService, error) {
+	var byName []api.LlmKeyOrderService
+	for _, o := range orders {
+		for _, s := range o.Services {
+			if s.ID == ref {
+				return s, nil
+			}
+			if s.Name == ref {
+				byName = append(byName, s)
+			}
+		}
+	}
+	switch len(byName) {
+	case 1:
+		return byName[0], nil
+	case 0:
+		return api.LlmKeyOrderService{}, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+			msg:    "no LLM key in the vault's order has that id or name",
+			action: "see the keys with 'onecli vaults llm-order list --vault <vault>'"}
+	default:
+		return api.LlmKeyOrderService{}, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
+			msg:    "more than one LLM key in the vault's order has that name",
+			action: "give the key's id: 'onecli vaults llm-order list --vault <vault>' shows it"}
+	}
+}
+
+// llmWakeOut is what wake prints.
+type llmWakeOut struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Woken bool   `json:"woken"`
 }

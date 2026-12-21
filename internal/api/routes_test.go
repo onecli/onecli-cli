@@ -56,6 +56,8 @@ func TestOwnerCallsUseTheV2Routes(t *testing.T) {
 			return err
 		}, `{"serviceIds":["s2","s1"]}`},
 		{"reset llm key order", "DELETE /v2/vaults/v1/llm-key-order/anthropic", func(c *Client) error { return c.ResetLlmKeyOrder(ctx, "v1", "anthropic") }, ""},
+		{"llm key rests", "GET /v2/vaults/v1/llm-key-rests", func(c *Client) error { _, err := c.LlmKeyRests(ctx, "v1"); return err }, ""},
+		{"wake llm key", "DELETE /v2/vaults/v1/llm-key-rests/s%2F1", func(c *Client) error { return c.WakeLlmKey(ctx, "v1", "s/1") }, ""},
 		{"services", "GET /v2/vaults/v1/services", func(c *Client) error { _, err := c.Services(ctx, "v1"); return err }, ""},
 		{"service", "GET /v2/services/s1", func(c *Client) error { _, err := c.Service(ctx, "s1"); return err }, ""},
 		{"rename service", "PATCH /v2/services/s1", func(c *Client) error {
