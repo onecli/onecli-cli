@@ -55,7 +55,8 @@ internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prom
 internal/api/        # client for the person's calls (/v2, API key), one file per resource
 internal/sessionapi/ # client for a session's own calls (its token)
 internal/sessionenv/ # agent.env, the CA bundle, the shell profile line
-internal/auth/       # the stored sign-in (~/.onecli/credentials: device-key, device, api-key, auth-key, api-host, 0600)
+internal/auth/       # the stored sign-in (~/.onecli/credentials, or the folder ONECLI_CREDENTIALS_DIR names:
+                     #   device-key, device, api-key, auth-key, api-host, 0600)
 internal/filelock/   # the lock both stores of the credentials folder take around a read-then-write
 internal/sessionstore/ # the sign-in's agent sessions (~/.onecli/credentials/sessions.json, 0600)
 internal/localproxy/ # the loopback forwarder that adds a session's token for a command

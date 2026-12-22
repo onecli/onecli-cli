@@ -34,9 +34,10 @@ gateway, so no call can skip it, and where your OneCLI keys cannot be
 read. Without --enforce, the agent runs as you and can read your files,
 your OneCLI keys among them.
 
-The sandbox hides the folders onecli keeps keys in by default. With
-ONECLI_CREDENTIALS_DIR set, this run's key is in another folder, so
---enforce is refused.
+The sandbox hides the folders onecli keeps keys in by default, and no
+other. With ONECLI_CREDENTIALS_DIR set, this run's key is in another
+folder, so --enforce is refused. A key an app keeps in a folder of its own
+can be read by an agent you start with --enforce, like your other files.
 
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while

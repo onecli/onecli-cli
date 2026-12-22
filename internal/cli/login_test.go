@@ -692,7 +692,7 @@ func TestLoginNamesItsDeviceAndStoresInTheNamedFolder(t *testing.T) {
 // A device's name follows a session's rule, and is for a browser sign-in.
 func TestLoginRefusesAnOddDeviceName(t *testing.T) {
 	h := ownerHarness(t)
-	for _, name := range []string{strings.Repeat("a", 65), "   ", "two\nlines"} {
+	for _, name := range []string{strings.Repeat("a", 65), "   ", "two\nlines", "my\u200bapp"} {
 		e := h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--no-open", "--device-name", name)
 		if !strings.Contains(e.Error, "--device-name") {
 			t.Fatalf("error = %+v", e)
@@ -866,7 +866,7 @@ func TestLoginThatCannotBeStoredSignsTheDevicesOut(t *testing.T) {
 		t.Fatalf("error = %+v", e)
 	}
 	// The next step names the folder this sign-in is kept in.
-	if !strings.Contains(e.Action, "(~/.onecli/credentials)") {
+	if !strings.Contains(e.Action, "("+dir+")") {
 		t.Fatalf("action = %q", e.Action)
 	}
 	var got []string
@@ -903,26 +903,6 @@ func TestLoginThatCannotBeStoredNamesItsOwnFolder(t *testing.T) {
 	e := h.fails(exitcode.CodeError, exitcode.Error, "login", "--no-open")
 	if !strings.Contains(e.Error, "could not be stored") || !strings.Contains(e.Action, "("+named+")") || strings.Contains(e.Action, "~/.onecli") {
 		t.Fatalf("error = %+v", e)
-	}
-}
-
-// The folder an error names is the one in use: the named one, dev's, or
-// the default.
-func TestCredentialsFolderShown(t *testing.T) {
-	t.Setenv(config.CredentialsDirVar, "")
-	t.Setenv("ONECLI_ENV", "")
-	if got := credentialsFolderShown(); got != "~/.onecli/credentials" {
-		t.Errorf("default: %q", got)
-	}
-	t.Setenv("ONECLI_ENV", "dev")
-	if got := credentialsFolderShown(); got != "~/.onecli/credentials-dev" {
-		t.Errorf("dev: %q", got)
-	}
-	// The named folder wins over dev's, as it does for the sign-in itself.
-	named := filepath.Join(t.TempDir(), "my-app", "onecli")
-	t.Setenv(config.CredentialsDirVar, named)
-	if got := credentialsFolderShown(); got != named {
-		t.Errorf("named: %q, want %q", got, named)
 	}
 }
 

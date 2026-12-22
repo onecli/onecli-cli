@@ -114,13 +114,6 @@ func TestRunEnforceRefusesASignInKeptInANamedFolder(t *testing.T) {
 	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "run", "--", "sh")
 	t.Setenv(config.CredentialsDirVar, "")
 	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "run", "--enforce", "--", "sh")
-
-	// A folder the variable cannot name is said as that.
-	t.Setenv(config.CredentialsDirVar, filepath.Join("some", "folder"))
-	e := h.fails(exitcode.CodeValidation, exitcode.Error, "run", "--enforce", "--", "sh")
-	if !strings.Contains(e.Error, config.CredentialsDirVar+" must be an absolute path") {
-		t.Fatalf("error = %+v", e)
-	}
 }
 
 // Flags after the command belong to the command, as for exec.

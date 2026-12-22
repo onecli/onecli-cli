@@ -227,15 +227,14 @@ func TestConfigIsWrittenForItsOwnerOnly(t *testing.T) {
 }
 
 // ONECLI_CREDENTIALS_DIR names another folder for the sign-in, made for
-// its owner alone. With it unset the folder is the one in the home folder,
-// and dev keeps its own.
+// its owner alone. With it unset the folder is the one in the home folder.
 func TestCredentialsDirCanBeNamed(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(envVar, "")
 	t.Setenv(CredentialsDirVar, "")
 	got, err := CredentialsDir()
-	if err != nil || got != filepath.Join(home, credentialsDirProd) {
+	if err != nil || got != filepath.Join(home, credentialsDirProd) || CredentialsDirNamed() {
 		t.Fatalf("CredentialsDir() = %q, %v, want the folder in the home folder", got, err)
 	}
 
@@ -244,7 +243,7 @@ func TestCredentialsDirCanBeNamed(t *testing.T) {
 	// The named folder wins over dev's too: it is one sign-in, wherever it is used.
 	t.Setenv(envVar, envDev)
 	got, err = CredentialsDir()
-	if err != nil || got != named {
+	if err != nil || got != named || !CredentialsDirNamed() {
 		t.Fatalf("CredentialsDir() = %q, %v, want %q", got, err, named)
 	}
 	if runtime.GOOS != "windows" {
@@ -271,32 +270,21 @@ func TestCredentialsDirRefusesARelativePath(t *testing.T) {
 	}
 }
 
-// NamedCredentialsDir is the named folder's path alone, which an enforced
-// run asks for before it starts anything. It says the folder
-// CredentialsDir uses, and makes nothing itself.
-func TestNamedCredentialsDirSaysTheFolderAndMakesNothing(t *testing.T) {
+// The default vault is saved for the person's own sign-in: one kept in a
+// folder of its own has none, and theirs is there again without it.
+func TestDefaultVaultIsNotThatOfANamedFolder(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(CredentialsDirVar, "")
-	if got, err := NamedCredentialsDir(); err != nil || got != "" {
-		t.Fatalf("with the variable unset: %q, %v", got, err)
+	if err := SetConfigValue("vault", "production"); err != nil {
+		t.Fatal(err)
 	}
-
-	named := filepath.Join(t.TempDir(), "an app", "onecli")
-	t.Setenv(CredentialsDirVar, named+string(filepath.Separator))
-	got, err := NamedCredentialsDir()
-	if err != nil || got != named {
-		t.Fatalf("NamedCredentialsDir() = %q, %v, want %q", got, err, named)
+	t.Setenv(CredentialsDirVar, filepath.Join(t.TempDir(), "my-app", "onecli"))
+	if got := DefaultVault(); got != "" {
+		t.Errorf("with a named folder the default vault is %q, want none", got)
 	}
-	if _, err := os.Stat(named); !os.IsNotExist(err) {
-		t.Fatalf("the folder was made: %v", err)
-	}
-	if used, err := CredentialsDir(); err != nil || used != got {
-		t.Fatalf("CredentialsDir() = %q, %v: not the folder NamedCredentialsDir says", used, err)
-	}
-
-	t.Setenv(CredentialsDirVar, filepath.Join("some", "folder"))
-	if got, err := NamedCredentialsDir(); err == nil || got != "" || !strings.Contains(err.Error(), CredentialsDirVar) {
-		t.Fatalf("a relative path: %q, %v, want a refusal that names the variable", got, err)
+	t.Setenv(CredentialsDirVar, "")
+	if got := DefaultVault(); got != "production" {
+		t.Errorf("the person's default vault is %q, want production", got)
 	}
 }
 

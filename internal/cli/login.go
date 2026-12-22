@@ -15,7 +15,6 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
-	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -134,11 +133,13 @@ It is stored in ~/.onecli/credentials (device-key, mode 0600), with the
 device's id (device). ONECLI_AUTH_KEY or ONECLI_API_KEY, when set, is the
 whole sign-in of a run: nothing stored is used with it.
 
-An app that signs in apart from your own sign-in on this computer names its
-own folder in ONECLI_CREDENTIALS_DIR, on every command it runs. It is then
-another device of yours: signing one out leaves the other signed in. The
-settings in ~/.onecli/config.json stay shared, so it names its API too,
-in ONECLI_API_HOST.
+An app that signs in apart from your own sign-in on this computer names a
+folder of its own in ONECLI_CREDENTIALS_DIR, on every command it runs. It
+is then another device of yours: signing one out leaves the other signed
+in. The folder must hold nothing else: a sign-in and a sign-out remove
+files there. The settings in ~/.onecli/config.json stay yours: the app
+names its API in ONECLI_API_HOST and its vault with --vault or
+ONECLI_VAULT, and never uses or changes your default vault.
 
 With --use-only, the device key only starts agent sessions: this device
 manages nothing.
@@ -155,7 +156,8 @@ ps and your shell history would show it.
 
 The browser sign-in says which agent signs in (--kind, else guessed from
 the environment), and names this device by its hostname, or by
---device-name. A device that signed in before keeps its name.
+--device-name. A device that signed in before keeps its name: 'onecli
+devices rename' changes it.
 
 Signing in again keeps this device and replaces its device key. It ends
 the agent sessions your sign-in's commands shared on this computer, and
@@ -261,9 +263,10 @@ func (o *loginOptions) run(ctx context.Context) error {
 	if err := checkLabel("kind", o.Kind); err != nil {
 		return err
 	}
-	// A device's name follows a session's rule: the server checks it the same way.
+	// The server drops a device name it would not take and picks another,
+	// with no word about it, so a bad one is refused here.
 	if err := checkSessionName(o.DeviceName); err != nil {
-		return validationErr("invalid --device-name: at most 64 characters, not only spaces, and no control character")
+		return validationErr("invalid --device-name: at most 64 characters, not only spaces, and no control or invisible character")
 	}
 	// Before the wait for the browser: a folder that cannot be found is
 	// said now, not after the server made a key nobody can store.
@@ -419,19 +422,6 @@ func storedWithNoAPI() string {
 		turnOffInDashboard([]string{deviceKeyName}) + "."
 }
 
-// credentialsFolderShown names the folder this run's sign-in is kept in,
-// for the next step of an error that could not write there: the folder
-// ONECLI_CREDENTIALS_DIR names, else the default one as a person writes it.
-func credentialsFolderShown() string {
-	if dir, err := config.NamedCredentialsDir(); err == nil && dir != "" {
-		return output.Clean(dir)
-	}
-	if config.IsDev() {
-		return "~/.onecli/credentials-dev"
-	}
-	return "~/.onecli/credentials"
-}
-
 // signInNotStored is the end of a sign-in whose key was good and could
 // not be written (cause). The sign-in before may be gone from the files
 // by then, so nothing would ever turn its device key off: it is retired
@@ -452,7 +442,7 @@ func (f *Factory) signInNotStored(ctx context.Context, s signIn, old auth.SignIn
 	}
 	e := &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: cause,
 		msg:    "the sign-in could not be stored (" + cause.Error() + "), so this device is signed out",
-		action: "make the credentials folder (" + credentialsFolderShown() + ") writable by you, then run 'onecli login' again"}
+		action: "make the credentials folder (" + s.store.Dir() + ") writable by you, then run 'onecli login' again"}
 	if len(left) > 0 {
 		slices.Sort(left)
 		left = slices.Compact(left)

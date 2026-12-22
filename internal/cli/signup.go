@@ -448,8 +448,14 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	// account's. It has one vault, which a command finds by itself. The
 	// default is removed in the step that stores the sign-in: later, it
 	// could be one a command saved for a sign-in stored after this one.
+	// A sign-up kept in a folder of its own replaced no sign-in of the
+	// person's: their default stays, and is not used here.
 	var vaultErr error
-	err := store.StoreSignup(was.in, in, host, rec, func() { vaultErr = config.UnsetConfigValue("vault") })
+	err := store.StoreSignup(was.in, in, host, rec, func() {
+		if !config.CredentialsDirNamed() {
+			vaultErr = config.UnsetConfigValue("vault")
+		}
+	})
 	if errors.Is(err, auth.ErrSignInChanged) {
 		return nil, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict, cause: err,
 			msg:    "another sign-in was stored on this machine while this sign-up ran, so the new account was not kept",
@@ -458,7 +464,7 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	if err != nil {
 		return nil, &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
-			action: "make the credentials folder (" + credentialsFolderShown() + ") writable by you, then run 'onecli signup' again"}
+			action: "make the credentials folder (" + store.Dir() + ") writable by you, then run 'onecli signup' again"}
 	}
 	if vaultErr != nil {
 		f.Printer().Warn("the vault saved for an earlier sign-in could not be removed (" + vaultErr.Error() +

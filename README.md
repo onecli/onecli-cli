@@ -437,7 +437,7 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
 | The one shell file that gets the line reading agent.env (default: `~/.profile`, `~/.zprofile` for zsh, and `~/.bash_profile` or `~/.bash_login` when one exists) | `ONECLI_PROFILE` | |
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
-| Another folder for the sign-in `onecli login` stores (default `~/.onecli/credentials`), as an absolute path. For an app that signs in apart from your own sign-in on the same computer: it sets the variable on every command it runs, and is then another device of yours. The config file stays shared, so it names its API in `ONECLI_API_HOST` too. `onecli run --enforce` is refused with it set: its sandbox hides the default folders only | `ONECLI_CREDENTIALS_DIR` | |
+| Another folder for the sign-in, as an absolute path (default `~/.onecli/credentials`): for an app with a sign-in of its own, below | `ONECLI_CREDENTIALS_DIR` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
 | `onecli exec` opens the page where a held call is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |
@@ -449,6 +449,27 @@ The variable wins over the setting. A sign-in is stored in
 were made at, the only one they are sent to), and `sessions.json` (the
 sessions the sign-in's commands share). Settings are in
 `~/.onecli/config.json`.
+
+### An app with a sign-in of its own
+
+An app that runs `onecli` for itself can sign in apart from you on the same
+computer. It names a folder of its own in `ONECLI_CREDENTIALS_DIR`, on every
+command it runs, and is then another device of yours: signing one out leaves
+the other signed in.
+
+```bash
+export ONECLI_CREDENTIALS_DIR="$HOME/.my-app/onecli"
+onecli login --use-only --device-name "my-laptop · my-app"
+```
+
+- The folder must hold nothing else: a sign-in and a sign-out remove files
+  there.
+- The config file stays yours. The app names its API in `ONECLI_API_HOST` and
+  its vault with `--vault` or `ONECLI_VAULT`: it never uses or changes your
+  default vault.
+- `onecli run --enforce` is refused with the variable set. The sandbox hides
+  the default folders only, so an agent you start with `--enforce` yourself
+  can read the app's folder too.
 
 ## The OneCLI skill
 
