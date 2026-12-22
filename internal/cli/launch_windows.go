@@ -57,11 +57,7 @@ func childCommand(binary string, args []string) (*exec.Cmd, error) {
 func startChild(cmd *exec.Cmd) (ended func(), err error) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	// 0 when no job can be made: the command runs all the same.
-	job, err := killOnCloseJob()
-	if err != nil {
-		job = 0
-	}
+	job := killOnCloseJob()
 	ended = func() {
 		signal.Stop(sig)
 		if job != 0 {
@@ -95,17 +91,18 @@ func startChild(cmd *exec.Cmd) (ended func(), err error) {
 }
 
 // killOnCloseJob makes a job that Windows ends when onecli's handle to it
-// closes, which it does however onecli ends.
-func killOnCloseJob() (windows.Handle, error) {
+// closes, which it does however onecli ends. 0 when that is not possible:
+// the command runs all the same.
+func killOnCloseJob() windows.Handle {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
-		return 0, err
+		return 0
 	}
 	if err := setKillOnClose(job, true); err != nil {
 		_ = windows.CloseHandle(job)
-		return 0, err
+		return 0
 	}
-	return job, nil
+	return job
 }
 
 func setKillOnClose(job windows.Handle, on bool) error {
