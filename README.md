@@ -406,7 +406,10 @@ refused: it never waits.) A call sent with the header `X-OneCLI-Keep: false`
 is held the same way: that is how to read an answer over 1 MiB, which a
 kept call does not keep. An organization's kept calls also share one size
 limit: past it, a call is held the same way, and an answer is kept without
-its body (`approval_answer_too_large`). While the command runs, `exec` says each of those too:
+its body (`approval_answer_too_large`). The header applies to a new call
+only: while the same call of the session is still kept, it is answered as
+that kept call, with or without the header, so collect its outcome or
+cancel it first. While the command runs, `exec` says each held call too:
 
 ```
 onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/uploads
