@@ -154,9 +154,16 @@ OneCLI SDK cannot be used there: use the onecli commands. Under
 the OneCLI API at all.
 
 With `--enforce`, the agent runs in an OS sandbox whose only way out is
-the gateway, and where your OneCLI keys cannot be read. Without
-`--enforce`, the agent runs as you and can read your files, your OneCLI
-keys among them.
+the gateway, and where your OneCLI, SSH and AWS keys cannot be read.
+Without `--enforce`, the agent runs as you and can read your files, your
+OneCLI keys among them.
+
+For Claude Code, that is its own sandbox. It holds the commands Claude
+runs, and Claude's file tools cannot open your keys either. Outside it,
+and so not held by `--enforce`, are hooks, MCP servers, plugins, commands
+you type after `!`, and what your own Claude Code settings leave open.
+Under `--enforce`, Claude cannot edit its own settings, hooks, skills,
+commands or agents: a hook in one would run outside the sandbox.
 
 The sandbox walls the agent in. It does not wall others out: with
 `--enforce` the agent's way out is a local port with no password, so

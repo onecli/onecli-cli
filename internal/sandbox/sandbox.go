@@ -11,6 +11,16 @@
 // probe matrix) stay in the caller.
 package sandbox
 
+// HiddenFolders names the folders, under the home folder, that an enforced
+// agent may not read: the person's SSH and AWS keys, and their OneCLI keys
+// with the sessions their sign-in started (two folders, since
+// ONECLI_ENV=dev picks the second).
+// The profile here and the settings Claude Code gets for its own sandbox
+// both come from this one list.
+func HiddenFolders() []string {
+	return []string{".ssh", ".aws", ".onecli/credentials", ".onecli/credentials-dev"}
+}
+
 // Available reports whether enforce-wrap is supported on this host, with a
 // user-facing reason when it isn't. Callers must check this before
 // promising enforcement, and fail closed on error.
