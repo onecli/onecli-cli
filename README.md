@@ -130,6 +130,7 @@ onecli status                    Show this agent session
 onecli services                  List the services this session can use
 onecli check <method> <url>      Ask what a call would do, without sending it
 onecli exec -- <command>         Run one command through the gateway (an agent runs this)
+onecli approvals                 See, collect and cancel the calls that wait for approval
 onecli disconnect                End this agent session
 ```
 
@@ -355,18 +356,56 @@ which way it would use (`"way": "proxy"` or `"address"`).
 
 ## A call that waits for approval
 
-A rule can make the gateway hold a call until a person approves or denies
-it. The command that made the call only waits, so `onecli exec` says it:
-while its command runs, it prints on stderr each call the gateway holds,
-with the page where the person answers.
+A rule can make a call need a person's approval. OneCLI then keeps the
+call and answers it at once with `403 approval_pending`: nothing was sent
+yet. The answer holds an `approval_id` and the `url` of the page where the
+person approves or denies. When they approve, OneCLI sends the kept call
+itself, once, and keeps the service's answer for 15 minutes.
 
 ```
-onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/refunds
+onecli approvals                        The calls of this session that wait, and the approve page
+onecli approvals wait <id>              Wait for the outcome, and print the service's answer
+onecli approvals cancel <id>            Take a waiting call back. Nothing is sent
+```
+
+`onecli approvals wait` writes the answer's body to stdout, byte for byte
+as the service sent it, and everything else to stderr, so it pipes. It
+sends nothing, so it is safe to run again. Its exit code says how the wait
+ended:
+
+| Exit | Code | The call |
+| --- | --- | --- |
+| 0 | | was answered: the body is on stdout, the status on stderr |
+| 3 | `NOT_FOUND` | is not one of this session, or its 15 minutes are over |
+| 10 | `APPROVAL_DENIED` | was denied. Nothing was sent |
+| 11 | `APPROVAL_EXPIRED` | was not answered in 15 minutes. Nothing was sent |
+| 12 | `APPROVAL_CANCELLED` | was cancelled. Nothing was sent |
+| 13 | `APPROVAL_UNKNOWN` | was sent, and no answer came back: it may have run |
+| 14 | `APPROVAL_PENDING` | still waits when `--timeout` (default 15m) passed |
+
+`--json` prints one object instead: the call, its state, and the answer's
+status, headers and body.
+
+A call sent with `onecli exec` ends at once with that 403, so when its
+command ended `exec` says on stderr each kept call of the session that
+waits, with the command that collects its answer, and the approve page:
+
+```
+onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. Once they approve, get its answer: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
 onecli: opened the page where your person approves or denies: https://app.example.com/approve/...
 ```
 
-It opens that page in the browser too, when a person can be at the
-computer: not in CI (`CI` set), not over SSH, and on Linux only with a
+Some calls cannot be kept: a body over 1 MiB, git, a call to a model
+provider, Postgres and WebSockets. The gateway holds such a call on its
+open connection instead, for up to 180 seconds, and the command that made
+it only waits. While the command runs, `exec` says each of those too:
+
+```
+onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/uploads
+```
+
+`exec` opens the approve page in the browser too, when a person can be at
+the computer: not in CI (`CI` set), not over SSH, and on Linux only with a
 display. Commands that run together open one page. A later call opens it
 again once the earlier ones are answered, and while one still waits, once a
 minute at most. Anywhere else the second line reads `your person
@@ -439,7 +478,7 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
-| `onecli exec` opens the page where a held call is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |
+| `onecli exec` opens the page where a call that waits for approval is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |
 
 The variable wins over the setting. A sign-in is stored in
 `~/.onecli/credentials` (mode 0700), each file mode 0600: `device-key`,

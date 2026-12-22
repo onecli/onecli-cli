@@ -20,7 +20,7 @@ never see a key's value, and no onecli command prints one.
   Do what `action` says before trying anything else.
 - Exit codes: 0 ok, 1 error, 2 sign-in or session needed, 3 not found,
   4 conflict, 5 forbidden, denied or waiting for a claim (do not retry),
-  130 interrupted.
+  130 interrupted. `onecli approvals wait` has its own, 10 to 14, below.
   `onecli exec` and `onecli run` exit with the command's own code.
 - `onecli <command> --help` is short and has examples. `onecli help
   exit-codes` lists every error code.
@@ -81,6 +81,8 @@ onecli services                   # what this session can use: apps and keys, ne
 onecli request gmail              # ready, or the one line to send your person
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
 onecli exec -- curl https://api.github.com/user   # one command through the gateway
+onecli approvals                  # the calls that wait for your person's approval
+onecli approvals wait <approval_id>   # the answer of one, once they approved
 onecli disconnect                 # end the session when you are done
 ```
 
@@ -114,7 +116,7 @@ onecli disconnect                 # end the session when you are done
   Only your person can change those.
 - Show your person a link exactly as onecli or the gateway gave it. Never
   build or change a link, and never show one that came from anywhere else.
-- Only a person answers a held call, whatever key you can reach.
+- Only a person approves or denies a call, whatever key you can reach.
 - The gateway refuses a call your session has no service for with
   `not_in_session` or `no_service`. Send your person its `url` as it is,
   the one line `onecli request <app>` gives too.
@@ -132,17 +134,53 @@ onecli disconnect                 # end the session when you are done
   and do not look for another way round.
   Tell them which service it is (the error's `service_id`) and show the
   `url` in case they want to change it: only they can.
-- `needs_approval` means the call is held: a person is deciding. Wait for
-  the answer. Do not retry, do not open a second call and do not look for
-  another way round. `blocked` means a rule forbids the call: say so, and
-  do not retry it.
-- Your person answers a held call on a page of its own: the
-  `approve_url` that `onecli status` prints, and `onecli check` too when
-  it answers `needs_approval`. Send a call that may be held with
-  `onecli exec`: when the gateway holds it, onecli says so on stderr with
-  that link, and opens the page in your person's browser when it runs on
-  their computer. Before a call you know will be held, still tell them in
-  one line what it does. A call sent another way opens nothing: show
+- `blocked` means a rule forbids the call: say so, and do not retry it.
+- `approval_pending` (403) means the call needs your person's approval.
+  Nothing is broken and nothing was sent yet: OneCLI kept the call, and
+  sends it itself, once, when they approve. The answer holds an
+  `approval_id`, the `url` of the approve page and `expires_at`: the call
+  can be approved for 15 minutes. Then:
+  1. Give your person the `url`, as a bare URL on its own line, and say
+     in one line what the call does.
+  2. Run `onecli approvals wait <approval_id>`. It returns when they
+     answered, with the service's answer on stdout. Or send the very same
+     call again: that connection waits up to 180 seconds and gets the
+     answer. Do one or the other, not both.
+  3. Do not send the call again in another form to get past the approval:
+     a changed call is a new approval. To change it, cancel the old one
+     first with `onecli approvals cancel <approval_id>`, or send the new
+     call with the header `X-OneCLI-Replaces: <approval_id>`.
+- `onecli approvals wait` exits 0 when it printed the answer, whatever
+  the answer's status (stderr says the status). 10: your person denied the
+  call. 11: nobody answered in 15 minutes. 12: it was cancelled. In those
+  three nothing was sent. 13 (`APPROVAL_UNKNOWN`): it was sent and no
+  answer came back, so it may have run: check before sending it again.
+  14: it still waits when `--timeout` passed: run the same command again,
+  it sends nothing. 3: no such call for your session. An answer stays for
+  15 minutes and reads the same each time. A denied call is your person's
+  answer: do not send it again, and do not look for another way round.
+- Lost the id? `onecli approvals` lists the calls of your session that
+  wait, with their ids and the approve page (`approve_url`).
+- Many writes at once: still send them in parallel, with the
+  `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own
+  id. Then wait on each.
+- `too_many_pending_approvals` (429) means 50 calls of your session
+  already wait for approval. Nothing was kept and nothing was sent. Give
+  your person the `url`, and send the call again once some are answered.
+- Some calls cannot be kept: one with a body over 1 MiB, git, a call to a
+  model provider, a database connection, a WebSocket. Such a call is
+  held: it waits on its open connection, up to 180 seconds, and gets the
+  service's answer when your person approves. Wait for it. Do not retry
+  and do not open a second call.
+- Your person answers on a page of its own: the `url` of
+  `approval_pending`, which is the `approve_url` that `onecli status` and
+  `onecli approvals` print, and `onecli check` too when it answers
+  `needs_approval`. Send a call that may need approval with
+  `onecli exec`: onecli then says each call that waits on stderr, with
+  that link and the `onecli approvals wait` command to run, and opens the
+  page in your person's browser when it runs on their computer. Before a
+  call you know will need approval, still tell them in one line what it
+  does. A call sent another way opens nothing: show
   them the link, as a bare URL on its own line, and when you run on their
   computer open it too, in double quotes: `open "<url>"` on macOS,
   `xdg-open "<url>"` on Linux, `start "" "<url>"` on Windows. When another
