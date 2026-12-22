@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -80,18 +81,76 @@ func noTokenReason(dir string) string {
 // through the gateway trust these files. With no system roots found it
 // fails before anything is traded, rather than write a bundle that holds
 // the gateway's certificate alone.
-func writeCA(dir string, pem []byte) (string, error) {
+func writeCA(ctx context.Context, dir string, pem []byte) error {
+	release, err := lockCA(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return writeCALocked(dir, pem)
+}
+
+// writeAgentEnv writes agent.env for s with its certificates, as one step
+// for a refresh. They are written again here: since writeCA, a refresh for
+// the session this one replaces may have put that one's in their place. A
+// session that was started is written even when ctx has ended, or nothing
+// would hold it.
+func writeAgentEnv(ctx context.Context, dir string, pem []byte, s sessionenv.Settings) (string, error) {
+	release, err := lockCA(context.WithoutCancel(ctx), dir)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	if err := writeCALocked(dir, pem); err != nil {
+		return "", err
+	}
+	return sessionenv.Write(dir, s)
+}
+
+// replaceCA is writeCA for the background refresh. It writes only while
+// agent.env in dir still holds token and the certificate there is still
+// held: a connect or a disconnect since they were read wins.
+func replaceCA(ctx context.Context, dir, token, held, fresh string) error {
+	release, err := lockCA(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if sessionenv.HeldToken(dir) != token || readCA(dir) != held {
+		return nil
+	}
+	return writeCALocked(dir, []byte(fresh))
+}
+
+// readCA is the certificate file in dir, or "" when it cannot be read.
+func readCA(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, sessionenv.CAFileName))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// lockCA takes the lock on the certificate files in dir, which it makes
+// sure only this user can write, so a connect and a refresh take turns. It
+// waits for the lock until ctx ends.
+func lockCA(ctx context.Context, dir string) (release func(), err error) {
 	if err := sessionenv.EnsurePrivateDir(dir); err != nil {
-		return "", err
+		return nil, err
 	}
+	release, err = filelock.AcquireContext(ctx, filepath.Join(dir, "gateway-ca.lock"))
+	if err != nil {
+		return nil, fmt.Errorf("locking the gateway's certificate: %w", err)
+	}
+	return release, nil
+}
+
+// writeCALocked is writeCA for a caller that holds the lock of lockCA.
+func writeCALocked(dir string, pem []byte) error {
 	if _, err := sessionenv.WriteCABundle(dir, string(pem)); err != nil {
-		return "", err
+		return err
 	}
-	path := filepath.Join(dir, sessionenv.CAFileName)
-	if err := sessionenv.WriteFileFresh(path, pem, 0o644); err != nil {
-		return "", err
-	}
-	return path, nil
+	return sessionenv.WriteFileFresh(filepath.Join(dir, sessionenv.CAFileName), pem, 0o644)
 }
 
 // connectedResult is what connect prints.
@@ -117,13 +176,14 @@ type connectedResult struct {
 	Next            string `json:"next"`
 }
 
-// saveSession writes agent.env for a and the profile line. It never
-// writes a poll token: only the session's own token, and apiHost, the api
-// that started it. The gateway is written as this machine reaches it: a
-// server that runs in Docker may name it by a Docker-internal host, which
-// becomes the API's own host (the same rule 'onecli run' follows, see
-// localGatewayHost). gateway is the person's --gateway, which wins.
-func saveSession(dir, caPath, apiHost, gateway string, a sessionapi.Session, noProfile bool) (connectedResult, error) {
+// saveSession writes agent.env for a, with the gateway's certificates pem
+// beside it, and the profile line. It never writes a poll token: only the
+// session's own token, and apiHost, the api that started it. The gateway is
+// written as this machine reaches it: a server that runs in Docker may name
+// it by a Docker-internal host, which becomes the API's own host (the same
+// rule 'onecli run' follows, see localGatewayHost). gateway is the person's
+// --gateway, which wins.
+func saveSession(ctx context.Context, dir string, pem []byte, apiHost, gateway string, a sessionapi.Session, noProfile bool) (connectedResult, error) {
 	a.Gateway.Address = localGatewayAddress(a.Gateway.Address, gateway, apiHost)
 	if err := checkServedGateway(a.Gateway.Address); err != nil {
 		return connectedResult{}, err
@@ -135,10 +195,10 @@ func saveSession(dir, caPath, apiHost, gateway string, a sessionapi.Session, noP
 		APIHost:    apiHost,
 		Scheme:     a.Gateway.Scheme,
 		Address:    a.Gateway.Address,
-		CAFile:     caPath,
-		BundleFile: filepath.Join(filepath.Dir(caPath), sessionenv.CABundleFileName),
+		CAFile:     filepath.Join(dir, sessionenv.CAFileName),
+		BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
 	}
-	envPath, err := sessionenv.Write(dir, s)
+	envPath, err := writeAgentEnv(ctx, dir, pem, s)
 	if err != nil {
 		return connectedResult{}, fmt.Errorf("%w; nothing was written", err)
 	}
@@ -150,7 +210,7 @@ func saveSession(dir, caPath, apiHost, gateway string, a sessionapi.Session, noP
 		ExpiresAt: a.ExpiresAt,
 		Gateway:   a.Gateway.Scheme + "://" + a.Gateway.Address,
 		AgentEnv:  envPath,
-		CAFile:    caPath,
+		CAFile:    s.CAFile,
 		Next:      "open a new shell, or run: . " + envPath,
 	}
 	if !noProfile {

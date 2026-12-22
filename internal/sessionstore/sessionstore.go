@@ -74,7 +74,8 @@ type Session struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	Gateway   Gateway   `json:"gateway"`
-	// CAPEM is the gateway's certificate, fetched once when started.
+	// CAPEM is the gateway's certificates, fetched when started and
+	// replaced when the gateway's change (see ReplaceCA).
 	CAPEM string `json:"caPem"`
 	// ServicesSyncedAt is when the session was last given what its vault
 	// gained: when it started, or when a command last checked.
@@ -264,6 +265,23 @@ func (s *Store) Follow(ctx context.Context, k Key, token string, check func(Sess
 	})
 }
 
+// ReplaceCA puts fresh in place of the gateway's certificates of k's stored
+// session, when it still holds token and the certificates held: of two
+// refreshes at once, the one that read later is not undone by the other.
+// fresh is fetched before the call, so the lock is never held across one.
+func (s *Store) ReplaceCA(ctx context.Context, k Key, token, held, fresh string) error {
+	return s.change(ctx, func(f *file) bool {
+		i := slices.IndexFunc(f.Sessions, func(o Session) bool {
+			return o.Key == k && o.Token == token && o.CAPEM == held
+		})
+		if i < 0 || held == fresh {
+			return false
+		}
+		f.Sessions[i].CAPEM = fresh
+		return true
+	})
+}
+
 // change reads the stored sessions, applies fn and writes them back when
 // fn reports a change, all under the lock. It gives up with the context's
 // error when ctx ends before the lock is its own.
@@ -286,8 +304,14 @@ func (s *Store) All() []Session {
 	return slices.DeleteFunc(s.read().Sessions, func(o Session) bool { return !o.Live() })
 }
 
-// Clear removes every stored session. None stored is not an error.
-func (s *Store) Clear() error {
+// Clear removes every stored session. None stored is not an error. It takes
+// its turn on the lock, or a change that read the file before would write
+// the sessions back. When ctx ends first it removes them all the same: a
+// sign-out leaves no token here.
+func (s *Store) Clear(ctx context.Context) error {
+	if unlock, err := s.lock(ctx); err == nil {
+		defer unlock()
+	}
 	err := os.Remove(s.path())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
