@@ -31,7 +31,7 @@ import (
 // and looks from its command like a call that hangs: curl prints nothing
 // until the person answers or the hold runs out. So `onecli exec` asks
 // the API which calls of its session wait, while its command runs and,
-// when a call may wait, once more when it ended. It says each one on the command's stderr with the page where the
+// with a reason to think one was refused, once more when it ended. It says each one on the command's stderr with the page where the
 // person answers, a kept call with the command that collects its answer,
 // and opens that page when a person can be at this computer. An agent
 // that never ran `onecli check` is covered too.
@@ -93,9 +93,6 @@ type holdWatch struct {
 	// vault is the --vault of the command, "" for none: the command that
 	// collects a kept call's answer takes the same.
 	vault string
-	// seen is what onecli saw of the command's calls, for whether the ask
-	// made when the command ended is worth making.
-	seen *callsSeen
 	// open opens a link in the browser, and mode says whether it may.
 	open func(string) error
 	mode config.BrowserMode
@@ -122,15 +119,18 @@ type holdWatch struct {
 // calls. nil: the command reached the gateway with no forwarder of this
 // process in between, and nothing was seen.
 type callsSeen struct {
-	// unread is set once a call's answer went past unread: a tunnel
-	// through the proxy carries the gateway's answers to the command
-	// alone. approval is set once an answer that was read said its call
-	// needs approval.
+	// all says the forwarder reads the head of every answer: it does in
+	// the address form. Through the proxy a tunnel carries the gateway's
+	// answers to the command alone.
+	all bool
+	// unread is set once a tunnel opened, and approval once an answer
+	// that was read said its call needs approval.
 	unread, approval atomic.Bool
 }
 
 // through makes srv tell what it sees of the command's calls.
 func (c *callsSeen) through(srv *localproxy.Server) {
+	c.all = srv.Address != nil
 	srv.Tunnelled = func() { c.unread.Store(true) }
 	srv.Decided = func(decision string) {
 		if decision == localproxy.DecisionNeedsApproval {
@@ -139,38 +139,53 @@ func (c *callsSeen) through(srv *localproxy.Server) {
 	}
 }
 
-// mayWait reports whether a call of the command may wait for approval now:
-// one was seen to, or not every answer was seen. Only the gateway's
-// decision in an answer's head is read for it, never a body.
-func (c *callsSeen) mayWait() bool {
-	return c == nil || c.unread.Load() || c.approval.Load()
+// mayWait reports whether there is a reason to think a call of the
+// command waits for approval now, for a command that failed (it exited
+// non-zero) or not. Where every answer was read, the reason is an answer
+// that said so: only the gateway's decision in its head is read for it,
+// never a body. Anywhere else it is a command that failed, having made a
+// call whose answer went unread. A command that succeeded is not asked
+// for: it either showed the gateway's answer, which names the page and
+// the command to run, or chose to go on without it.
+func (c *callsSeen) mayWait(failed bool) bool {
+	switch {
+	case c == nil:
+		return failed
+	case c.all:
+		return c.approval.Load()
+	}
+	return failed && (c.unread.Load() || c.approval.Load())
 }
 
 // watchHolds starts the watcher for a command that has started and writes
-// to stderr, and returns what is called once the command ended: the
-// watcher then asks one last time and says the kept calls that wait,
-// unless seen says none can (callsSeen.mayWait). vault is the command's
-// --vault. It never fails: a watcher that cannot ask says nothing.
-func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string, seen *callsSeen) (ended func()) {
+// to stderr, and returns what is called once the command ended, with
+// whether it failed: the watcher then asks one last time and says the
+// kept calls that wait, when seen gives a reason to (callsSeen.mayWait).
+// vault is the command's --vault. It never fails: a watcher that cannot
+// ask says nothing.
+func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string, seen *callsSeen) (ended func(failed bool)) {
 	if ask == nil {
-		return func() {}
+		return func(bool) {}
 	}
 	dir, _ := config.UpdateDir()
 	h := &holdWatch{
-		ask: ask, w: stderr, vault: vault, seen: seen, open: f.OpenBrowser, mode: config.Browser(),
+		ask: ask, w: stderr, vault: vault, open: f.OpenBrowser, mode: config.Browser(),
 		getenv: f.Getenv, goos: f.GOOS, dir: dir, now: time.Now, times: holdWatchTimes,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ran, done := make(chan struct{}), make(chan struct{})
+	// commandFailed is written before ctx ends and read after run saw it end.
+	var commandFailed bool
 	go func() {
 		defer close(done)
 		readable := h.run(ctx)
 		close(ran)
-		if readable && h.seen.mayWait() {
+		if readable && seen.mayWait(commandFailed) {
 			h.last()
 		}
 	}()
-	return func() {
+	return func(failed bool) {
+		commandFailed = failed
 		cancel()
 		if !arrives(ran, h.times.Leave) || !arrives(done, h.times.Last+h.times.Leave) {
 			h.stopped.Store(true)
@@ -239,9 +254,8 @@ func (h *holdWatch) run(ctx context.Context) (readable bool) {
 
 // last asks once more when the command ended, and says the kept calls
 // that wait: a kept call ends its command at once, often before the first
-// ask of run. A command none of whose calls can wait is not asked for
-// (callsSeen.mayWait), so one that called nothing costs no call. An ask
-// that fails says nothing.
+// ask of run. It is made only with a reason to (callsSeen.mayWait), so a
+// command that succeeded costs no call. An ask that fails says nothing.
 func (h *holdWatch) last() {
 	ctx, cancel := context.WithTimeout(context.Background(), h.times.Last)
 	defer cancel()

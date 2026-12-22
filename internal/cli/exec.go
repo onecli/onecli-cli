@@ -84,8 +84,11 @@ A call that needs your person's approval is answered at once with 403
 approval_pending: OneCLI kept it, and sends it when they approve. So when
 the command ended, onecli says on stderr each kept call of this session
 that waits, with the 'onecli approvals wait <id>' that gets its answer,
-and the page where they answer. It asks OneCLI what waits only when a
-call may: a command that called nothing costs no call.
+and the page where they answer.
+
+It looks only after a command that exits non-zero: one that exits 0 costs
+no call. If a service answered 403 approval_pending and the command still
+exited 0, 'onecli approvals' lists what waits.
 
 A call that cannot be kept (a body over 1 MiB, git, a model provider, an
 answer that carries a secret, Postgres) is held on its open connection
@@ -546,8 +549,9 @@ func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
 
 // start runs the command with env and ends with its exit code. While it
 // runs, the calls of its session that wait for approval are said on its
-// stderr, and once more when it ended: a kept call ends its command at
-// once. What the command answered is never the watcher's to change.
+// stderr, and once more when it ended with a reason to think one was
+// refused: a kept call ends its command at once. What the command
+// answered is never the watcher's to change.
 func (o *execOptions) start(binary string, args, env []string) error {
 	cmd := exec.Command(binary, args[1:]...)
 	cmd.Args[0] = args[0]
@@ -568,7 +572,7 @@ func (o *execOptions) start(binary string, args, env []string) error {
 	if err == nil {
 		ended := o.f.watchHolds(o.held, cmd.Stderr, o.Vault, o.seen)
 		err = cmd.Wait()
-		ended()
+		ended(err != nil)
 	}
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {

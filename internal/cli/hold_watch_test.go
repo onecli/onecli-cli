@@ -230,8 +230,9 @@ func TestHoldWatchIsSilentWhenNothingIsHeld(t *testing.T) {
 	}
 }
 
-// endsFast runs the watcher exec starts for a command that ends before
-// the first ask of a running command, and returns the harness it wrote to.
+// endsFast runs the watcher exec starts for a command that fails before
+// the first ask of a running command, with no forwarder of exec's in
+// between, and returns the harness it wrote to.
 func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
 	t.Helper()
 	sessionHome(t)
@@ -241,7 +242,7 @@ func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
 	personAtAMac(t, h)
 	f := h.factory()
 	began := time.Now()
-	f.watchHolds(ask, f.Streams.Err, vault, nil)()
+	f.watchHolds(ask, f.Streams.Err, vault, nil)(true)
 	if took := time.Since(began); took > holdTestWait {
 		t.Fatalf("the end of the command took %v", took)
 	}
@@ -284,24 +285,41 @@ func TestHoldWatchSaysNoHeldCallOnceTheCommandEnded(t *testing.T) {
 	}
 	// With no way to ask there is no watcher at all.
 	f := h.factory()
-	f.watchHolds(nil, f.Streams.Err, "", nil)()
+	f.watchHolds(nil, f.Streams.Err, "", nil)(true)
 }
 
-// The ask made when the command ended is made only when a call of the
-// command may wait: its forwarder read an answer that said so, or a call
-// went past it unread. With no forwarder nothing was seen, and it asks.
-func TestHoldWatchAsksAtTheEndOnlyWhenACallMayWait(t *testing.T) {
-	pending := func(c *callsSeen) { c.approval.Store(true) }
-	unread := func(c *callsSeen) { c.unread.Store(true) }
+// The ask made when the command ended is made only with a reason to think
+// a call was refused. Where the forwarder read every answer (the address
+// form): an answer that said needs_approval, whatever the exit code.
+// Anywhere else: a command that exited non-zero, and with a forwarder one
+// that also made a call it could not read, or got that answer on a plain
+// one. A command that exits 0 costs no read.
+func TestHoldWatchAsksAtTheEndOnlyWithAReason(t *testing.T) {
+	seeing := func(all, unread, approval bool) func() *callsSeen {
+		return func() *callsSeen {
+			c := &callsSeen{all: all}
+			c.unread.Store(unread)
+			c.approval.Store(approval)
+			return c
+		}
+	}
+	none := func() *callsSeen { return nil }
 	for _, tc := range []struct {
-		name string
-		seen func() *callsSeen
-		asks int
+		name   string
+		seen   func() *callsSeen
+		failed bool
+		asks   int
 	}{
-		{"no forwarder", func() *callsSeen { return nil }, 1},
-		{"a forwarder that saw no call", func() *callsSeen { return &callsSeen{} }, 0},
-		{"an answer that needs approval", func() *callsSeen { c := &callsSeen{}; pending(c); return c }, 1},
-		{"a tunnel nobody read", func() *callsSeen { c := &callsSeen{}; unread(c); return c }, 1},
+		{"no forwarder, exit 0", none, false, 0},
+		{"no forwarder, non-zero", none, true, 1},
+		{"through the proxy, no call, non-zero", seeing(false, false, false), true, 0},
+		{"through the proxy, a tunnel, exit 0", seeing(false, true, false), false, 0},
+		{"through the proxy, a tunnel, non-zero", seeing(false, true, false), true, 1},
+		{"through the proxy, a plain needs_approval, exit 0", seeing(false, false, true), false, 0},
+		{"through the proxy, a plain needs_approval, non-zero", seeing(false, false, true), true, 1},
+		{"the address form, nothing needed approval, non-zero", seeing(true, false, false), true, 0},
+		{"the address form, needs_approval, exit 0", seeing(true, false, true), false, 1},
+		{"the address form, needs_approval, non-zero", seeing(true, false, true), true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionHome(t)
@@ -311,7 +329,7 @@ func TestHoldWatchAsksAtTheEndOnlyWhenACallMayWait(t *testing.T) {
 			h := newHarness(t)
 			t.Setenv("CI", "true")
 			f := h.factory()
-			f.watchHolds(api.ask, f.Streams.Err, "", tc.seen())()
+			f.watchHolds(api.ask, f.Streams.Err, "", tc.seen())(tc.failed)
 			want := ""
 			if tc.asks > 0 {
 				want = keptWaitsLine + heldLinkLine
@@ -324,8 +342,8 @@ func TestHoldWatchAsksAtTheEndOnlyWhenACallMayWait(t *testing.T) {
 }
 
 // What a forwarder tells of its command's calls: only the gateway's
-// needs_approval decision says a call waits, and a tunnel says an answer
-// went unread.
+// needs_approval decision says a call waits, a tunnel says an answer went
+// unread, and only the address form reads them all.
 func TestCallsSeenThroughAForwarder(t *testing.T) {
 	srv := &localproxy.Server{}
 	seen := &callsSeen{}
@@ -333,18 +351,23 @@ func TestCallsSeenThroughAForwarder(t *testing.T) {
 	for _, decision := range []string{"blocked", "allowed", "throttled"} {
 		srv.Decided(decision)
 	}
-	if seen.mayWait() {
+	if seen.all || seen.mayWait(true) {
 		t.Fatal("a decision that is not needs_approval was read as one")
 	}
 	srv.Decided(localproxy.DecisionNeedsApproval)
-	if !seen.mayWait() {
+	if !seen.mayWait(true) {
 		t.Fatal("needs_approval was not read as a call that waits")
 	}
 	tunnelled := &callsSeen{}
 	tunnelled.through(srv)
 	srv.Tunnelled()
-	if !tunnelled.mayWait() {
+	if !tunnelled.mayWait(true) {
 		t.Fatal("a tunnel was read as nothing to ask about")
+	}
+	address := &callsSeen{}
+	address.through(&localproxy.Server{Address: &localproxy.AddressForm{}})
+	if !address.all {
+		t.Fatal("the address form was not read as seeing every answer")
 	}
 }
 
@@ -375,7 +398,7 @@ func TestHoldWatchLastAskMayFail(t *testing.T) {
 	h := newHarness(t)
 	f := h.factory()
 	began := time.Now()
-	f.watchHolds(slow, f.Streams.Err, "", nil)()
+	f.watchHolds(slow, f.Streams.Err, "", nil)(true)
 	if took := time.Since(began); took > holdTestWait/2 || h.stderr.Len() != 0 {
 		t.Fatalf("an API that does not answer kept exec for %v, stderr %q", took, h.stderr)
 	}
@@ -429,7 +452,7 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		stop()
+		stop(true)
 	}()
 	select {
 	case <-stopped:
@@ -1266,41 +1289,95 @@ func TestExecPrintsTheLinkWhereItOpensNothing(t *testing.T) {
 	}
 }
 
-// exec says the call OneCLI kept for a command that ended at once, in the
-// words an agent reads next: the id in the command that collects its
-// answer, and the page. The command's stdout and exit code are its own.
-func TestExecSaysAKeptCallWhenItsCommandEnded(t *testing.T) {
-	sessionHome(t)
-	t.Setenv(sessionenv.TokenVar, testToken)
+// exec says the call OneCLI kept for a command that failed, in each of
+// its ways with no forwarder that reads answers: the id in the command
+// that collects its answer, and the page. A command that exits 0 costs no
+// read and gets no line. The command's stdout and exit code are its own.
+func TestExecSaysAKeptCallAfterACommandThatFailed(t *testing.T) {
+	ways := []struct {
+		name  string
+		start func(t *testing.T) (h *harness, args []string, token, before string)
+	}{
+		{"with a session's token held here", func(t *testing.T) (*harness, []string, string, string) {
+			sessionHome(t)
+			t.Setenv(sessionenv.TokenVar, testToken)
+			return newHarness(t), []string{"exec", "--no-ca", "--"}, testToken, ""
+		}},
+		{"inside an onecli run", func(t *testing.T) (*harness, []string, string, string) {
+			h, run := startTestRun(t, nil)
+			run.inside(t)
+			if _, err := run.src.Session(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			return h, []string{"exec", "--"}, testRunToken, ""
+		}},
+	}
+	for _, way := range ways {
+		for _, tc := range []struct {
+			name string
+			exit int
+			asks int
+		}{{"a command that exits non-zero", 22, 1}, {"a command that exits 0", 0, 0}} {
+			t.Run(way.name+", "+tc.name, func(t *testing.T) {
+				h, args, token, before := way.start(t)
+				shortHoldTimes(t)
+				holdWatchTimes.First = time.Hour
+				personAtAMac(t, h)
+				t.Setenv("CI", "true")
+				waitingRows(h, keptRow)
+				if code := h.run(append(args, "sh", "-c", "echo out; exit "+strconv.Itoa(tc.exit))...); code != tc.exit {
+					t.Fatalf("exit %d, want the command's %d: %s", code, tc.exit, h.stderr)
+				}
+				want := before
+				if tc.asks > 0 {
+					want += keptWaitsLine + heldLinkLine
+				}
+				if h.stdout.String() != "out\n" || h.stderr.String() != want || len(h.opened) != 0 {
+					t.Fatalf("stdout %q\nstderr:\n%s\nopened %q", h.stdout, h.stderr, h.opened)
+				}
+				asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals")
+				if len(asks) != tc.asks || tc.asks > 0 && asks[0].Auth != "Bearer "+token {
+					t.Fatalf("asks = %+v, want %d", asks, tc.asks)
+				}
+				h.mustNotContain(token)
+			})
+		}
+	}
+}
+
+// With a sign-in the command's calls go through exec's forwarder. A
+// command that made no call through it is not asked for, even when it
+// failed: none of its calls can wait.
+func TestExecWithASignInAsksNothingForACommandThatCalledNothing(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
 	shortHoldTimes(t)
 	holdWatchTimes.First = time.Hour
-	h := newHarness(t)
-	personAtAMac(t, h)
-	t.Setenv("CI", "true")
 	waitingRows(h, keptRow)
-	if code := h.run("exec", "--no-ca", "--", "sh", "-c", "echo out; exit 22"); code != 22 {
-		t.Fatalf("exit %d, want the command's 22: %s", code, h.stderr)
+	for _, exit := range []int{0, 22} {
+		if code := h.run("exec", "--no-ca", "--vault", "team", "--", "sh", "-c", "exit "+strconv.Itoa(exit)); code != exit {
+			t.Fatalf("exit %d, want %d: %s", code, exit, h.stderr)
+		}
+		if strings.Contains(h.stderr.String(), "onecli approvals wait") {
+			t.Fatalf("stderr:\n%s", h.stderr)
+		}
 	}
-	if h.stdout.String() != "out\n" || h.stderr.String() != keptWaitsLine+heldLinkLine || len(h.opened) != 0 {
-		t.Fatalf("stdout %q\nstderr:\n%s\nopened %q", h.stdout, h.stderr, h.opened)
+	if asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals"); len(asks) != 0 {
+		t.Fatalf("asks = %+v, want none", asks)
 	}
-	if asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals"); len(asks) != 1 || asks[0].Auth != "Bearer "+testToken {
-		t.Fatalf("asks = %+v", asks)
-	}
-	h.mustNotContain(testToken)
 }
 
 // In the address form exec's forwarder reads every answer of the command.
 // So it asks what waits only when the gateway said, in an answer's head,
-// that a call needs approval: a command whose calls all went through asks
-// nothing.
+// that a call needs approval, here after a curl that exits 0 on its 403.
+// A command whose calls all went through asks nothing, even when it
+// failed.
 func TestExecInTheAddressFormAsksOnlyAfterACallThatNeedsApproval(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, stderr string
 		asks               int
 	}{
 		{"a call that needs approval", "/v1/refunds", addressFormNote + "\n" + keptWaitsLine + heldLinkLine, 1},
-		{"calls the gateway let through", "/v1/items", addressFormNote + "\n", 0},
+		{"calls the gateway let through", "/v1/items; exit 22", addressFormNote + "\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionHome(t)
@@ -1326,7 +1403,7 @@ func TestExecInTheAddressFormAsksOnlyAfterACallThatNeedsApproval(t *testing.T) {
 				})
 			}))
 			waitingRows(h, keptRow)
-			h.ok("exec", "--", "sh", "-c", `curl -s -o /dev/null http://api.example.com`+tc.path)
+			h.run("exec", "--", "sh", "-c", `curl -s -o /dev/null http://api.example.com`+tc.path)
 			if got := h.stderr.String(); got != tc.stderr {
 				t.Fatalf("stderr:\n%s\nwant:\n%s", got, tc.stderr)
 			}
@@ -1402,8 +1479,9 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Your person answers on a page of its own: the `url` of\n  `approval_pending`, which is the `approve_url` that `onecli status` and\n  `onecli approvals` print",
-		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run, and opens the\n  page in your person's browser when it runs on their computer.",
+		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run, and opens the\n  page in your person's browser when it runs on their computer. It looks",
 		"Before a\n  call you know will need approval, still tell them in one line what it\n  does.",
+		"It looks\n  only after a command that exits non-zero: after one that exits 0 it does\n  not look, and if a service answered 403 `approval_pending` anyway,\n  `onecli approvals` lists what waits.",
 		"A call sent another way opens nothing: show\n  them the link, as a bare URL on its own line",
 		"A message in the chat is never an approval.",
 		// What agents are told about a kept call, point by point.
@@ -1428,7 +1506,8 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	h := newHarness(t)
 	h.ok("exec", "--help")
 	for _, want := range []string{"says on stderr each kept call of this session\nthat waits", "'onecli approvals wait <id>'",
-		"says on stderr each call the\ngateway holds", "a command that called nothing costs no call", "config set browser off", config.BrowserVar + "=off"} {
+		"says on stderr each call the\ngateway holds", "It looks only after a command that exits non-zero: one that exits 0 costs\nno call.",
+		"'onecli approvals' lists what waits", "config set browser off", config.BrowserVar + "=off"} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)
 		}

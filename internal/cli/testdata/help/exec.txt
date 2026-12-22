@@ -29,8 +29,11 @@ A call that needs your person's approval is answered at once with 403
 approval_pending: OneCLI kept it, and sends it when they approve. So when
 the command ended, onecli says on stderr each kept call of this session
 that waits, with the 'onecli approvals wait <id>' that gets its answer,
-and the page where they answer. It asks OneCLI what waits only when a
-call may: a command that called nothing costs no call.
+and the page where they answer.
+
+It looks only after a command that exits non-zero: one that exits 0 costs
+no call. If a service answered 403 approval_pending and the command still
+exited 0, 'onecli approvals' lists what waits.
 
 A call that cannot be kept (a body over 1 MiB, git, a model provider, an
 answer that carries a secret, Postgres) is held on its open connection
