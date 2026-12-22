@@ -31,8 +31,9 @@ irm https://onecli.sh/cli/install.ps1 | iex
 There, onecli signs you in, manages your vaults and agent sessions, and runs
 one command through the gateway with `onecli exec`. `onecli run` and
 `onecli connect` do not work on Windows itself yet: for those, use WSL.
-PowerShell's own `Invoke-WebRequest` does not trust the gateway's
-certificate: use `curl.exe`.
+Use `curl.exe` there, not PowerShell's own `Invoke-WebRequest`: Windows
+PowerShell 5.1 sends its call past the gateway, with no key added, and
+PowerShell 7 does not trust the gateway's certificate.
 
 Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli/releases),
 or build it:
