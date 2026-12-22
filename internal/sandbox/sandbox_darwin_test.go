@@ -143,15 +143,20 @@ func TestSampleCarveOutFollowsDeny(t *testing.T) {
 	profile := profileFor("/Users/probe", "", 4242)
 	deny := strings.Index(profile, `(deny file-write* (regex #"/\.git/hooks/"))`)
 	allow := strings.Index(profile, `(allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))`)
+	later := strings.Index(profile, `(subpath "/Users/probe/.zshrc")`)
 	hidden := strings.Index(profile, "(deny file-read* file-write*\n")
-	if deny < 0 || allow < 0 || hidden < 0 {
-		t.Fatalf("rules not found (deny=%d allow=%d hidden=%d)", deny, allow, hidden)
+	if deny < 0 || allow < 0 || later < 0 || hidden < 0 {
+		t.Fatalf("rules not found (deny=%d allow=%d later=%d hidden=%d)", deny, allow, later, hidden)
 	}
 	if allow < deny {
 		t.Error("the .sample allow must come AFTER the hooks deny, or git clone breaks")
 	}
-	if hidden < allow {
-		t.Error("the .sample allow must come BEFORE the hidden folders, or it opens a file in one")
+	if later < allow || hidden < allow {
+		t.Error("the .sample allow must come BEFORE the files that run later and the hidden folders, or it opens one that a link leads to")
+	}
+	// The probe starts in no repository. A deny with no path is one of every path.
+	if strings.Contains(profile, "(deny file-write*)") || strings.Contains(profile, "(deny file-write-unlink file-write-create)") {
+		t.Error("a deny names no path")
 	}
 }
 
@@ -370,24 +375,33 @@ func TestProfileFollowsARelativeVariable(t *testing.T) {
 }
 
 // An agent may write a sample hook, which git never runs. One that is a link
-// must not have the next run deny the folder it leads to.
+// must not have the next run deny the folder it leads to. A hidden folder is
+// followed wherever it is, also in one.
 func TestProfileLeavesWhereASampleHookLeads(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	hooks := filepath.Join(base, "repo", ".git", "hooks")
-	if err := os.MkdirAll(hooks, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(hooks, "keys.sample"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"a.sample", "pre-commit"} {
-		if err := os.Symlink(filepath.Join(base, "to-"+name), filepath.Join(hooks, name)); err != nil {
+	for link, to := range map[string]string{
+		filepath.Join(hooks, "a.sample"):                "to-sample",
+		filepath.Join(hooks, "pre-commit"):              "to-hook",
+		filepath.Join(hooks, "keys.sample", "key"):      "to-key",
+		filepath.Join(hooks, "keys.sample", "b.sample"): "to-other-key",
+		filepath.Join(base, ".ssh"):                     "repo/.git/hooks/keys.sample",
+	} {
+		if err := os.Symlink(filepath.Join(base, to), link); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := profileFor(base, filepath.Join(base, "repo"), 1)
-	if !strings.Contains(got, "/to-pre-commit") || strings.Contains(got, "/to-a.sample") {
-		t.Error("want where the hook leads denied, and not where the sample does")
+	for to, want := range map[string]bool{"to-sample": false, "to-hook": true, "to-key": true, "to-other-key": true} {
+		if denied := strings.Contains(got, `(subpath "`+base+"/"+to+`")`); denied != want {
+			t.Errorf("%s: denied %v, want %v", to, denied, want)
+		}
 	}
 }
 

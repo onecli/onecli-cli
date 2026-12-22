@@ -60,10 +60,10 @@ import (
 // launch-on-boot and run-on-next-shell surfaces closes the escape while
 // leaving normal work untouched.
 //
-// {{RUNS_LATER}} is the rules for runsLater, and {{HIDDEN}} those for
-// HiddenFolders. profileFor renders both with full paths: Seatbelt performs
-// no $HOME expansion, so an unexpanded one would load cleanly and match
-// nothing: the same silent-no-op shape as the docker.sock bug.
+// {{GIT_HOOKS}} is the rules for gitHooks, {{RUNS_LATER}} those for runsLater
+// and {{HIDDEN}} those for HiddenFolders. profileFor renders them with full
+// paths: Seatbelt performs no $HOME expansion, so an unexpanded one would load
+// cleanly and match nothing: the same silent-no-op shape as the docker.sock bug.
 //
 // {{PORT}} is the loopback forwarder's port, and scoping the allow to it
 // is load-bearing, not tidiness. Seatbelt's `(remote ip "localhost:*")`
@@ -140,6 +140,8 @@ const seatbeltProfileTemplate = `(version 1)
 ; be for every repo: Seatbelt has one operation for renaming a folder and
 ; for removing it, so the deny would break 'rm -rf' of any clone.
 (deny file-write* (regex #"/\.git/hooks/"))
+{{GIT_HOOKS}}
+(allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))
 
 ; Deferred egress: what runs, or is read for a command, outside this sandbox
 ; later (runsLater). A write-deny matches a path too, so each is named where
@@ -150,7 +152,6 @@ const seatbeltProfileTemplate = `(version 1)
 {{RUNS_LATER}}
 ; A git config in another .config than this run's environment names.
 (deny file-write* (regex #"/\.config/git/config$"))
-(allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))
 
 ; Credential staging: the payload an exfil attempt is after. Egress is
 ; already governed, but denying the read removes the reward for finding a
@@ -198,9 +199,12 @@ var runsLater = []string{
 // definition: two copies of a security policy is how the docker.sock rule
 // stayed broken while a text assertion passed.
 func profileFor(home, dir string, forwarderPort uint16) string {
-	later, laterKept := locate(slices.Concat(inHome(home, runsLater), moved(dir), gitHooks(dir)))
-	hidden, hiddenKept := locate(inHome(home, HiddenFolders()))
+	hooks, hooksKept := locate(gitHooks(dir), sampleHook)
+	later, laterKept := locate(slices.Concat(inHome(home, runsLater), moved(dir)), nil)
+	hidden, hiddenKept := locate(inHome(home, HiddenFolders()), nil)
 	return strings.NewReplacer(
+		"{{GIT_HOOKS}}", denyRule("file-write*", "subpath", hooks)+"\n"+
+			denyRule("file-write-unlink file-write-create", "literal", hooksKept),
 		"{{RUNS_LATER}}", denyRule("file-write*", "subpath", later)+"\n"+
 			denyRule("file-write-unlink file-write-create", "literal", laterKept),
 		"{{HIDDEN}}", denyRule("file-read* file-write*", "subpath", hidden)+"\n"+
@@ -320,8 +324,9 @@ func isFolder(path string) bool {
 // and every folder above. Seatbelt matches the real path of a file, so a rule
 // on the path of a symlink would load cleanly and match nothing. A symlink in
 // one of the folders, such as a ~/.ssh/config that leads to a dotfiles repo, is
-// one more path, and so is one in a folder that leads to.
-func locate(paths []string) (real, kept []string) {
+// one more path, and so is one in a folder that leads to. It leaves out the
+// symlinks that match except, when there is one.
+func locate(paths []string, except *regexp.Regexp) (real, kept []string) {
 	for todo := slices.Clone(paths); len(todo) > 0; todo = todo[1:] {
 		links, end := follow(todo[0])
 		kept = append(kept, links...)
@@ -337,24 +342,25 @@ func locate(paths []string) (real, kept []string) {
 			continue
 		}
 		real = append(real, end)
-		todo = append(todo, linksIn(end)...)
+		todo = append(todo, linksIn(end, except)...)
 	}
 	return real, kept
 }
 
-// sampleHook is what the profile lets an agent write in a hooks folder.
+// sampleHook is what the profile lets an agent write in a hooks folder. It could
+// make one a link to a folder of the person's, and a next run that followed it
+// would deny writes there.
 var sampleHook = regexp.MustCompile(`/\.git/hooks/[^/]*\.sample$`)
 
-// linksIn is the symlinks in a folder, at any depth. What cannot be read has
-// none, and a sample hook does not count: an agent could make one a link to a
-// folder of the person's, and the next run would deny that.
-func linksIn(folder string) []string {
+// linksIn is the symlinks in a folder, at any depth, but for what matches
+// except. What cannot be read has none.
+func linksIn(folder string, except *regexp.Regexp) []string {
 	var links []string
 	_ = filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return nil
-		case sampleHook.MatchString(path):
+		case except != nil && except.MatchString(path):
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -366,8 +372,12 @@ func linksIn(folder string) []string {
 	return links
 }
 
-// denyRule renders one deny of the operations on the paths, each named once.
+// denyRule renders one deny of the operations on the paths, each named once. A
+// deny that names none would hold for every path, so there is no rule then.
 func denyRule(operations, match string, paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
 	slices.Sort(paths)
 	rule := "(deny " + operations
 	for _, path := range slices.Compact(paths) {
@@ -451,7 +461,7 @@ func materialize(forwarderPort uint16) (string, error) {
 	// The agent cannot make a folder the profile keeps in place, and its tools
 	// need some that may be missing, such as ~/.config.
 	start, _ := os.Getwd()
-	_, kept := locate(slices.Concat(inHome(home, runsLater), moved(start)))
+	_, kept := locate(slices.Concat(inHome(home, runsLater), moved(start)), nil)
 	for _, folder := range kept {
 		_ = os.MkdirAll(folder, 0o700)
 	}
