@@ -51,20 +51,19 @@ func TestProfileShape(t *testing.T) {
 		// inside an enforced session.
 		`(deny file-write* (literal "/Users/probe/.onecli/enforce-wrap.sb"))`,
 		`(deny file-write* (literal "/Users/probe/.onecli/enforce-sandbox-settings.json"))`,
-		`(deny file-read* (subpath "/Users/probe/.ssh"))`,
-		// The person's key and their sign-in's session tokens.
-		`(deny file-read* (subpath "/Users/probe/.onecli/credentials"))`,
-		`(deny file-read* (subpath "/Users/probe/.onecli/credentials-dev"))`,
-		// Moving a hidden folder, or any folder above it, would carry it out
-		// from under the read-deny.
-		"(deny file-write-unlink\n" +
-			`  (literal "/Users/probe/.onecli")` + "\n" +
-			`  (literal "/Users/probe")` + "\n" +
-			`  (literal "/Users"))`,
-		`(deny file-write-unlink (subpath "/Users/probe/.ssh"))`,
-		`(deny file-write-unlink (subpath "/Users/probe/.aws"))`,
-		`(deny file-write-unlink (subpath "/Users/probe/.onecli/credentials"))`,
-		`(deny file-write-unlink (subpath "/Users/probe/.onecli/credentials-dev"))`,
+		// SSH and AWS keys, the person's OneCLI key and their sign-in's
+		// session tokens: not readable, and not movable to a path where they
+		// would be.
+		`(deny file-read* file-write-unlink
+  (subpath "/Users/probe/.aws")
+  (subpath "/Users/probe/.onecli/credentials")
+  (subpath "/Users/probe/.onecli/credentials-dev")
+  (subpath "/Users/probe/.ssh"))`,
+		// Moving or cloning a folder above one would carry it along.
+		`(deny file-write-unlink file-clone
+  (literal "/Users")
+  (literal "/Users/probe")
+  (literal "/Users/probe/.onecli"))`,
 	} {
 		if !strings.Contains(profile, want) {
 			t.Errorf("profile missing %q", want)
@@ -144,8 +143,8 @@ func TestMaterializeWritesRenderedProfile(t *testing.T) {
 	// The template must be MATERIALIZED: Seatbelt does no $HOME expansion,
 	// so a leaked placeholder would load cleanly and match nothing: the
 	// same silent-no-op shape as the docker.sock bug.
-	if strings.Contains(string(data), "{{HOME}}") {
-		t.Error("profile still contains an unexpanded {{HOME}} placeholder")
+	if strings.Contains(string(data), "{{") {
+		t.Error("profile still contains an unexpanded {{...}} placeholder")
 	}
 	if filepath.Base(filepath.Dir(path)) != ".onecli" {
 		t.Errorf("profile should live under ~/.onecli, got %s", path)
@@ -181,5 +180,31 @@ func TestProfileUsesTheRealPathOfASymlinkedHome(t *testing.T) {
 	got := profileFor(link, 1)
 	if !strings.Contains(got, `(subpath "`+target+`/.onecli/credentials")`) || strings.Contains(got, link+"/") {
 		t.Fatalf("the profile names the link, not the folder:\n%s", got)
+	}
+}
+
+// A hidden folder that does not exist yet is still named where it will be:
+// under the folder a linked ~/.onecli points to, not under the link.
+func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "dotfiles")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home, ".onecli")); err != nil {
+		t.Fatal(err)
+	}
+	got := profileFor(home, 1)
+	for _, want := range []string{
+		`(subpath "` + target + `/credentials-dev")`,
+		`(subpath "` + home + `/.onecli/credentials-dev")`,
+		`(literal "` + target + `")`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile missing %q", want)
+		}
 	}
 }

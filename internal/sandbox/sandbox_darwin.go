@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -60,6 +61,8 @@ import (
 // {{HOME}} is materialized by profileFor: Seatbelt performs no
 // $HOME expansion, so an unexpanded placeholder would load cleanly and
 // match nothing: the same silent-no-op shape as the docker.sock bug.
+//
+// {{HIDE}} is the rules for hiddenFolders, rendered by hideRules.
 //
 // {{PORT}} is the loopback forwarder's port, and scoping the allow to it
 // is load-bearing, not tidiness. Seatbelt's `(remote ip "localhost:*")`
@@ -153,37 +156,29 @@ const seatbeltProfileTemplate = `(version 1)
 ; Credential staging: the payload an exfil attempt is after. Egress is
 ; already governed, but denying the read removes the reward for finding a
 ; channel we missed.
-(deny file-read* (subpath "{{HOME}}/.ssh"))
-(deny file-read* (subpath "{{HOME}}/.aws"))
-
-; The person's OneCLI key and the sessions their sign-in started (with
-; their tokens). The agent holds neither: the forwarders outside this
-; sandbox read them before it starts, and the agent's own onecli speaks
-; through the run's forwarder. Both folders, since ONECLI_ENV=dev picks
-; the second.
-(deny file-read* (subpath "{{HOME}}/.onecli/credentials"))
-(deny file-read* (subpath "{{HOME}}/.onecli/credentials-dev"))
-
-; A read-deny above matches a path, so moving a hidden folder (or a folder
-; above it) to a path the deny does not name would make it readable again:
-; 'mv ~/.onecli/credentials x && cat x/device-key' read the key before this.
-; Deny unlink (which is also rename's source) of each hidden folder and its
-; contents, and of every folder above one: ~/.onecli, the home folder, and
-; each folder above that. Most of those are not the user's to rename, but a
-; home such as ~/homes/work has a parent that is.
 ;
-; ~/.onecli is a literal, not a subpath: onecli replaces config.json there
-; by a temp file and a rename, which must keep working. Inside the hidden
-; folders such a replace is refused. onecli loses nothing by it: with the
-; read denied, it could not open its credentials folder in here before.
-(deny file-write-unlink
-  (literal "{{HOME}}/.onecli")
-  {{HOME_AND_ABOVE}})
-(deny file-write-unlink (subpath "{{HOME}}/.ssh"))
-(deny file-write-unlink (subpath "{{HOME}}/.aws"))
-(deny file-write-unlink (subpath "{{HOME}}/.onecli/credentials"))
-(deny file-write-unlink (subpath "{{HOME}}/.onecli/credentials-dev"))
+; A read-deny matches a path, so it holds only while the folder stays at
+; that path. 'mv ~/.onecli/credentials x && cat x/device-key' read the key
+; until these rules also denied:
+;   - unlink, which is also a rename's source, of each hidden folder, what
+;     is in it, and every folder above it;
+;   - a clone of a folder above one: clonefile copies a whole folder in one
+;     call, and Seatbelt checks the folder it names, not what is inside.
+;
+; The folders above are literals, not subpaths, so what else is in them can
+; still be replaced: onecli writes ~/.onecli/config.json by a temp file and
+; a rename. Inside a hidden folder such a replace is refused. onecli loses
+; nothing by it: with the read denied, it cannot open its credentials here.
+{{HIDE}}
 `
+
+// hiddenFolders are the folders in the home that the agent must not read:
+// SSH and AWS keys, and the person's OneCLI key with the sessions their
+// sign-in started (and their tokens). The agent needs none of them: the
+// forwarders outside this sandbox read the OneCLI ones before it starts, and
+// the agent's own onecli speaks through the run's forwarder. Two OneCLI
+// folders, since ONECLI_ENV=dev picks the second.
+var hiddenFolders = []string{".ssh", ".aws", ".onecli/credentials", ".onecli/credentials-dev"}
 
 // profileFor renders the profile for a home directory. Exported through
 // Profile()/Materialize() so the audit and the enforced run share one
@@ -194,23 +189,61 @@ const seatbeltProfileTemplate = `(version 1)
 // symlink is written as the folder it points to: with the link's own
 // path every {{HOME}} rule would load cleanly and match nothing.
 func profileFor(home string, forwarderPort uint16) string {
-	if real, err := filepath.EvalSymlinks(home); err == nil {
-		home = real
-	}
-	out := strings.ReplaceAll(seatbeltProfileTemplate, "{{HOME_AND_ABOVE}}", homeAndAbove(home))
-	out = strings.ReplaceAll(out, "{{HOME}}", home)
-	return strings.ReplaceAll(out, "{{PORT}}", strconv.Itoa(int(forwarderPort)))
+	home = realPath(filepath.Clean(home))
+	return strings.NewReplacer(
+		"{{HOME}}", profileEscaper.Replace(home),
+		"{{HIDE}}", hideRules(home),
+		"{{PORT}}", strconv.Itoa(int(forwarderPort)),
+	).Replace(seatbeltProfileTemplate)
 }
 
-// homeAndAbove names the home folder and every folder above it, as the
-// literals of one rule. The root is left out: nothing can rename it.
-func homeAndAbove(home string) string {
-	var literals []string
-	for dir := filepath.Clean(home); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		literals = append(literals, `(literal "`+dir+`")`)
+// hideRules renders the rules that keep hiddenFolders unreadable and in
+// place. A folder that is a symlink, or sits under one, is named twice: by
+// the path its files really have, and by the link's own path, so the link
+// cannot be pointed elsewhere for the next run to follow.
+func hideRules(home string) string {
+	var hidden, above []string
+	for _, folder := range hiddenFolders {
+		named := filepath.Join(home, folder)
+		for _, path := range []string{named, realPath(named)} {
+			hidden = append(hidden, path)
+			// Up to the root, which nothing can rename or clone.
+			for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+				above = append(above, dir)
+			}
+		}
 	}
-	return strings.Join(literals, "\n  ")
+	return denyRule("file-read* file-write-unlink", "subpath", hidden) + "\n" +
+		denyRule("file-write-unlink file-clone", "literal", above)
 }
+
+// denyRule renders one deny of the operations on the paths, each named once.
+func denyRule(operations, match string, paths []string) string {
+	slices.Sort(paths)
+	rule := "(deny " + operations
+	for _, path := range slices.Compact(paths) {
+		rule += "\n  (" + match + ` "` + profileEscaper.Replace(path) + `")`
+	}
+	return rule + ")"
+}
+
+// realPath follows the symlinks in path for as much of it as exists: a
+// hidden folder may be created after the profile is written.
+func realPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	dir := filepath.Dir(path)
+	if dir == path {
+		return path
+	}
+	return filepath.Join(realPath(dir), filepath.Base(path))
+}
+
+// profileEscaper makes a path safe inside a string of the profile. A symlink
+// can lead to a folder with any name, and a quote in one must not end the
+// string and add a rule of its own.
+var profileEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
 
 // sandboxExecPath is where macOS ships sandbox-exec. A fixed path, not
 // LookPath: a PATH-shadowed sandbox-exec must never become the

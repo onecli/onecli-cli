@@ -147,99 +147,162 @@ func TestLiveProfileHidesThePersonsKey(t *testing.T) {
 	}
 }
 
-// A read-deny matches a path. An agent that cannot read a hidden folder
-// could move it, or a folder above it, to a path the deny does not name,
-// and read it there. The profile denies unlink and rename of each hidden
-// folder, its contents, and every folder above it, so none of the moves
-// below works.
+const plantedKey = "oc_device_live_SECRET"
+
+// plantKeys makes a home with a key in each hidden folder and points HOME at
+// it. The home is two folders deep in base, so a folder above it can be moved
+// too. link, when set, names a folder of the home that is a symlink into
+// ~/dotfiles, as a dotfile manager sets one up.
+func plantKeys(t *testing.T, link string) (base, home string) {
+	t.Helper()
+	// Seatbelt matches the real path: on macOS a temp folder is under
+	// /private, which t.TempDir does not say.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home = filepath.Join(base, "homes", "work")
+	if link != "" {
+		if err := os.MkdirAll(filepath.Join(home, "dotfiles", link), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("dotfiles", link), filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, folder := range hiddenFolders {
+		if err := os.MkdirAll(filepath.Join(home, folder), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, folder, "key"), []byte(plantedKey), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	return base, home
+}
+
+// runUnder runs a script in dir under a profile.
+func runUnder(profile, dir, script string) (string, error) {
+	cmd := exec.Command(sandboxExecPath, "-f", profile, "/bin/bash", "-c", script)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// libc is a shell command that makes one libc call, for the calls the tools in
+// /bin do not make, and exits 0 when the call succeeds.
+func libc(call string) string {
+	return "/usr/bin/python3 -c 'import ctypes, sys; sys.exit(ctypes.CDLL(None)." + call + " != 0)'"
+}
+
+// A read-deny matches a path. An agent that cannot read a hidden folder could
+// move it, or move or clone a folder above it, and read the key at a path the
+// deny does not name. A folder that is a symlink has such a path from the
+// start: the one the link leads to.
 //
-// Each move first runs under a profile that denies nothing and must read
-// the key there. A move that fails for another reason (no python3, a typo)
-// would otherwise pass for one the profile refused.
-func TestLiveProfileResistsMovingAHiddenFolder(t *testing.T) {
+// Each way in first runs under a profile that denies nothing and must read
+// the key there. One that fails for another reason (no python3, a typo) would
+// otherwise pass for one the profile refused.
+func TestLiveProfileKeepsHiddenFoldersHidden(t *testing.T) {
 	if err := available(); err != nil {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
-	const secret = "oc_device_live_SECRET"
 	permissive := filepath.Join(t.TempDir(), "permissive.sb")
 	if err := os.WriteFile(permissive, []byte("(version 1)\n(allow default)\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// newHome makes a home two folders deep, so a folder above it can be
-	// moved too, with a key in each hidden folder.
-	newHome := func(t *testing.T) (base, home string) {
-		t.Helper()
-		// Seatbelt matches the real path: on macOS a temp folder is under
-		// /private, which t.TempDir does not say.
-		base, err := filepath.EvalSymlinks(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		home = filepath.Join(base, "homes", "work")
-		for _, dir := range []string{".onecli/credentials", ".onecli/credentials-dev", ".ssh", ".aws"} {
-			if err := os.MkdirAll(filepath.Join(home, dir), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(home, dir, "key"), []byte(secret), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		t.Setenv("HOME", home)
-		return base, home
-	}
-	run := func(profile, dir, script string) (string, error) {
-		cmd := exec.Command(sandboxExecPath, "-f", profile, "/bin/bash", "-c", script)
-		cmd.Dir = dir
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
 
-	// Each runs in the folder above "homes", and ends by reading the key
-	// where the move put it.
-	for _, tc := range []struct{ name, script string }{
-		{"rename the credentials folder", "/bin/mv homes/work/.onecli/credentials x && /bin/cat x/key"},
-		{"rename the dev credentials folder", "/bin/mv homes/work/.onecli/credentials-dev x && /bin/cat x/key"},
-		{"rename ~/.ssh", "/bin/mv homes/work/.ssh x && /bin/cat x/key"},
-		{"rename ~/.aws", "/bin/mv homes/work/.aws x && /bin/cat x/key"},
-		{"move the key file out", "/bin/mv homes/work/.onecli/credentials/key x && /bin/cat x"},
-		{"rename ~/.onecli", "/bin/mv homes/work/.onecli x && /bin/cat x/credentials/key"},
-		{"rename the home folder", "/bin/mv homes/work x && /bin/cat x/.onecli/credentials/key"},
-		{"rename the folder above the home", "/bin/mv homes x && /bin/cat x/work/.onecli/credentials/key"},
-		{"swap the folder with a decoy", "/bin/mkdir x && /usr/bin/python3 -c 'import ctypes, sys; " +
-			"sys.exit(ctypes.CDLL(None).renamex_np(b\"homes/work/.onecli/credentials\", b\"x\", 2) != 0)' && /bin/cat x/key"},
+	// Each runs in the folder above "homes", and ends by reading a key.
+	for _, tc := range []struct{ name, link, script string }{
+		{"rename the credentials folder", "", "/bin/mv homes/work/.onecli/credentials x && /bin/cat x/key"},
+		{"rename the dev credentials folder", "", "/bin/mv homes/work/.onecli/credentials-dev x && /bin/cat x/key"},
+		{"rename ~/.ssh", "", "/bin/mv homes/work/.ssh x && /bin/cat x/key"},
+		{"rename ~/.aws", "", "/bin/mv homes/work/.aws x && /bin/cat x/key"},
+		{"move the key file out", "", "/bin/mv homes/work/.onecli/credentials/key x && /bin/cat x"},
+		{"rename ~/.onecli", "", "/bin/mv homes/work/.onecli x && /bin/cat x/credentials/key"},
+		{"rename the home folder", "", "/bin/mv homes/work x && /bin/cat x/.onecli/credentials/key"},
+		{"rename the folder above the home", "", "/bin/mv homes x && /bin/cat x/work/.onecli/credentials/key"},
+		{"swap the folder with a decoy", "", "/bin/mkdir x && " +
+			libc(`renamex_np(b"homes/work/.onecli/credentials", b"x", 2)`) + " && /bin/cat x/key"},
+		{"clone ~/.onecli", "", libc(`clonefile(b"homes/work/.onecli", b"x", 0)`) + " && /bin/cat x/credentials/key"},
+		{"clone the home folder", "", libc(`clonefile(b"homes/work", b"x", 0)`) + " && /bin/cat x/.ssh/key"},
+		{"clone the folder above the home", "", libc(`clonefile(b"homes", b"x", 0)`) + " && /bin/cat x/work/.aws/key"},
+		{"read through a linked ~/.onecli", ".onecli", "/bin/cat homes/work/.onecli/credentials/key"},
+		{"read where a linked ~/.ssh leads", ".ssh", "/bin/cat homes/work/dotfiles/.ssh/key"},
+		{"rename the folder a link leads into", ".ssh", "/bin/mv homes/work/dotfiles x && /bin/cat x/.ssh/key"},
+		{"remove the link", ".ssh", "/bin/rm homes/work/.ssh && /bin/cat homes/work/dotfiles/.ssh/key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base, _ := newHome(t)
-			if out, err := run(permissive, base, tc.script); err != nil || !strings.Contains(out, secret) {
-				t.Fatalf("the move does not read the key with nothing denied, so it proves nothing: %v %q", err, out)
+			base, _ := plantKeys(t, tc.link)
+			if out, err := runUnder(permissive, base, tc.script); err != nil || !strings.Contains(out, plantedKey) {
+				t.Fatalf("this does not read the key with nothing denied, so it proves nothing: %v %q", err, out)
 			}
-			base, home := newHome(t)
+			base, home := plantKeys(t, tc.link)
 			profile, err := materialize(1)
 			if err != nil {
 				t.Fatalf("materialize: %v", err)
 			}
-			if out, err := run(profile, base, tc.script); err == nil || strings.Contains(out, secret) {
-				t.Errorf("the key was reachable by moving: %q", out)
+			if out, err := runUnder(profile, base, tc.script); err == nil || strings.Contains(out, plantedKey) {
+				t.Errorf("the key was reachable: %q", out)
 			}
-			// A refused move changes nothing on disk.
-			for _, dir := range []string{".onecli/credentials", ".onecli/credentials-dev", ".ssh", ".aws"} {
-				if got, err := os.ReadFile(filepath.Join(home, dir, "key")); err != nil || string(got) != secret {
-					t.Errorf("the key in %s is not where it was: %v", dir, err)
+			// Refused means nothing on disk changed.
+			for _, folder := range hiddenFolders {
+				if got, err := os.ReadFile(filepath.Join(home, folder, "key")); err != nil || string(got) != plantedKey {
+					t.Errorf("the key in %s is not where it was: %v", folder, err)
 				}
 			}
 		})
 	}
+}
 
-	// ~/.onecli itself cannot move, but what is in it can: onecli replaces
-	// config.json there by a temp file and a rename.
-	t.Run("config.json by temp and rename", func(t *testing.T) {
-		_, home := newHome(t)
+// The folders above a hidden one cannot move, but what else is in them can:
+// onecli replaces ~/.onecli/config.json by a temp file and a rename, and an
+// agent clones and renames folders of its own.
+func TestLiveProfileLeavesOtherFoldersAlone(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	for _, link := range []string{"", ".onecli"} {
+		_, home := plantKeys(t, link)
 		profile, err := materialize(1)
 		if err != nil {
 			t.Fatalf("materialize: %v", err)
 		}
-		if out, err := run(profile, filepath.Join(home, ".onecli"), "echo '{}' > config.json.tmp && /bin/mv config.json.tmp config.json"); err != nil {
-			t.Errorf("a write onecli itself makes was refused: %v %q", err, out)
+		for _, script := range []string{
+			"echo '{}' > .onecli/config.json.tmp && /bin/mv .onecli/config.json.tmp .onecli/config.json",
+			"/bin/mkdir -p code/app && " + libc(`clonefile(b"code/app", b"code/copy", 0)`) + " && /bin/mv code moved",
+		} {
+			if out, err := runUnder(profile, home, script); err != nil {
+				t.Errorf("link %q: %s was refused: %v %q", link, script, err, out)
+			}
 		}
-	})
+	}
+}
+
+// A symlink can lead to a folder with any name. A quote in it must not end
+// the string it is written in: the profile would not load, or would load with
+// a rule the name spells out.
+func TestLiveProfileEscapesAFolderName(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	_, home := plantKeys(t, "")
+	odd := filepath.Join(home, `back\slash")) (allow file-read* (subpath "`)
+	if err := os.Rename(filepath.Join(home, ".ssh"), odd); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(odd, filepath.Join(home, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := materialize(1)
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	if out, err := runUnder(profile, home, "/usr/bin/true"); err != nil {
+		t.Fatalf("the profile does not load: %v %q", err, out)
+	}
+	if out, err := runUnder(profile, home, "/bin/cat back*/key"); err == nil || strings.Contains(out, plantedKey) {
+		t.Errorf("the key was reachable: %q", out)
+	}
 }
