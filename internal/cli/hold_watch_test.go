@@ -1414,6 +1414,38 @@ func TestExecInTheAddressFormAsksOnlyAfterACallThatNeedsApproval(t *testing.T) {
 	}
 }
 
+// With a sign-in the command that collects an answer names the vault of
+// the command's session: the person's own --vault, else the id of the
+// vault that was picked, which a later command may pick otherwise.
+func TestExecWithASignInNamesTheVaultInTheCommandToRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		vault string
+	}{
+		{"the vault that was picked", nil, "vlt_1"},
+		{"the person's own --vault", []string{"--vault", "team"}, "team"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, s := sessionHarness(t, sessionVaults[:1])
+			shortHoldTimes(t)
+			holdWatchTimes.First = time.Hour
+			gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-OneCLI-Decision", localproxy.DecisionNeedsApproval)
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			t.Cleanup(gw.Close)
+			s.gateway = gw.Listener.Addr().String()
+			h.detect = addressWay
+			waitingRows(h, keptRow)
+			h.run(append(append([]string{"exec"}, tc.args...), "--", "curl", "-s", "http://api.example.com/v1/refunds")...)
+			if want := "onecli approvals wait " + testApprovalID + " --vault " + tc.vault + "\n"; !strings.Contains(h.stderr.String(), want) {
+				t.Fatalf("stderr lacks %q:\n%s", want, h.stderr)
+			}
+		})
+	}
+}
+
 // Against an API with no such route, exec says nothing and asks once.
 func TestExecIsQuietAgainstAnOlderAPI(t *testing.T) {
 	sessionHome(t)

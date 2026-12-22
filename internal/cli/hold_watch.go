@@ -162,7 +162,8 @@ func (c *callsSeen) mayWait(failed bool) bool {
 // to stderr, and returns what is called once the command ended, with
 // whether it failed: the watcher then asks one last time and says the
 // kept calls that wait, when seen gives a reason to (callsSeen.mayWait).
-// vault is the command's --vault. It never fails: a watcher that cannot
+// vault is the vault the command that collects an answer names
+// (execOptions.waitVault). It never fails: a watcher that cannot
 // ask says nothing.
 func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string, seen *callsSeen) (ended func(failed bool)) {
 	if ask == nil {

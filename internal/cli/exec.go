@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -39,6 +40,11 @@ type execOptions struct {
 	ServiceID string
 	Args      []string
 
+	// waitVault is the vault the `onecli approvals wait` of the notice
+	// names, so that it reaches the command's session: with a sign-in the
+	// person's own --vault, else the id of the vault that was picked. ""
+	// where the session is not a sign-in's: the wait finds it as exec did.
+	waitVault string
 	// held reads the calls of the command's session that wait for
 	// approval, for the notice on its stderr (see holdWatch). Each way of running
 	// sets its own. nil watches nothing.
@@ -361,6 +367,9 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	if err := o.checkService(ctx, client, sess.Token); err != nil {
 		return err
 	}
+	// A vault picked at the prompt, by this folder's .onecli.json or by
+	// ONECLI_VAULT may not be the one a later command picks.
+	o.waitVault = cmp.Or(o.Vault, sess.VaultID)
 	o.held = signInHeldAsk(src, client)
 	src.proxyUser = o.proxyUser()
 	src.warn = f.Streams.Err
@@ -571,7 +580,7 @@ func (o *execOptions) start(binary string, args, env []string) error {
 	}
 	err := cmd.Start()
 	if err == nil {
-		ended := o.f.watchHolds(o.held, cmd.Stderr, o.Vault, o.seen)
+		ended := o.f.watchHolds(o.held, cmd.Stderr, o.waitVault, o.seen)
 		err = cmd.Wait()
 		ended(err != nil)
 	}
