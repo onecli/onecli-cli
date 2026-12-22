@@ -237,6 +237,34 @@ func sameEnvName(a, b string) bool {
 	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
 }
 
+// oneNameEach is env with every variable once, for Windows, where names
+// that differ only in case are one variable. The last value wins, as it
+// does there. The name in capitals does too: a shell from Git tells the
+// two apart, and scripts read HTTPS_PROXY.
+func oneNameEach(env []string) []string {
+	at := make(map[string]int, len(env))
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" { // Windows keeps a folder per drive as "=C:=C:\..."
+			out = append(out, kv)
+			continue
+		}
+		upper := strings.ToUpper(name)
+		i, seen := at[upper]
+		if !seen {
+			at[upper] = len(out)
+			out = append(out, kv)
+			continue
+		}
+		if had, _, _ := strings.Cut(out[i], "="); had == upper {
+			name = had
+		}
+		out[i] = name + "=" + value
+	}
+	return out
+}
+
 // withCurlConfig is env with what the curl of Windows needs to trust the
 // bundle at caPath: it reads no variable for that, only its own config
 // file. Elsewhere, and with no bundle, env stays as it is.
@@ -564,6 +592,9 @@ func (o *execOptions) start(binary string, args, env []string) error {
 	cmd, err := childCommand(binary, args)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		env = oneNameEach(env)
 	}
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.f.Streams.In, o.f.Streams.Out, o.f.Streams.Err

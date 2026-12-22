@@ -37,6 +37,15 @@ jobs:
         env:
           ONECLI_TEST_SECOND_USER: "1"
 
+      # The security checks by name, so the log shows that none was skipped:
+      # text in an argument never runs, a second user cannot read a token, a
+      # command ends with onecli.
+      - name: Security checks
+        if: ${{ !cancelled() }}
+        run: go test -count=1 -v -run "TestCmdFileArgumentsDoNotRun|TestChildEndsWithItsParent|TestASecondUserCannotReadAToken|TestWithoutKeysIgnoresCase|TestAFolderOthersCanWriteIsRefused" ./internal/cli ./internal/ownerfs ./internal/config
+        env:
+          ONECLI_TEST_SECOND_USER: "1"
+
       # The two steps below run also when a test above failed: they say
       # whether `onecli exec` itself works. Each test starts onecli with no
       # shell, from PowerShell 5.1 and from PowerShell 7.

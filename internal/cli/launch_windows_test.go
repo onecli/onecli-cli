@@ -50,6 +50,9 @@ func TestCmdFileArgumentsDoNotRun(t *testing.T) {
 	t.Run("node", func(t *testing.T) {
 		node, err := exec.LookPath("node")
 		if err != nil {
+			if os.Getenv("CI") != "" {
+				t.Fatal("no node here")
+			}
 			t.Skip("no node here")
 		}
 		script := filepath.Join(t.TempDir(), "args.js")

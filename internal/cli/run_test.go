@@ -578,6 +578,10 @@ func TestVscodeSettingsPath(t *testing.T) {
 		if !strings.Contains(path, ".config/TestApp") {
 			t.Errorf("linux path %q missing .config/TestApp", path)
 		}
+	case "windows":
+		if !strings.Contains(path, `\AppData\Roaming\TestApp\`) {
+			t.Errorf("windows path %q missing AppData\\Roaming\\TestApp", path)
+		}
 	default:
 		if path != "" {
 			t.Errorf("unsupported OS should return empty, got %q", path)
@@ -678,6 +682,9 @@ func TestMergeVSCodeProxySettings_TerminalEnv(t *testing.T) {
 	termKey := "terminal.integrated.env.osx"
 	if runtime.GOOS == "linux" {
 		termKey = "terminal.integrated.env.linux"
+	}
+	if runtime.GOOS == "windows" {
+		termKey = "terminal.integrated.env.windows"
 	}
 	termObj, ok := got[termKey].(map[string]any)
 	if !ok {
@@ -980,6 +987,9 @@ func TestAGatewayLearnedFromTheServerFollowsTheRule(t *testing.T) {
 // reached as localhost here, so the host written must be localhost: a
 // caller that passes no API falls back to 127.0.0.1 and fails this.
 func TestEachCallerGivesTheRuleTheAPIItCalled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("localhost is not in the hosts file there, so the tests' own guard refuses to look it up")
+	}
 	const served, want = "host.docker.internal:10255", "localhost:10255"
 	me := func(h *harness) {
 		h.api.on("GET /v2/agent-sessions/me", func(w http.ResponseWriter, _ *http.Request) {

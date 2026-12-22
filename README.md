@@ -28,9 +28,11 @@ On Windows, in PowerShell (no administrator rights needed):
 irm https://onecli.sh/cli/install.ps1 | iex
 ```
 
-There, onecli signs you in and manages your vaults and agent sessions. It
-cannot yet connect an agent that runs on Windows itself: run that agent in
-WSL.
+There, onecli signs you in, manages your vaults and agent sessions, and runs
+one command through the gateway with `onecli exec`. `onecli run` and
+`onecli connect` do not work on Windows itself yet: for those, use WSL.
+PowerShell's own `Invoke-WebRequest` does not trust the gateway's
+certificate: use `curl.exe`.
 
 Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli/releases),
 or build it:

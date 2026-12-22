@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -362,6 +363,9 @@ func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
 				{"GIT_CONFIG_KEY_4", "url.https://gist.github.com/.insteadOf"},
 				{"GIT_CONFIG_VALUE_4", "ssh://git@gist.github.com/"},
 				{"GIT_CONFIG_COUNT", "5"},
+			}
+			if runtime.GOOS == "windows" { // two more, for git with Windows' own TLS
+				want[len(want)-1][1] = "7"
 			}
 			for _, kv := range want {
 				var got []string

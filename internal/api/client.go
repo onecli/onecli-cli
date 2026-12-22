@@ -24,7 +24,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
@@ -263,7 +262,7 @@ func (c *Client) networkError(err error) error {
 	if redirect, ok := errors.AsType[*RedirectError](err); ok {
 		return redirect
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	if errors.Is(err, errRefused) {
 		return fmt.Errorf("could not connect to the OneCLI API at %s: is it running?", host)
 	}
 	if os.IsTimeout(err) {

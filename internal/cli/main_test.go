@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -56,6 +57,9 @@ func TestTestsCannotResolveTheRealHome(t *testing.T) {
 		dir, err := read()
 		if err != nil {
 			t.Fatalf("%s folder: %v", name, err)
+		}
+		if runtime.GOOS == "windows" && strings.HasPrefix(dir, tempHome) {
+			continue // the temp folder, and so the throwaway home, is inside the real one there
 		}
 		if dir == realHome || strings.HasPrefix(dir, realHome+string(os.PathSeparator)) {
 			t.Errorf("the %s folder is %s, inside the real home", name, dir)

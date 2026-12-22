@@ -69,7 +69,7 @@ func TestSessionVaultResolutionOrder(t *testing.T) {
 			if strings.Contains(h.stderr.String(), ", named by .onecli.json in ") != fromFile {
 				t.Fatalf("stderr %q, named by a folder's file: %v", h.stderr, fromFile)
 			}
-			if fromFile && (strings.Contains(h.stderr.String(), filepath.Join("a", "b")) || !strings.Contains(h.stderr.String(), "Using vault Production, named by .onecli.json in "+string(filepath.Separator))) {
+			if fromFile && (strings.Contains(h.stderr.String(), filepath.Join("a", "b")) || !strings.Contains(h.stderr.String(), "Using vault Production, named by .onecli.json in "+filepath.VolumeName(os.TempDir())+string(filepath.Separator))) {
 				t.Fatalf("stderr %q does not name the folder the file is in", h.stderr)
 			}
 		})
