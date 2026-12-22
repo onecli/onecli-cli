@@ -372,27 +372,13 @@ func ProxyPairs(proxy, noProxy string) [][2]string {
 	}
 }
 
-// SystemCAPaths are where the system's root certificates are looked for,
-// in order. SSL_CERT_FILE is never read for this: in a shell that read
-// agent.env it names the bundle itself.
-var SystemCAPaths = []string{
-	"/etc/ssl/cert.pem",                                 // macOS, Alpine, OpenBSD
-	"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Alpine, Arch
-	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // RHEL, Fedora, CentOS (current)
-	"/etc/pki/tls/certs/ca-bundle.crt",                  // RHEL, Fedora, CentOS (older)
-	"/etc/ssl/ca-bundle.pem",                            // openSUSE
-}
-
-// ErrNoSystemRoots means no system root certificates were found. A bundle
-// is never written without them: one with the gateway's certificate alone
-// would break every client that replaces its roots with it.
-var ErrNoSystemRoots = errors.New("no system root certificates found (looked in " +
-	"/etc/ssl/cert.pem, /etc/ssl/certs/ca-certificates.crt and the RHEL and SUSE paths): " +
-	"install the ca-certificates package")
-
-// ReadSystemCAs returns the first file of SystemCAPaths that holds at
-// least one certificate.
+// ReadSystemCAs returns the system's root certificates as PEM: the first
+// file of SystemCAPaths that holds at least one certificate, or, on a system
+// that keeps its roots in no file (Windows), the ones in its store.
 func ReadSystemCAs() ([]byte, error) {
+	if len(SystemCAPaths) == 0 {
+		return readStoreRoots()
+	}
 	for _, p := range SystemCAPaths {
 		data, err := os.ReadFile(p)
 		if err == nil && HasCertificate(data) {
