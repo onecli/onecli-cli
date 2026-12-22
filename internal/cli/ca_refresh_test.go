@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -56,7 +57,7 @@ func servesCA(t *testing.T, list string) http.HandlerFunc {
 // connected leaves dir as a connect to api did, with the certificates ca.
 func connected(t *testing.T, dir, api, ca string) {
 	t.Helper()
-	if _, err := writeCA(dir, []byte(ca)); err != nil {
+	if err := writeCA(t.Context(), dir, []byte(ca)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sessionenv.Write(dir, sessionenv.Settings{
@@ -384,7 +385,7 @@ func TestCARefreshLeavesWhatChangedMeanwhile(t *testing.T) {
 	})
 	for name, change := range map[string]func(t *testing.T, dir string){
 		"a connect wrote its certificates": func(t *testing.T, dir string) {
-			if _, err := writeCA(dir, []byte(newOnly)); err != nil {
+			if err := writeCA(t.Context(), dir, []byte(newOnly)); err != nil {
 				t.Error(err)
 			}
 		},
@@ -408,6 +409,88 @@ func TestCARefreshLeavesWhatChangedMeanwhile(t *testing.T) {
 			wantFiles(t, dir, left)
 		})
 	}
+}
+
+// A connect may replace the session after the refresh was started and told
+// an API. The new session's token goes to its own API alone.
+func TestCARefreshSendsATokenOnlyToTheAPIOfItsFile(t *testing.T) {
+	_, dir := sessionHome(t)
+	h := newHarness(t)
+	old, both := caLists(t)
+	connected(t, dir, h.api.sessionSrv.URL, old)
+	h.api.on(caRoute, servesCA(t, both))
+	runCARefresh(h.api.srv.URL)
+	wantFiles(t, dir, both)
+	if calls := h.api.callsTo(caRoute); len(calls) != 1 || calls[0].Door != doorSession {
+		t.Fatalf("%d reads, want one, at the API agent.env names", len(calls))
+	}
+}
+
+// A refresh that runs while connect waits for its new session finds the new
+// certificates beside the session before it, and puts that one's in their
+// place. connect ends with those of the session it wrote.
+func TestConnectKeepsItsCertificatesOverARefreshInBetween(t *testing.T) {
+	_, dir := sessionHome(t)
+	h := newHarness(t)
+	old, both := caLists(t)
+	newOnly := strings.TrimPrefix(both, old)
+	// The API of the session before: an older one, which hands out old.
+	before := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/gateway/ca":
+			_, _ = io.WriteString(w, old)
+		case "/v2/agent-sessions/me":
+			writeV2Error(w, 401, sessionOverCode, "This agent session has ended or run out.")
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(before.Close)
+	connected(t, dir, before.URL, old)
+	const fresh = "oc_agent_test_NEXT000"
+	t.Setenv(sessionenv.TokenVar, fresh)
+	h.api.on("GET /v1/gateway/ca", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, newOnly) })
+	h.api.on("GET /v2/agent-sessions/me", func(w http.ResponseWriter, _ *http.Request) {
+		runCARefresh("")
+		if readCA(dir) != old {
+			t.Error("the refresh did not write in between, so this proves nothing")
+		}
+		writeJSON(w, 200, map[string]any{"id": "ses_2", "vault": map[string]any{"id": "vlt_1"}, "gateway": fixGateway})
+	})
+	h.ok("connect", "--from-env")
+	if sessionenv.HeldToken(dir) != fresh {
+		t.Fatal("the new session was not written")
+	}
+	wantFiles(t, dir, newOnly)
+}
+
+// The refresh gives up on the files with its own time, however long another
+// process holds their lock.
+func TestCARefreshWaitsForTheFilesOnlyUntilItsTimeEnds(t *testing.T) {
+	_, dir := sessionHome(t)
+	h := newHarness(t)
+	old, both := caLists(t)
+	connected(t, dir, h.api.sessionSrv.URL, old)
+	h.api.on(caRoute, servesCA(t, both))
+	release, err := lockCA(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- refreshCAs(ctx, heldCAs("")) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("got %v, want the end of its time", err)
+		}
+		release()
+	case <-time.After(5 * time.Second):
+		release()
+		t.Fatal("still waiting for the lock after its time ended")
+	}
+	wantFiles(t, dir, old)
 }
 
 func TestCARefreshesAtOnceLeaveWholeFiles(t *testing.T) {

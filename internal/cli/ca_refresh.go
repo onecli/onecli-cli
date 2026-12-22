@@ -23,7 +23,7 @@ import (
 
 // caRefreshArg runs this binary as the background refresh of the gateway's
 // certificates. Main handles it before the command tree, so it never shows
-// in help. The API of the session agent.env holds follows it (see
+// in help. The API of an agent.env that names none follows it (see
 // startCARefresh).
 const caRefreshArg = "__ca-refresh"
 
@@ -46,9 +46,9 @@ const (
 // in CI too: an agent's sandbox often looks like CI, and its session must
 // outlive a change of the gateway's certificate all the same.
 //
-// The refresh is told the API of agent.env's session. It cannot work it out
-// again, since the keys of this command's environment, which decide it for
-// a file that names no API, are not in the environment it starts with
+// The refresh is told the API to use for an agent.env that names none. It
+// cannot work it out again, since the keys of this command's environment,
+// which decide it, are not in the environment it starts with
 // (config.TakeKeysFromEnv).
 func (f *Factory) startCARefresh(cmd *cobra.Command) {
 	if completes(cmd) {
@@ -58,27 +58,26 @@ func (f *Factory) startCARefresh(cmd *cobra.Command) {
 	if err != nil || !s.due() {
 		return
 	}
-	fileAPI := ""
+	unnamedAPI := ""
 	if dir, err := sessionenv.Dir(); err == nil {
 		// An API that is not safe to call may hold a password, and a
 		// process's arguments can be read by others here.
 		if api := f.fileSessionAPI(dir).BaseURL(); refreshesFrom(api) {
-			fileAPI = api
+			unnamedAPI = api
 		}
 	}
-	if len(heldCAs(fileAPI)) == 0 || !s.claim() {
+	if len(heldCAs(unnamedAPI)) == 0 || !s.claim() {
 		return
 	}
-	if f.StartDetached(caRefreshArg, fileAPI) != nil {
+	if f.StartDetached(caRefreshArg, unnamedAPI) != nil {
 		s.release()
 	}
 }
 
 // runCARefresh is the background refresh this binary runs as
-// `onecli __ca-refresh <api>`, started by startCARefresh. fileAPI is the
-// API of the session agent.env holds, or "" when that is not refreshed. It
-// prints nothing.
-func runCARefresh(fileAPI string) {
+// `onecli __ca-refresh <api>`, started by startCARefresh (see heldCAs for
+// unnamedAPI). It prints nothing.
+func runCARefresh(unnamedAPI string) {
 	s, err := newCASchedule()
 	if err != nil {
 		return
@@ -86,7 +85,7 @@ func runCARefresh(fileAPI string) {
 	defer s.release()
 	ctx, cancel := context.WithTimeout(context.Background(), caRefreshTimeout)
 	defer cancel()
-	_ = s.record(refreshCAs(ctx, heldCAs(fileAPI)) == nil)
+	_ = s.record(refreshCAs(ctx, heldCAs(unnamedAPI)) == nil)
 }
 
 // refreshesFrom reports whether the certificates may be read from api: a
@@ -107,15 +106,20 @@ type heldCA struct {
 
 // heldCAs are the lists a refresh covers: the files beside agent.env, which
 // belong to the session agent.env holds whatever token this process acts
-// with, and those of the stored sessions that are still live. fileAPI is
-// the API of the first, or "" to leave it out.
-func heldCAs(fileAPI string) []heldCA {
+// with, and those of the stored sessions that are still live. The token
+// goes to the API agent.env names. unnamedAPI is only for a file that names
+// none: a connect since it was worked out writes a file that does.
+func heldCAs(unnamedAPI string) []heldCA {
 	var held []heldCA
-	if dir, err := sessionenv.Dir(); err == nil && refreshesFrom(fileAPI) && sessionenv.PrivateDir(dir) {
-		if token := sessionenv.HeldToken(dir); token != "" {
+	if dir, err := sessionenv.Dir(); err == nil && sessionenv.PrivateDir(dir) {
+		token, api := sessionenv.Held(dir)
+		if api == "" {
+			api = unnamedAPI
+		}
+		if token != "" && refreshesFrom(api) {
 			pem := readCA(dir)
-			held = append(held, heldCA{fileAPI, token, pem, func(_ context.Context, fresh string) error {
-				return replaceCA(dir, token, pem, fresh)
+			held = append(held, heldCA{api, token, pem, func(ctx context.Context, fresh string) error {
+				return replaceCA(ctx, dir, token, pem, fresh)
 			}})
 		}
 	}
@@ -127,7 +131,7 @@ func heldCAs(fileAPI string) []heldCA {
 	for _, sess := range store.All() {
 		if refreshesFrom(sess.API) {
 			held = append(held, heldCA{sess.API, sess.Token, sess.CAPEM, func(ctx context.Context, fresh string) error {
-				return store.ReplaceCA(ctx, sess.Key, sess.Token, fresh)
+				return store.ReplaceCA(ctx, sess.Key, sess.Token, sess.CAPEM, fresh)
 			}})
 		}
 	}

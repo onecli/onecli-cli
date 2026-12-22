@@ -148,17 +148,62 @@ func TestGetPassesTheStartErrorAndStoresNothing(t *testing.T) {
 
 func TestClear(t *testing.T) {
 	st := NewStore(t.TempDir())
-	if err := st.Clear(); err != nil {
+	if err := st.Clear(t.Context()); err != nil {
 		t.Fatalf("clearing nothing: %v", err)
 	}
 	if err := st.put(session("vlt_1", time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Clear(); err != nil {
+	if err := st.Clear(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(st.dir, FileName)); !os.IsNotExist(err) {
 		t.Fatalf("file still there: %v", err)
+	}
+}
+
+// A change that read the sessions before a sign-out does not write them back
+// after it.
+func TestClearIsNotUndoneByAChangeInFlight(t *testing.T) {
+	st := NewStore(t.TempDir())
+	sess := session("vlt_1", time.Hour)
+	if err := st.put(sess); err != nil {
+		t.Fatal(err)
+	}
+	cleared := make(chan error, 1)
+	if err := st.change(t.Context(), func(*file) bool {
+		go func() { cleared <- NewStore(st.dir).Clear(t.Context()) }()
+		// Time for a Clear that takes no lock to remove the file.
+		time.Sleep(100 * time.Millisecond)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-cleared; err != nil {
+		t.Fatal(err)
+	}
+	if n := len(st.read().Sessions); n != 0 {
+		t.Fatalf("%d sessions came back after the sign-out", n)
+	}
+}
+
+func TestClearRemovesTheSessionsWhenTheLockDoesNotCome(t *testing.T) {
+	st := NewStore(t.TempDir())
+	if err := st.put(session("vlt_1", time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := st.lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := st.Clear(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(st.read().Sessions); n != 0 {
+		t.Fatalf("a sign-out left %d sessions", n)
 	}
 }
 
@@ -534,20 +579,24 @@ func TestTheLockIsWaitedForOnlyUntilTheContextEnds(t *testing.T) {
 	}
 }
 
-func TestReplaceCAOnlyForTheSessionWithTheToken(t *testing.T) {
+func TestReplaceCAOnlyForTheSessionThatWasRead(t *testing.T) {
 	st := NewStore(t.TempDir())
 	var n atomic.Int32
 	k, other := Key{API: "a", TokenID: "t", Vault: "vlt_1"}, Key{API: "a", TokenID: "t", Vault: "vlt_2"}
 	sess := must(st.Get(t.Context(), k, Options{Alias: "team"}, starter(&n, session("vlt_1", time.Hour))))
 	must(st.Get(t.Context(), other, Options{}, starter(&n, session("vlt_2", time.Hour))))
 
-	if err := st.ReplaceCA(t.Context(), k, "oc_agent_another", "new"); err != nil {
+	if err := st.ReplaceCA(t.Context(), k, "oc_agent_another", testPEM, "new"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := st.Lookup(k); got.CAPEM != testPEM {
 		t.Fatal("a session whose token changed meanwhile was given the certificates")
 	}
-	if err := st.ReplaceCA(t.Context(), k, sess.Token, "new"); err != nil {
+	if err := st.ReplaceCA(t.Context(), k, sess.Token, testPEM, "new"); err != nil {
+		t.Fatal(err)
+	}
+	// A slower refresh that read testPEM too brings an older answer.
+	if err := st.ReplaceCA(t.Context(), k, sess.Token, testPEM, "older"); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := st.VaultOf("a", "t", "team"); !ok || got.CAPEM != "new" || got.Token != sess.Token {
@@ -558,7 +607,7 @@ func TestReplaceCAOnlyForTheSessionWithTheToken(t *testing.T) {
 	}
 
 	before := must(os.Stat(st.path()))
-	if err := st.ReplaceCA(t.Context(), k, sess.Token, "new"); err != nil {
+	if err := st.ReplaceCA(t.Context(), k, sess.Token, "new", "new"); err != nil {
 		t.Fatal(err)
 	}
 	if !os.SameFile(before, must(os.Stat(st.path()))) {
@@ -579,7 +628,7 @@ func TestReplaceCALosesNoOtherChange(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, k := range keys {
 		token := session("", 0).Token
-		wg.Go(func() { _ = NewStore(st.dir).ReplaceCA(t.Context(), k, token, "new") })
+		wg.Go(func() { _ = NewStore(st.dir).ReplaceCA(t.Context(), k, token, testPEM, "new") })
 		wg.Go(func() {
 			_ = NewStore(st.dir).Follow(t.Context(), k, token, func(Session) (time.Time, []string) {
 				return time.Now(), []string{"svc_1"}

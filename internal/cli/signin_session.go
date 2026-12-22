@@ -833,7 +833,7 @@ func (f *Factory) endStoredSessions(ctx context.Context, enders map[string]sessi
 			notEnded = append(notEnded, sess.SessionID)
 		}
 	}
-	_ = store.Clear()
+	_ = store.Clear(ctx)
 	return notEnded
 }
 
