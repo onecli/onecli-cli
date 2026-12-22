@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
 
 // A file is written for its owner alone, whole or not at all: over one
@@ -27,6 +29,9 @@ func TestWriteFileIsPrivateAndWhole(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
+	}
+	if err := ownerfs.CheckOwnerOnly(path); err != nil {
+		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("the folder holds %d files, want the one written", len(entries))

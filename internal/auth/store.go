@@ -12,6 +12,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/filelock"
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
 
 // ErrNotSignedIn is returned when no key is stored.
@@ -232,7 +233,7 @@ var signInFiles = []string{apiKeyFile, authKeyFile, deviceKeyFile, deviceFile, o
 func (s *Store) remove(names ...string) error {
 	var errs []error
 	for _, name := range names {
-		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ownerfs.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("removing the %s file: %w", name, err))
 		}
 	}

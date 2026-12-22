@@ -6,13 +6,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
+
+// checkMode fails the test unless path has exactly mode, or on Windows,
+// which keeps no mode, unless its access list lets in nobody but its owner.
+func checkMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if err := ownerfs.CheckOwnerOnly(path); err != nil {
+			t.Error(err)
+		}
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != mode {
+		t.Errorf("%s: mode %04o, want %04o", filepath.Base(path), got, mode)
+	}
+}
 
 const testPEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 
@@ -47,13 +69,7 @@ func TestGetReusesAFreshSession(t *testing.T) {
 	if n.Load() != 1 {
 		t.Fatalf("started %d times, want 1", n.Load())
 	}
-	info, err := os.Stat(filepath.Join(st.dir, FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v, want 0600", info.Mode().Perm())
-	}
+	checkMode(t, filepath.Join(st.dir, FileName), 0o600)
 }
 
 func TestGetStartsWhenNearExpiryOrExpired(t *testing.T) {
@@ -414,10 +430,7 @@ func TestTheFolderIsMadePrivate(t *testing.T) {
 	if _, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	checkMode(t, dir, 0o700)
 }
 
 // Forget removes a vault's session whatever its token, with what was

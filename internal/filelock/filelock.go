@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
 
 // Acquire takes the exclusive lock on the file at path, made (mode 0600)
@@ -72,28 +74,17 @@ func acquire(path string, exclusive bool) (func(), error) {
 	}, nil
 }
 
-// PrivateDir makes the folder dir for its owner alone (mode 0700), and
-// tightens one that is there with a looser mode.
-func PrivateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		return err
-	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return os.Chmod(dir, 0o700)
-	}
-	return nil
-}
+// PrivateDir makes the folder dir for its owner alone (mode 0700, on
+// Windows an access list), and tightens one that is there and looser.
+func PrivateDir(dir string) error { return ownerfs.TightenDir(dir) }
 
-// WriteFile writes the file name of dir whole, mode 0600: under a
-// temporary name, flushed to the disk, then renamed. So it is never seen
-// half written or with a looser mode, and a power loss leaves the file as
-// it was before or as it is after, never empty.
+// WriteFile writes the file name of dir whole, for its owner alone
+// (mode 0600, on Windows an access list): under a temporary name, flushed
+// to the disk, then renamed. So it is never seen half written or open to
+// others, and a power loss leaves the file as it was before or as it is
+// after, never empty.
 func WriteFile(dir, name string, data []byte) error {
-	tmp, err := os.CreateTemp(dir, name+".*")
+	tmp, err := ownerfs.CreateTemp(dir, name+".")
 	if err != nil {
 		return err
 	}
@@ -105,7 +96,7 @@ func WriteFile(dir, name string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+	if err := ownerfs.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
 		return fmt.Errorf("putting the file in place: %w", err)
 	}
 	return nil
