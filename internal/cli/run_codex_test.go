@@ -39,7 +39,7 @@ func codexSession(t *testing.T) (authPath string) {
 	return filepath.Join(home, ".codex", "auth.json")
 }
 
-func writeCodexAuth(t *testing.T, path, content string) {
+func holdCodexAuth(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -58,18 +58,30 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-// apiCodexAuth is the auth.json the API gives for a vault whose sign-in is
-// for account.
-func apiCodexAuth(account string) string {
-	return `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"h.` + account +
-		`.s","access_token":"onecli-managed","refresh_token":"onecli-managed","account_id":"` + account +
-		`"},"last_refresh":"2026-12-22T00:00:00Z"}`
+// apiCodexAuth is the auth.json the API gives for a vault with a ChatGPT
+// sign-in, and apiKeyCodexAuth the one for a vault with API keys only.
+const (
+	apiCodexAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"h.p.s","access_token":"onecli-managed",` +
+		`"refresh_token":"onecli-managed","account_id":"acc_a"},"last_refresh":"2026-12-22T00:00:00Z"}`
+	apiKeyCodexAuth = `{"auth_mode":"apikey","OPENAI_API_KEY":"onecli-managed"}`
+)
+
+func answersCodexAuth(content string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]string{"content": content})
+	}
 }
 
-func (f *fakeAPI) servesCodexAuth(content string) {
-	f.on(codexStubRoute, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]string{"content": content})
-	})
+// wantBuiltIn checks that path holds the built-in login.
+func wantBuiltIn(t *testing.T, path string) {
+	t.Helper()
+	want, err := builtInCodexAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); codexAuthIn([]byte(got)).Tokens != codexAuthIn(want).Tokens {
+		t.Errorf("auth.json = %s, want the built-in login", got)
+	}
 }
 
 // Codex 0.156 and later refuses an account the real login does not have,
@@ -123,28 +135,34 @@ func TestRunCodexGetsALoginThatNamesNoAccountAndNoPlan(t *testing.T) {
 	}
 }
 
-// The login an older version left behind is replaced once, and the next
-// run leaves the new one as it is.
-func TestRunCodexReplacesTheOldPlaceholderOnce(t *testing.T) {
-	path := codexSession(t)
-	writeCodexAuth(t, path, oldCodexAuth)
-	h := newHarness(t)
-	runAs(t, h, "codex")
+// A placeholder login that names an account is replaced once: the one an
+// older version made up, or one the API gave for an account the vault may no
+// longer have. The next run leaves the new one as it is.
+func TestRunCodexReplacesAPlaceholderThatNamesAnAccountOnce(t *testing.T) {
+	for name, held := range map[string]string{"an older version's": oldCodexAuth, "the API's": apiCodexAuth} {
+		t.Run(name, func(t *testing.T) {
+			path := codexSession(t)
+			holdCodexAuth(t, path, held)
+			h := newHarness(t)
+			h.key = testKey
+			runAs(t, h, "codex")
 
-	first := readFile(t, path)
-	if strings.Contains(first, "account_id") {
-		t.Fatalf("the old placeholder is still there: %s", first)
-	}
-	if !strings.Contains(h.stderr.String(), "updated ~/.codex/auth.json") {
-		t.Errorf("stderr does not say so: %s", h.stderr)
-	}
+			wantBuiltIn(t, path)
+			if !strings.Contains(h.stderr.String(), "updated ~/.codex/auth.json") {
+				t.Errorf("stderr does not say so: %s", h.stderr)
+			}
+			if n := len(h.api.callsTo(codexStubRoute)); n != 0 {
+				t.Errorf("%d calls for the stub, want 0", n)
+			}
 
-	// Codex writes its own last_refresh: that alone is no reason to write.
-	aged := strings.Replace(first, `"last_refresh": "2`, `"last_refresh": "1`, 1)
-	writeCodexAuth(t, path, aged)
-	runAs(t, newHarness(t), "codex")
-	if got := readFile(t, path); got != aged {
-		t.Errorf("written again: %s", got)
+			// Codex writes its own last_refresh: that alone is no reason to write.
+			aged := strings.Replace(readFile(t, path), `"last_refresh": "2`, `"last_refresh": "1`, 1)
+			holdCodexAuth(t, path, aged)
+			runAs(t, newHarness(t), "codex")
+			if got := readFile(t, path); got != aged {
+				t.Errorf("written again: %s", got)
+			}
+		})
 	}
 }
 
@@ -153,15 +171,14 @@ func TestRunCodexReplacesTheOldPlaceholderOnce(t *testing.T) {
 func TestRunCodexKeepsWhatIsThere(t *testing.T) {
 	for name, mine := range map[string]string{
 		"a ChatGPT login": `{"auth_mode":"chatgpt","tokens":{"id_token":"a.b.c","access_token":"mine","refresh_token":"r","account_id":"acc"}}`,
-		"an API key":      `{"auth_mode":"apikey","OPENAI_API_KEY":"onecli-managed"}`,
+		"an API key":      apiKeyCodexAuth,
 		"not JSON":        `onecli-managed`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := codexSession(t)
-			writeCodexAuth(t, path, mine)
+			holdCodexAuth(t, path, mine)
 			h := newHarness(t)
 			h.key = testKey
-			h.api.servesCodexAuth(apiCodexAuth("acc_a"))
 			runAs(t, h, "codex")
 
 			if got := readFile(t, path); got != mine {
@@ -174,44 +191,32 @@ func TestRunCodexKeepsWhatIsThere(t *testing.T) {
 	}
 }
 
-// With an API key the login is the API's, and it follows the vault when its
-// account changes.
-func TestRunCodexFollowsTheVaultsAccount(t *testing.T) {
-	path := codexSession(t)
-	for _, account := range []string{"acc_a", "acc_b"} {
-		h := newHarness(t)
-		h.key = testKey
-		h.api.servesCodexAuth(apiCodexAuth(account))
-		runAs(t, h, "codex")
-		if got := readFile(t, path); got != apiCodexAuth(account) {
-			t.Errorf("auth.json = %s, want the API's for %s", got, account)
-		}
-	}
-}
-
-// An API that fails, or is old enough to name the placeholder as the
-// account, gets the built-in login.
-func TestRunCodexFallsBackToTheBuiltInLogin(t *testing.T) {
-	for name, answer := range map[string]http.HandlerFunc{
-		"no vault named": func(w http.ResponseWriter, _ *http.Request) { writeV2Error(w, 401, "unauthorized", "no vault") },
-		"an empty stub":  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{}) },
-		"an older API": func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, 200, map[string]string{"content": oldCodexAuth})
-		},
+// With an API key and no file, the API says when the vault holds only API
+// keys. Any other answer gives the built-in login, and so does a ChatGPT
+// login: its account can be another vault's than the run's.
+func TestRunCodexTakesOnlyAnAPIKeyLoginFromTheAPI(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer http.HandlerFunc
+		taken  bool
+	}{
+		"API keys only":   {answersCodexAuth(apiKeyCodexAuth), true},
+		"a ChatGPT login": {answersCodexAuth(apiCodexAuth), false},
+		"an empty stub":   {answersCodexAuth(""), false},
+		"no vault named": {func(w http.ResponseWriter, _ *http.Request) {
+			writeV2Error(w, 401, "unauthorized", "no vault")
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := codexSession(t)
 			h := newHarness(t)
 			h.key = testKey
-			h.api.on(codexStubRoute, answer)
+			h.api.on(codexStubRoute, tc.answer)
 			runAs(t, h, "codex")
 
-			want, err := builtInCodexAuth()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := readFile(t, path); codexLoginIn([]byte(got)) != codexLoginIn(want) {
-				t.Errorf("auth.json = %s, want the built-in login", got)
+			if !tc.taken {
+				wantBuiltIn(t, path)
+			} else if got := readFile(t, path); got != apiKeyCodexAuth {
+				t.Errorf("auth.json = %s, want the API's", got)
 			}
 			if n := len(h.api.callsTo(codexStubRoute)); n != 1 {
 				t.Errorf("%d calls for the stub, want 1", n)
@@ -220,10 +225,26 @@ func TestRunCodexFallsBackToTheBuiltInLogin(t *testing.T) {
 	}
 }
 
+// A login the person makes while the API is asked stays.
+func TestRunCodexKeepsALoginMadeMeanwhile(t *testing.T) {
+	const mine = `{"auth_mode":"chatgpt","tokens":{"access_token":"mine"}}`
+	path := codexSession(t)
+	h := newHarness(t)
+	h.key = testKey
+	h.api.on(codexStubRoute, func(w http.ResponseWriter, r *http.Request) {
+		holdCodexAuth(t, path, mine)
+		answersCodexAuth(apiKeyCodexAuth)(w, r)
+	})
+	runAs(t, h, "codex")
+	if got := readFile(t, path); got != mine {
+		t.Errorf("auth.json = %s, want the person's", got)
+	}
+}
+
 // A dry run writes no login, and leaves the old placeholder.
 func TestRunCodexDryRunWritesNoLogin(t *testing.T) {
 	path := codexSession(t)
-	writeCodexAuth(t, path, oldCodexAuth)
+	holdCodexAuth(t, path, oldCodexAuth)
 	standIn(t, "codex")
 	newHarness(t).ok("run", "--dry-run", "--", "codex")
 	if got := readFile(t, path); got != oldCodexAuth {

@@ -31,14 +31,13 @@ type codexLogin struct {
 	AccountID    string `json:"account_id,omitempty"`
 }
 
-// codexLoginIn is the ChatGPT login an auth.json holds, empty when it
-// holds none or cannot be read.
-func codexLoginIn(data []byte) codexLogin {
+// codexAuthIn reads an auth.json. One that cannot be read is empty.
+func codexAuthIn(data []byte) codexAuthFile {
 	var file codexAuthFile
 	if json.Unmarshal(data, &file) != nil {
-		return codexLogin{}
+		return codexAuthFile{}
 	}
-	return file.Tokens
+	return file
 }
 
 // codexIDClaims are the claims of the placeholder login's id token. Codex
@@ -67,14 +66,14 @@ func builtInCodexAuth() ([]byte, error) {
 	}, "", "  ")
 }
 
-// codexAuthStub is the auth.json the API gives for the vault, which can
-// name its account and plan. It is the built-in one with no client, when
-// the call fails, and when an API older than this command names the
-// placeholder as the account.
-func codexAuthStub(ctx context.Context, client *api.Client) ([]byte, error) {
+// newCodexAuth is the auth.json for a home that has none: the built-in one,
+// or the API's when it says the vault holds only API keys. A ChatGPT login
+// the API gives is not used: it can name the account of another vault than
+// the run's, and Codex refuses that.
+func newCodexAuth(ctx context.Context, client *api.Client) ([]byte, error) {
 	if client != nil {
 		stub, err := client.GetCredentialStub(ctx, "codex")
-		if err == nil && stub.Content != "" && codexLoginIn([]byte(stub.Content)).AccountID != gatewayManagedToken {
+		if err == nil && codexAuthIn([]byte(stub.Content)).AuthMode == "apikey" {
 			return []byte(stub.Content), nil
 		}
 	}
@@ -82,42 +81,54 @@ func codexAuthStub(ctx context.Context, client *api.Client) ([]byte, error) {
 }
 
 // ensureCodexAuthStub makes sure ~/.codex/auth.json holds a login Codex can
-// start with. A login of the person's own is left as it is. A placeholder
-// login from an earlier run is replaced when it is not the one this run
-// would write: older versions named an account Codex now refuses, and the
-// vault's account can change. A failure is a warning: the run goes on.
+// start with, and says when it wrote one. A failure is a warning: the run
+// goes on.
 func ensureCodexAuthStub(ctx context.Context, out *output.Printer, client *api.Client) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	path := filepath.Join(home, ".codex", "auth.json")
-	held, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return
-	}
-	exists := err == nil
-	if exists && codexLoginIn(held).AccessToken != gatewayManagedToken {
-		return
-	}
-
-	content, err := codexAuthStub(ctx, client)
-	if err == nil && exists && codexLoginIn(content) == codexLoginIn(held) {
-		return
-	}
-	if err == nil {
-		err = os.MkdirAll(filepath.Dir(path), 0o750)
-	}
-	if err == nil {
-		err = writePrivateInPlace(path, content)
-	}
+	done, err := writeCodexAuth(ctx, client, filepath.Join(home, ".codex", "auth.json"))
 	if err != nil {
 		out.Stderr(fmt.Sprintf("onecli: warning: could not write codex auth stub: %v", err))
 		return
 	}
-	done := "created"
-	if exists {
-		done = "updated"
+	if done != "" {
+		out.Stderr(fmt.Sprintf("onecli: %s ~/.codex/auth.json stub for gateway auth.", done))
 	}
-	out.Stderr(fmt.Sprintf("onecli: %s ~/.codex/auth.json stub for gateway auth.", done))
+}
+
+// writeCodexAuth creates the auth.json at path when there is none, and
+// replaces a placeholder login that is not the built-in one: older versions
+// named an account in it that Codex now refuses. A login of the person's own
+// is left as it is, also one they make while this runs. It returns what it
+// did, or "" when it wrote nothing.
+func writeCodexAuth(ctx context.Context, client *api.Client, path string) (string, error) {
+	held, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		content, err := newCodexAuth(ctx, client)
+		if err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			return "", err
+		}
+		err = writeNewFile(path, content)
+		if errors.Is(err, fs.ErrExist) {
+			return "", nil
+		}
+		return "created", err
+	}
+	if err != nil {
+		return "", err
+	}
+	content, err := builtInCodexAuth()
+	if err != nil {
+		return "", err
+	}
+	login := codexAuthIn(held).Tokens
+	if login.AccessToken != gatewayManagedToken || login == codexAuthIn(content).Tokens {
+		return "", nil
+	}
+	return "updated", writePrivateInPlace(path, content)
 }
