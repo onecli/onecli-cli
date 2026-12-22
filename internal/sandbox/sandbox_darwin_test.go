@@ -10,6 +10,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -345,6 +346,12 @@ func TestGitHooks(t *testing.T) {
 	if got := gitHooks(""); got != nil {
 		t.Errorf("in a folder that is gone: %q", got)
 	}
+	// The folders above them can be neither moved nor made.
+	kept := regexp.MustCompile(`\(deny file-write-unlink file-write-create(\n  \(literal "[^"]*"\))*\n  \(literal "` +
+		regexp.QuoteMeta(base+"/repo/.git") + `"\)`)
+	if !kept.MatchString(profileFor(base, filepath.Join(base, "repo"), 1)) {
+		t.Error("the git folder is not kept in place")
+	}
 }
 
 // A shell takes a relative path in one of these from where it starts, and git
@@ -375,16 +382,18 @@ func TestProfileFollowsARelativeVariable(t *testing.T) {
 }
 
 // An agent may write a sample hook, which git never runs. One that is a link
-// must not have the next run deny the folder it leads to. A hidden folder is
-// followed wherever it is, also in one.
+// must not have the next run deny the folder it leads to. The other folders
+// are followed wherever they are, also in one.
 func TestProfileLeavesWhereASampleHookLeads(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	hooks := filepath.Join(base, "repo", ".git", "hooks")
-	if err := os.MkdirAll(filepath.Join(hooks, "keys.sample"), 0o700); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{filepath.Join(hooks, "keys.sample"), filepath.Join(hooks, "conf.sample"), filepath.Join(base, ".config")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for link, to := range map[string]string{
 		filepath.Join(hooks, "a.sample"):                "to-sample",
@@ -392,13 +401,15 @@ func TestProfileLeavesWhereASampleHookLeads(t *testing.T) {
 		filepath.Join(hooks, "keys.sample", "key"):      "to-key",
 		filepath.Join(hooks, "keys.sample", "b.sample"): "to-other-key",
 		filepath.Join(base, ".ssh"):                     "repo/.git/hooks/keys.sample",
+		filepath.Join(hooks, "conf.sample", "b.sample"): "to-config",
+		filepath.Join(base, ".config", "git"):           "repo/.git/hooks/conf.sample",
 	} {
 		if err := os.Symlink(filepath.Join(base, to), link); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got := profileFor(base, filepath.Join(base, "repo"), 1)
-	for to, want := range map[string]bool{"to-sample": false, "to-hook": true, "to-key": true, "to-other-key": true} {
+	for to, want := range map[string]bool{"to-sample": false, "to-hook": true, "to-key": true, "to-other-key": true, "to-config": true} {
 		if denied := strings.Contains(got, `(subpath "`+base+"/"+to+`")`); denied != want {
 			t.Errorf("%s: denied %v, want %v", to, denied, want)
 		}
