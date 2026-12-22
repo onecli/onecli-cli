@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -62,7 +63,7 @@ func TestStoreSaveAndLoad(t *testing.T) {
 			// Every file is for its owner alone, the id included.
 			for _, name := range files(t, dir) {
 				info, err := os.Stat(filepath.Join(dir, name))
-				if err != nil || info.Mode().Perm() != 0o600 {
+				if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 					t.Errorf("%s: mode %v, %v", name, info.Mode().Perm(), err)
 				}
 			}
@@ -216,7 +217,7 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
 	}
 	if got := strings.Join(files(t, dir), " "); got != "api-host api-key" {
@@ -226,6 +227,9 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 
 // The credentials folder is made for its owner alone.
 func TestStoreMakesTheFolderPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
@@ -238,6 +242,9 @@ func TestStoreMakesTheFolderPrivate(t *testing.T) {
 
 // A folder that was there with a looser mode is tightened.
 func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -99,7 +100,7 @@ func TestAStoredKeyGoesOnlyToTheAPIOfItsSignIn(t *testing.T) {
 		t.Fatalf("the sign-in recorded the API %q, want %q", got, a.srv.URL)
 	}
 	dir, _ := config.CredentialsDir()
-	if info, err := os.Stat(filepath.Join(dir, "api-host")); err != nil || info.Mode().Perm() != 0o600 {
+	if info, err := os.Stat(filepath.Join(dir, "api-host")); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("api-host: %v, %v", info, err)
 	}
 

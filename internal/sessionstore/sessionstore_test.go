@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -51,7 +52,7 @@ func TestGetReusesAFreshSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v, want 0600", info.Mode().Perm())
 	}
 }
@@ -407,6 +408,9 @@ func TestASessionWithNoTokenIsNotUsed(t *testing.T) {
 // The credentials folder is made for its owner alone: the sessions file
 // in it holds tokens.
 func TestTheFolderIsMadePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	st := NewStore(dir)
 	var n atomic.Int32
