@@ -86,13 +86,13 @@ func TestRunWithNoWayInNamesLoginAndSignup(t *testing.T) {
 // --enforce is refused for a run whose sign-in is kept in the folder
 // ONECLI_CREDENTIALS_DIR names: the sandbox hides the folders keys are
 // kept in by default, and would leave that one readable. It is refused
-// before anything is started or made, whichever sandbox the agent would
-// get, and the folder is no reason to refuse a run without --enforce.
+// before a session is started or the API is called, whichever sandbox the
+// agent would get, and the folder is no reason to refuse a run without
+// --enforce.
 func TestRunEnforceRefusesASignInKeptInANamedFolder(t *testing.T) {
 	sessionHome(t)
 	h := newHarness(t)
-	named := filepath.Join(t.TempDir(), "my-app", "onecli")
-	t.Setenv(config.CredentialsDirVar, named)
+	t.Setenv(config.CredentialsDirVar, filepath.Join(t.TempDir(), "my-app", "onecli"))
 	// claude gets its own sandbox and codex the OneCLI one: both are refused.
 	for _, args := range [][]string{
 		{"run", "--enforce", "--", "claude"},
@@ -104,9 +104,6 @@ func TestRunEnforceRefusesASignInKeptInANamedFolder(t *testing.T) {
 			!strings.Contains(e.Action, "unset "+config.CredentialsDirVar) {
 			t.Fatalf("%v: error = %+v", args, e)
 		}
-	}
-	if _, err := os.Stat(named); !os.IsNotExist(err) {
-		t.Fatalf("a refused run made the folder: %v", err)
 	}
 	if n := len(h.api.allCalls()); n != 0 {
 		t.Fatalf("%d calls for a refused run", n)

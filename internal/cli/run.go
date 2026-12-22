@@ -442,8 +442,8 @@ func (c *runOptions) run(ctx context.Context) error {
 // A rule for the named folder is not the answer yet: every enforced run
 // writes the same profile file, so one that differed from run to run could
 // be replaced by another launch's before it is loaded. The run is refused
-// here, before a session or a forwarder is started, and whichever sandbox
-// the agent would get.
+// here, before a session or a forwarder is started and before the API is
+// called, and whichever sandbox the agent would get.
 func checkEnforceSignInFolder() error {
 	dir, err := config.NamedCredentialsDir()
 	if err != nil {
