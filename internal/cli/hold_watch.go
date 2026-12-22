@@ -31,10 +31,11 @@ import (
 // and looks from its command like a call that hangs: curl prints nothing
 // until the person answers or the hold runs out. So `onecli exec` asks
 // the API which calls of its session wait, while its command runs and,
-// with a reason to think one was refused, once more when it ended. It says each one on the command's stderr with the page where the
-// person answers, a kept call with the command that collects its answer,
-// and opens that page when a person can be at this computer. An agent
-// that never ran `onecli check` is covered too.
+// with a reason to think one was refused, once more when it ended. It says
+// each one on the command's stderr with the page where the person answers,
+// a kept call with the command that collects its answer, and opens that
+// page when a person can be at this computer. An agent that never ran
+// `onecli check` is covered too.
 
 // holdTimes are when the watcher asks and how long it remembers a page.
 type holdTimes struct {
