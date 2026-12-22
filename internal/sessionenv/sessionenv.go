@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -267,6 +268,25 @@ var GitRewrites = [][2]string{
 	{"url.https://gist.github.com/.insteadOf", "ssh://git@gist.github.com/"},
 }
 
+// gitSchannelSettings make git trust the bundle GIT_SSL_CAINFO names when
+// it uses Windows' own TLS (http.sslBackend schannel). That git ignores the
+// bundle unless told to use it, and refuses the gateway's certificates
+// since they name no list of revoked ones. Every other check stays, and
+// git with OpenSSL ignores both settings.
+var gitSchannelSettings = [][2]string{
+	{"http.schannelUseSSLCAInfo", "true"},
+	{"http.schannelCheckRevoke", "false"},
+}
+
+// gitSettings are the settings git gets on the system goos: GitRewrites,
+// and on Windows gitSchannelSettings for a command that trusts the bundle.
+func gitSettings(goos string, trustsBundle bool) [][2]string {
+	if goos == "windows" && trustsBundle {
+		return slices.Concat(GitRewrites, gitSchannelSettings)
+	}
+	return GitRewrites
+}
+
 // GitConfigAtVar says where GitRewrites start among git's settings from the
 // environment (GIT_CONFIG_COUNT, _KEY_n and _VALUE_n, git 2.31 and later).
 // An environment that has it has the rewrites already.
@@ -281,7 +301,14 @@ var gitCountRE = regexp.MustCompile(`^[1-9][0-9]{0,2}$`)
 // sets them. An environment may already pass settings this way, such as a
 // container's safe.directory, so the rewrites go after them. None when the
 // environment has the rewrites already.
+//
+// On Windows, git's settings for the bundle go after the rewrites when the
+// environment has GIT_SSL_CAINFO: set that first.
 func GitConfigPairs(getenv func(string) string) [][2]string {
+	return gitConfigPairs(getenv, gitSettings(runtime.GOOS, getenv("GIT_SSL_CAINFO") != ""))
+}
+
+func gitConfigPairs(getenv func(string) string, settings [][2]string) [][2]string {
 	if getenv(GitConfigAtVar) != "" {
 		return nil
 	}
@@ -290,11 +317,11 @@ func GitConfigPairs(getenv func(string) string) [][2]string {
 		at, _ = strconv.Atoi(count)
 	}
 	out := [][2]string{{GitConfigAtVar, strconv.Itoa(at)}}
-	for i, kv := range GitRewrites {
+	for i, kv := range settings {
 		n := strconv.Itoa(at + i)
 		out = append(out, [2]string{"GIT_CONFIG_KEY_" + n, kv[0]}, [2]string{"GIT_CONFIG_VALUE_" + n, kv[1]})
 	}
-	return append(out, [2]string{"GIT_CONFIG_COUNT", strconv.Itoa(at + len(GitRewrites))})
+	return append(out, [2]string{"GIT_CONFIG_COUNT", strconv.Itoa(at + len(settings))})
 }
 
 // GitConfigUndo takes GitRewrites back out of settings that GitConfigPairs
@@ -304,13 +331,23 @@ func GitConfigPairs(getenv func(string) string) [][2]string {
 // GitConfigPairs left them, such as when a setting was added after them.
 // Then nothing should change, so no other setting is lost.
 func GitConfigUndo(getenv func(string) string) (remove []string, count string, ok bool) {
+	// GIT_SSL_CAINFO may be gone by now, so both lists are tried. The count
+	// tells them apart.
+	remove, count, ok = gitConfigUndo(getenv, gitSettings(runtime.GOOS, true))
+	if !ok {
+		remove, count, ok = gitConfigUndo(getenv, gitSettings(runtime.GOOS, false))
+	}
+	return remove, count, ok
+}
+
+func gitConfigUndo(getenv func(string) string, settings [][2]string) (remove []string, count string, ok bool) {
 	at := getenv(GitConfigAtVar)
-	added := GitConfigPairs(func(key string) string {
+	added := gitConfigPairs(func(key string) string {
 		if key == "GIT_CONFIG_COUNT" {
 			return at
 		}
 		return ""
-	})
+	}, settings)
 	for _, kv := range added {
 		if getenv(kv[0]) != kv[1] {
 			return nil, "", false
