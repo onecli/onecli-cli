@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // throwawayHome points HOME, and everything git and the probes read from the
@@ -36,7 +38,7 @@ func throwawayHome(t *testing.T) string {
 
 	home := t.TempDir()
 	tmp := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")

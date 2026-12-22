@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
 // Guard is one package's move to a throwaway home, from Move to Close.
@@ -86,6 +87,18 @@ func Move() (*Guard, error) {
 		}
 	}
 	return g, nil
+}
+
+// Set makes home the home folder for the rest of the test. Go and the tools
+// a test starts read it from HOME on macOS and Linux, and on Windows from
+// USERPROFILE, with the settings folders from APPDATA and LOCALAPPDATA. A
+// test that set HOME alone would write to the real home on Windows.
+func Set(t testing.TB, home string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 }
 
 // Real is the home folder the tests were started in. Nothing may write

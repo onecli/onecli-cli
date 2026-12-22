@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // ── enforceUpstream ─────────────────────────────────────────────────────
@@ -65,7 +66,7 @@ func TestParseForwarderArgs(t *testing.T) {
 // ── writeEnforceSettings ────────────────────────────────────────────────
 
 func TestWriteEnforceSettings(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	path, err := writeEnforceSettings(61234)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

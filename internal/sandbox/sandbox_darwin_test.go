@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 func TestProfileShape(t *testing.T) {
@@ -117,7 +119,7 @@ func TestSampleCarveOutFollowsDeny(t *testing.T) {
 }
 
 func TestMaterializeWritesRenderedProfile(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 
 	path, err := materialize(4242)
 	if err != nil {

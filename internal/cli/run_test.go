@@ -13,6 +13,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 	"github.com/onecli/onecli-cli/v3/internal/testnet"
 
 	"gopkg.in/yaml.v3"
@@ -765,11 +766,8 @@ func TestUpsertGatewayProxyURL(t *testing.T) {
 }
 
 func TestMaybeInjectNativeProxyConfig_RefreshesStaleToken(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test overrides HOME, which UserHomeDir ignores on windows")
-	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 
 	configPath := filepath.Join(home, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {

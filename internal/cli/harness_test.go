@@ -24,6 +24,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/skill"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
@@ -477,9 +478,7 @@ func sessionHome(t *testing.T) (home, dir string) {
 	t.Helper()
 	home = t.TempDir()
 	dir = filepath.Join(t.TempDir(), "onecli")
-	t.Setenv("HOME", home)
-	// Where Windows keeps an editor's settings: in the test's home too.
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	testhome.Set(t, home)
 	t.Setenv(sessionenv.HomeVar, dir)
 	t.Setenv(sessionenv.ProfileVar, filepath.Join(home, ".profile"))
 	t.Setenv(sessionenv.TokenVar, "")
