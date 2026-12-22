@@ -23,6 +23,10 @@ const (
 	// AuthKeyVar holds a machine's auth key: it starts agent sessions.
 	AuthKeyVar = "ONECLI_AUTH_KEY"
 	apiHostVar = "ONECLI_API_HOST"
+	// CredentialsDirVar names another folder for the sign-in: the device
+	// key and what is kept with it. For a program that signs in as itself,
+	// apart from the person's own sign-in on the same computer.
+	CredentialsDirVar = "ONECLI_CREDENTIALS_DIR"
 
 	envProduction = "production"
 	envDev        = "dev"
@@ -292,9 +296,22 @@ func UpdateDir() (string, error) {
 	return filepath.Join(home, updateDir), nil
 }
 
-// CredentialsDir returns the absolute path to the credentials directory.
+// CredentialsDir returns the absolute path to the credentials directory:
+// the folder ONECLI_CREDENTIALS_DIR names, else the one in the home folder.
 // Creates the directory if it doesn't exist.
 func CredentialsDir() (string, error) {
+	if named := os.Getenv(CredentialsDirVar); named != "" {
+		// A relative path would move the sign-in with the folder a command
+		// runs in: one command would store a key the next cannot find.
+		if !filepath.IsAbs(named) {
+			return "", fmt.Errorf("%s must be an absolute path", CredentialsDirVar)
+		}
+		dir := filepath.Clean(named)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", fmt.Errorf("creating credentials directory: %w", err)
+		}
+		return dir, nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolving home directory: %w", err)

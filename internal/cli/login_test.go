@@ -15,6 +15,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -660,6 +661,46 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 				t.Fatalf("session body = %s", raw)
 			}
 		})
+	}
+}
+
+// --device-name names the device a first sign-in makes, in place of the
+// hostname: an app that signs in beside its person says which one it is.
+// The key goes to the folder ONECLI_CREDENTIALS_DIR names, and the home
+// folder gets nothing.
+func TestLoginNamesItsDeviceAndStoresInTheNamedFolder(t *testing.T) {
+	h := ownerHarness(t)
+	named := filepath.Join(t.TempDir(), "my-app", "onecli")
+	t.Setenv(config.CredentialsDirVar, named)
+	start := browserSignIn(h, signInAnswer(testDeviceKey, false))
+	h.ok("login", "--no-open", "--use-only", "--device-name", "ada-mbp · my-app")
+	if start.DeviceName != "ada-mbp · my-app" || !start.UseOnly || start.DeviceID != "" {
+		t.Fatalf("the sign-in asked for %+v", *start)
+	}
+	for name, want := range map[string]string{"device-key": testDeviceKey, "device": "dev_1", "api-host": h.api.srv.URL} {
+		got, err := os.ReadFile(filepath.Join(named, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s in the named folder: %v, and it does not hold what the sign-in gave", name, err)
+		}
+	}
+	if _, err := os.Stat(storedFile(t, "device-key")); !os.IsNotExist(err) {
+		t.Fatalf("the home folder got a device key too: %v", err)
+	}
+	h.mustNotContain(testDeviceKey)
+}
+
+// A device's name follows a session's rule, and is for a browser sign-in.
+func TestLoginRefusesAnOddDeviceName(t *testing.T) {
+	h := ownerHarness(t)
+	for _, name := range []string{strings.Repeat("a", 65), "   ", "two\nlines"} {
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--no-open", "--device-name", name)
+		if !strings.Contains(e.Error, "--device-name") {
+			t.Fatalf("error = %+v", e)
+		}
+	}
+	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--auth-key", "-", "--device-name", "ci")
+	if len(h.api.allCalls()) != 0 {
+		t.Fatalf("a refused sign-in called the API: %+v", h.api.allCalls())
 	}
 }
 
