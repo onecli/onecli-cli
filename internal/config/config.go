@@ -297,8 +297,8 @@ func UpdateDir() (string, error) {
 }
 
 // NamedCredentialsDir returns the folder ONECLI_CREDENTIALS_DIR names, or
-// "" when the variable is unset. It makes nothing. The sandbox of an
-// enforced run reads it too, to hide the folder the sign-in is kept in.
+// "" when the variable is unset. It makes nothing. 'onecli run --enforce'
+// reads it too, to refuse a run whose key its sandbox would not hide.
 func NamedCredentialsDir() (string, error) {
 	named := os.Getenv(CredentialsDirVar)
 	if named == "" {

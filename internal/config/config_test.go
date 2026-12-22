@@ -271,9 +271,10 @@ func TestCredentialsDirRefusesARelativePath(t *testing.T) {
 	}
 }
 
-// NamedCredentialsDir is the named folder's path alone, which the sandbox
-// of an enforced run hides. It says the folder CredentialsDir uses, and it
-// makes nothing: the sandbox must not leave a folder behind.
+// NamedCredentialsDir is the named folder's path alone, which an enforced
+// run asks for before it starts anything. It says the folder
+// CredentialsDir uses, and it makes nothing: a refused run must not leave
+// a folder behind.
 func TestNamedCredentialsDirSaysTheFolderAndMakesNothing(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(CredentialsDirVar, "")

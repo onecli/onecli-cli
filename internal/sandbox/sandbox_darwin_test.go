@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/onecli/onecli-cli/v3/internal/config"
 )
 
 func TestProfileShape(t *testing.T) {
@@ -120,7 +118,6 @@ func TestSampleCarveOutFollowsDeny(t *testing.T) {
 
 func TestMaterializeWritesRenderedProfile(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(config.CredentialsDirVar, "")
 
 	path, err := materialize(4242)
 	if err != nil {
@@ -174,100 +171,5 @@ func TestProfileUsesTheRealPathOfASymlinkedHome(t *testing.T) {
 	got := profileFor(link, 1)
 	if !strings.Contains(got, `(subpath "`+target+`/.onecli/credentials")`) || strings.Contains(got, link+"/") {
 		t.Fatalf("the profile names the link, not the folder:\n%s", got)
-	}
-}
-
-// A run whose sign-in is kept in the folder ONECLI_CREDENTIALS_DIR names
-// hides that folder too: its key is there, not in the home's two folders.
-// These pin the text. That the rule fires is
-// TestLiveProfileHidesTheNamedSignInFolder's to prove.
-func TestProfileHidesTheNamedSignInFolder(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A space, a quote and a backslash: each must reach Seatbelt as itself.
-	t.Setenv(config.CredentialsDirVar, filepath.Join(base, `App "Support"\one`, "onecli"))
-
-	rule := `(deny file-read* (subpath "` + base + `/App \"Support\"\\one/onecli"))` + "\n"
-	got := profile(4242)
-	// Last, since Seatbelt applies the last rule that matches. And added
-	// to the rest: the home's two folders hold the person's own sign-in.
-	if !strings.HasSuffix(got, rule) || !strings.HasPrefix(got, profileFor(home, 4242)) {
-		t.Fatalf("the profile does not end with the named folder's rule, after every other one:\n%s", got)
-	}
-	// The run applies the same text.
-	path, err := materialize(4242)
-	if err != nil {
-		t.Fatalf("materialize: %v", err)
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != got {
-		t.Fatalf("the written profile is not the rendered one (%v):\n%s", err, data)
-	}
-
-	// A run with no folder named, after one with: the profile is written
-	// again, without the rule.
-	t.Setenv(config.CredentialsDirVar, "")
-	if profile(4242) != profileFor(home, 4242) {
-		t.Fatal("with no folder named, the profile is not the template's alone")
-	}
-	if _, err := materialize(4242); err != nil {
-		t.Fatalf("materialize: %v", err)
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != profileFor(home, 4242) {
-		t.Fatalf("the profile of the run before was left in place (%v):\n%s", err, data)
-	}
-}
-
-// The named folder is written as Seatbelt sees it, by its real path: when
-// it is reached through a link, and when it is not made yet.
-func TestProfileUsesTheRealPathOfTheNamedFolder(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	real, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(real, "sign-in")
-	link := filepath.Join(real, "link")
-	if err := os.Mkdir(target, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatal(err)
-	}
-	for name, tc := range map[string]struct{ named, want string }{
-		"through a link":                {link, target},
-		"not made yet, behind a link":   {filepath.Join(link, "new", "onecli"), filepath.Join(target, "new", "onecli")},
-		"with dots and a doubled slash": {real + "//sign-in/../sign-in/.", target},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(config.CredentialsDirVar, tc.named)
-			got := profile(1)
-			if !strings.HasSuffix(got, `(deny file-read* (subpath "`+tc.want+`"))`+"\n") || strings.Contains(got, link) {
-				t.Fatalf("the profile does not name the folder %s:\n%s", tc.want, got)
-			}
-		})
-	}
-}
-
-// A folder that cannot be hidden fails the run. The other choice is a
-// profile that loads cleanly and hides nothing.
-func TestProfileRefusesANamedFolderItCannotHide(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for _, named := range []string{"relative/onecli", "/tmp/two\nlines/onecli", "/tmp/a\ttab"} {
-		t.Run(named, func(t *testing.T) {
-			t.Setenv(config.CredentialsDirVar, named)
-			if path, err := materialize(4242); err == nil {
-				t.Errorf("a profile was written, at %s", path)
-			}
-			if got := profile(4242); got != "" {
-				t.Errorf("a profile was rendered:\n%s", got)
-			}
-		})
 	}
 }
