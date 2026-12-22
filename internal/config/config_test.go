@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/skill"
@@ -223,6 +224,68 @@ func TestConfigIsWrittenForItsOwnerOnly(t *testing.T) {
 		if got := st.Mode().Perm(); got != want {
 			t.Errorf("%s has mode %o, want %o", p, got, want)
 		}
+	}
+}
+
+// ONECLI_CREDENTIALS_DIR names another folder for the sign-in, made for
+// its owner alone. With it unset the folder is the one in the home folder.
+func TestCredentialsDirCanBeNamed(t *testing.T) {
+	home := t.TempDir()
+	testhome.Set(t, home)
+	t.Setenv(envVar, "")
+	t.Setenv(CredentialsDirVar, "")
+	got, err := CredentialsDir()
+	if err != nil || got != filepath.Join(home, credentialsDirProd) || CredentialsDirNamed() {
+		t.Fatalf("CredentialsDir() = %q, %v, want the folder in the home folder", got, err)
+	}
+
+	named := filepath.Join(t.TempDir(), "an app", "onecli")
+	t.Setenv(CredentialsDirVar, named+string(filepath.Separator))
+	// The named folder wins over dev's too: it is one sign-in, wherever it is used.
+	t.Setenv(envVar, envDev)
+	got, err = CredentialsDir()
+	if err != nil || got != named || !CredentialsDirNamed() {
+		t.Fatalf("CredentialsDir() = %q, %v, want %q", got, err, named)
+	}
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(named)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := st.Mode().Perm(); mode != 0o700 {
+			t.Errorf("%s has mode %o, want 700", named, mode)
+		}
+	}
+	// Nothing was made in the home folder for it.
+	if _, err := os.Stat(filepath.Join(home, credentialsDirDev)); !os.IsNotExist(err) {
+		t.Errorf("the home folder got a credentials folder too: %v", err)
+	}
+}
+
+// A relative folder would be another one in each working folder.
+func TestCredentialsDirRefusesARelativePath(t *testing.T) {
+	testhome.Set(t, t.TempDir())
+	t.Setenv(CredentialsDirVar, filepath.Join("some", "folder"))
+	if dir, err := CredentialsDir(); err == nil || !strings.Contains(err.Error(), CredentialsDirVar) {
+		t.Fatalf("CredentialsDir() = %q, %v, want a refusal that names the variable", dir, err)
+	}
+}
+
+// The default vault is saved for the person's own sign-in: one kept in a
+// folder of its own has none, and theirs is there again without it.
+func TestDefaultVaultIsNotThatOfANamedFolder(t *testing.T) {
+	testhome.Set(t, t.TempDir())
+	t.Setenv(CredentialsDirVar, "")
+	if err := SetConfigValue("vault", "production"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(CredentialsDirVar, filepath.Join(t.TempDir(), "my-app", "onecli"))
+	if got := DefaultVault(); got != "" {
+		t.Errorf("with a named folder the default vault is %q, want none", got)
+	}
+	t.Setenv(CredentialsDirVar, "")
+	if got := DefaultVault(); got != "production" {
+		t.Errorf("the person's default vault is %q, want production", got)
 	}
 }
 

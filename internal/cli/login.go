@@ -113,6 +113,8 @@ type loginOptions struct {
 	Kind string
 	// UseOnly asks for a device key that only starts agent sessions.
 	UseOnly bool
+	// DeviceName names a new device, in place of this computer's hostname.
+	DeviceName string
 }
 
 func newLoginCmd(f *Factory) *cobra.Command {
@@ -131,6 +133,14 @@ It is stored in ~/.onecli/credentials (device-key, mode 0600), with the
 device's id (device). ONECLI_AUTH_KEY or ONECLI_API_KEY, when set, is the
 whole sign-in of a run: nothing stored is used with it.
 
+An app that signs in apart from your own sign-in on this computer names a
+folder of its own in ONECLI_CREDENTIALS_DIR, on every command it runs. It
+is then another device of yours: signing one out leaves the other signed
+in. The folder must hold nothing else: a sign-in and a sign-out remove
+files there. The settings in ~/.onecli/config.json stay yours: the app
+names its API in ONECLI_API_HOST and its vault with --vault or
+ONECLI_VAULT, and never uses or changes your default vault.
+
 With --use-only, the device key only starts agent sessions: this device
 manages nothing.
 
@@ -145,7 +155,9 @@ input. With --api-key -, an API key of yours. A key is never an argument:
 ps and your shell history would show it.
 
 The browser sign-in says which agent signs in (--kind, else guessed from
-the environment), and names this device by its hostname.
+the environment), and names this device by its hostname, or by
+--device-name. A device that signed in before keeps its name: 'onecli
+devices rename' changes it.
 
 Signing in again keeps this device and replaces its device key. It ends
 the agent sessions your sign-in's commands shared on this computer, and
@@ -155,6 +167,7 @@ pasted is only removed, never revoked.`,
   onecli login --use-only
   onecli login --no-open
   onecli login --no-open --kind codex
+  onecli login --use-only --device-name "my-laptop · my-app"
   printf '%s' "$AUTH_KEY" | onecli login --auth-key -
   printf '%s' "$API_KEY" | onecli login --api-key -`,
 		Args: exactArgs(),
@@ -171,6 +184,7 @@ pasted is only removed, never revoked.`,
 	fl.BoolVar(&o.DryRun, "dry-run", false, "Show what would happen, without signing in")
 	fl.BoolVar(&o.UseOnly, "use-only", false, "Ask for a device key that only starts agent sessions, and manages nothing")
 	fl.StringVar(&o.Kind, "kind", "", "Which `kind` of agent signs in: claude, codex, cursor, hermes, jcode, opencode, openclaw (unset: guessed)")
+	fl.StringVar(&o.DeviceName, "device-name", "", "The `name` a new device gets, at most 64 characters (unset: this computer's hostname)")
 	return cmd
 }
 
@@ -208,7 +222,7 @@ func (p *pastedKey) read(f *Factory, o *loginOptions) (auth.SignIn, error) {
 	for _, other := range []struct {
 		flag string
 		set  bool
-	}{{"--no-open", o.NoOpen}, {"--kind", o.Kind != ""}, {"--use-only", o.UseOnly}} {
+	}{{"--no-open", o.NoOpen}, {"--kind", o.Kind != ""}, {"--use-only", o.UseOnly}, {"--device-name", o.DeviceName != ""}} {
 		if other.set {
 			return auth.SignIn{}, validationErr(other.flag + " cannot be used with " + p.flag + ": it is for a browser sign-in")
 		}
@@ -249,6 +263,11 @@ func (o *loginOptions) run(ctx context.Context) error {
 	if err := checkLabel("kind", o.Kind); err != nil {
 		return err
 	}
+	// The server drops a device name it would not take and picks another,
+	// with no word about it, so a bad one is refused here.
+	if err := checkSessionName(o.DeviceName); err != nil {
+		return validationErr("invalid --device-name: at most 64 characters, not only spaces, and no control or invisible character")
+	}
 	// Before the wait for the browser: a folder that cannot be found is
 	// said now, not after the server made a key nobody can store.
 	store, err := auth.Default()
@@ -258,6 +277,9 @@ func (o *loginOptions) run(ctx context.Context) error {
 	start := api.CLIAuthStart{UseOnly: o.UseOnly}
 	if paste == nil {
 		start.Kind, start.DeviceName, start.DeviceID = f.agentKind(o.Kind), machineName(), storedDeviceAt(store, host)
+		if o.DeviceName != "" {
+			start.DeviceName = o.DeviceName
+		}
 	}
 	if o.DryRun {
 		detail := map[string]any{"browser": paste == nil, "api": host}
@@ -420,7 +442,7 @@ func (f *Factory) signInNotStored(ctx context.Context, s signIn, old auth.SignIn
 	}
 	e := &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: cause,
 		msg:    "the sign-in could not be stored (" + cause.Error() + "), so this device is signed out",
-		action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli login' again"}
+		action: "make the credentials folder (" + s.store.Dir() + ") writable by you, then run 'onecli login' again"}
 	if len(left) > 0 {
 		slices.Sort(left)
 		left = slices.Compact(left)

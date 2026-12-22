@@ -30,9 +30,21 @@ Under --enforce nothing but the gateway is reachable, so an SDK cannot
 call the OneCLI API at all.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
-gateway, so no call can skip it, and where your OneCLI keys cannot be
-read. Without --enforce, the agent runs as you and can read your files,
-your OneCLI keys among them.
+gateway, so no call can skip it, and where your OneCLI, SSH and AWS keys
+cannot be read. Without --enforce, the agent runs as you and can read your
+files, your OneCLI keys among them.
+
+For Claude Code, that is its own sandbox. It holds the commands Claude
+runs, and Claude's file tools cannot open your keys either. Outside it,
+and so not held by --enforce, are hooks, MCP servers, plugins, commands you
+type after '!', and what your own Claude Code settings leave open.
+Under --enforce, Claude cannot edit its own settings, hooks, skills,
+commands or agents: a hook in one would run outside the sandbox.
+
+The sandbox hides the folders onecli keeps keys in by default, and no
+other. With ONECLI_CREDENTIALS_DIR set, this run's key is in another
+folder, so --enforce is refused. A key an app keeps in a folder of its own
+can be read by an agent you start with --enforce, like your other files.
 
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while
@@ -57,8 +69,8 @@ Examples:
 Flags:
       --dry-run             Show the command and the names of the
                             variables it would get, without running it
-      --enforce             Sandbox the agent so its only way out is the
-                            gateway
+      --enforce             Enforce the gateway as the agent's only way
+                            out, and hide your keys from it
       --gateway host:port   The gateway's host:port, the host a name or an
                             IPv4 address (default: from the API host)
       --no-ca               Do not write or set the OneCLI certificate

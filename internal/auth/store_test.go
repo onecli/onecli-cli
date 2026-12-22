@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // checkMode fails the test unless path has exactly mode, or on Windows,
@@ -300,5 +301,47 @@ func TestStoreRemovesTheOlderIdentityFile(t *testing.T) {
 	}
 	if got := files(t, dir); len(got) != 0 {
 		t.Fatalf("after a sign-out, files = %q", got)
+	}
+}
+
+// A folder named in ONECLI_CREDENTIALS_DIR holds a sign-in of its own:
+// what is stored there is not the home folder's, and the other way round.
+// So an app signs in beside a person, and signing one out leaves the other.
+func TestDefaultStoreInANamedFolderIsAnotherSignIn(t *testing.T) {
+	testhome.Set(t, t.TempDir())
+	t.Setenv("ONECLI_ENV", "")
+	t.Setenv("ONECLI_CREDENTIALS_DIR", "")
+	person, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := person.Replace(SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}, testAPI); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("ONECLI_CREDENTIALS_DIR", filepath.Join(t.TempDir(), "my-app", "onecli"))
+	app, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, host, err := app.Read(); !errors.Is(err, ErrNotSignedIn) || !in.Empty() || host != "" {
+		t.Fatalf("the app's folder read %+v at %q, %v: want no sign-in", in, host, err)
+	}
+	const appKey = "oc_device_zzz999yyy888_APPSECRET"
+	if _, _, err := app.Replace(SignIn{DeviceKey: appKey, DeviceID: "dev_2"}, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	// Signing the app out leaves the person's sign-in as it was.
+	if _, err := app.Remove(SignIn{DeviceKey: appKey, DeviceID: "dev_2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("ONECLI_CREDENTIALS_DIR", "")
+	again, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, _, err := again.Read(); err != nil || in.DeviceKey != testDeviceKey || in.DeviceID != "dev_1" {
+		t.Fatalf("the home folder's sign-in reads %+v, %v: want it untouched", in, err)
 	}
 }

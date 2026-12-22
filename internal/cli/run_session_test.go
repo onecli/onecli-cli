@@ -15,6 +15,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -81,6 +82,39 @@ func TestRunWithNoWayInNamesLoginAndSignup(t *testing.T) {
 	if n := len(h.api.allCalls()); n != 0 {
 		t.Fatalf("%d calls with no way in", n)
 	}
+}
+
+// --enforce is refused for a run whose sign-in is kept in the folder
+// ONECLI_CREDENTIALS_DIR names: the sandbox hides the folders keys are
+// kept in by default, and would leave that one readable. It is refused
+// before a session is started or the API is called, whichever sandbox the
+// agent would get, and the folder is no reason to refuse a run without
+// --enforce.
+func TestRunEnforceRefusesASignInKeptInANamedFolder(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	t.Setenv(config.CredentialsDirVar, filepath.Join(t.TempDir(), "my-app", "onecli"))
+	// claude gets its own sandbox and codex the OneCLI one: both are refused.
+	for _, args := range [][]string{
+		{"run", "--enforce", "--", "claude"},
+		{"run", "--enforce", "--", "codex"},
+		{"run", "--enforce", "--dry-run", "--", "sh"},
+	} {
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+		if !strings.Contains(e.Error, "--enforce cannot be used with "+config.CredentialsDirVar) ||
+			!strings.Contains(e.Action, "unset "+config.CredentialsDirVar) {
+			t.Fatalf("%v: error = %+v", args, e)
+		}
+	}
+	if n := len(h.api.allCalls()); n != 0 {
+		t.Fatalf("%d calls for a refused run", n)
+	}
+
+	// Without --enforce the folder refuses nothing: this run fails only for
+	// having no sign-in there. Nor does --enforce with no folder named.
+	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "run", "--", "sh")
+	t.Setenv(config.CredentialsDirVar, "")
+	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "run", "--enforce", "--", "sh")
 }
 
 // Flags after the command belong to the command, as for exec.

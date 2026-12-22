@@ -24,6 +24,10 @@ const (
 	// AuthKeyVar holds a machine's auth key: it starts agent sessions.
 	AuthKeyVar = "ONECLI_AUTH_KEY"
 	apiHostVar = "ONECLI_API_HOST"
+	// CredentialsDirVar names another folder for the sign-in: the device
+	// key and what is kept with it. For an app that signs in as itself,
+	// apart from the person's own sign-in on the same computer.
+	CredentialsDirVar = "ONECLI_CREDENTIALS_DIR"
 
 	envProduction = "production"
 	envDev        = "dev"
@@ -188,8 +192,12 @@ func AuthKeyFromEnv() string {
 
 // DefaultVault is the vault 'onecli vaults use' saved in the config file,
 // or "". ONECLI_VAULT and a project's .onecli.json come before it; the
-// caller weighs those.
+// caller weighs those. The file is the person's: a sign-in kept apart
+// from theirs (CredentialsDirNamed) has no default in it.
 func DefaultVault() string {
+	if CredentialsDirNamed() {
+		return ""
+	}
 	cfg, err := readConfig()
 	if err != nil {
 		return ""
@@ -299,22 +307,51 @@ func UpdateDir() (string, error) {
 	return filepath.Join(home, updateDir), nil
 }
 
-// CredentialsDir returns the absolute path to the credentials directory.
-// Creates the directory if it doesn't exist.
+// ErrCredentialsDir is returned when no sign-in can be kept in what
+// ONECLI_CREDENTIALS_DIR names.
+var ErrCredentialsDir = errors.New(CredentialsDirVar + " names no folder that can be used")
+
+// CredentialsDirNamed reports whether ONECLI_CREDENTIALS_DIR names the
+// folder of this run's sign-in: an app's own, apart from the person's.
+func CredentialsDirNamed() bool { return os.Getenv(CredentialsDirVar) != "" }
+
+// CredentialsDir returns the absolute path to the credentials directory:
+// the folder ONECLI_CREDENTIALS_DIR names, else the one in the home folder.
+// Creates the directory if it doesn't exist. A named folder that cannot be
+// used is an ErrCredentialsDir.
 func CredentialsDir() (string, error) {
+	dir, err := credentialsPath()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if CredentialsDirNamed() {
+			return "", fmt.Errorf("%w: %w", ErrCredentialsDir, err)
+		}
+		return "", fmt.Errorf("creating credentials directory: %w", err)
+	}
+	return dir, nil
+}
+
+// credentialsPath is the path of CredentialsDir. It makes nothing.
+func credentialsPath() (string, error) {
+	if CredentialsDirNamed() {
+		named := os.Getenv(CredentialsDirVar)
+		// A relative path would move the sign-in with the folder a command
+		// runs in: one command would store a key the next cannot find.
+		if !filepath.IsAbs(named) {
+			return "", fmt.Errorf("%w: it must be an absolute path", ErrCredentialsDir)
+		}
+		return filepath.Clean(named), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolving home directory: %w", err)
 	}
-	rel := credentialsDirProd
 	if IsDev() {
-		rel = credentialsDirDev
+		return filepath.Join(home, credentialsDirDev), nil
 	}
-	dir := filepath.Join(home, rel)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("creating credentials directory: %w", err)
-	}
-	return dir, nil
+	return filepath.Join(home, credentialsDirProd), nil
 }
 
 // ErrUnknownConfigKey is returned when a config key is not recognized.

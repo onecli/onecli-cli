@@ -120,6 +120,10 @@ func (f *Factory) sessionWayFor(vaultFlag string) (sessionWay, error) {
 	if !f.SignIn().Empty() {
 		return waySignIn, nil
 	}
+	// A sign-in that could not be read is not one that was never made.
+	if f.storedSignIn().err != nil {
+		return waySignIn, f.notSignedIn()
+	}
 	dir, _ := sessionenv.Dir()
 	return wayToken, &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired, action: actionSignIn,
 		msg: "not signed in and no agent session: " + noTokenReason(dir)}

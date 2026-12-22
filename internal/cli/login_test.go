@@ -16,6 +16,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -664,6 +665,55 @@ func TestLoginSaysWhichAgentSignsIn(t *testing.T) {
 	}
 }
 
+// --device-name names the device a first sign-in makes, in place of the
+// hostname: an app that signs in beside its person says which one it is.
+// The key goes to the folder ONECLI_CREDENTIALS_DIR names, and the home
+// folder gets nothing.
+func TestLoginNamesItsDeviceAndStoresInTheNamedFolder(t *testing.T) {
+	h := ownerHarness(t)
+	named := filepath.Join(t.TempDir(), "my-app", "onecli")
+	t.Setenv(config.CredentialsDirVar, named)
+	start := browserSignIn(h, signInAnswer(testDeviceKey, false))
+	h.ok("login", "--no-open", "--use-only", "--device-name", "ada-mbp · my-app")
+	if start.DeviceName != "ada-mbp · my-app" || !start.UseOnly || start.DeviceID != "" {
+		t.Fatalf("the sign-in asked for %+v", *start)
+	}
+	for name, want := range map[string]string{"device-key": testDeviceKey, "device": "dev_1", "api-host": h.api.srv.URL} {
+		got, err := os.ReadFile(filepath.Join(named, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s in the named folder: %v, and it does not hold what the sign-in gave", name, err)
+		}
+	}
+	if _, err := os.Stat(storedFile(t, "device-key")); !os.IsNotExist(err) {
+		t.Fatalf("the home folder got a device key too: %v", err)
+	}
+	h.mustNotContain(testDeviceKey)
+}
+
+// A device's name follows a session's rule, and is for a browser sign-in.
+func TestLoginRefusesAnOddDeviceName(t *testing.T) {
+	h := ownerHarness(t)
+	for _, name := range []string{strings.Repeat("a", 65), "   ", "two\nlines", "my\u200bapp"} {
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--no-open", "--device-name", name)
+		if !strings.Contains(e.Error, "--device-name") {
+			t.Fatalf("error = %+v", e)
+		}
+	}
+	// With a pasted key no device is named. The key is one the server takes,
+	// so the refusal is the flag's: without it this sign-in would succeed.
+	h.in = testVaultAuthKey + "\n"
+	e := h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--auth-key", "-", "--device-name", "ci")
+	if !strings.Contains(e.Error, "--device-name cannot be used with --auth-key") {
+		t.Fatalf("error = %+v", e)
+	}
+	if stored(t, "auth-key") != "" {
+		t.Fatal("the refused key was stored")
+	}
+	if len(h.api.allCalls()) != 0 {
+		t.Fatalf("a refused sign-in called the API: %+v", h.api.allCalls())
+	}
+}
+
 // A new sign-in signs out the device this one was before, with its own
 // key, once the new sign-in is stored. A key the server no longer takes is
 // left as it is; only a failure the person can act on is a warning, and
@@ -819,6 +869,10 @@ func TestLoginThatCannotBeStoredSignsTheDevicesOut(t *testing.T) {
 	if !strings.Contains(e.Error, "could not be stored") || !strings.Contains(e.Error, "signed out") || !strings.Contains(e.Action, "onecli login") {
 		t.Fatalf("error = %+v", e)
 	}
+	// The next step names the folder this sign-in is kept in.
+	if !strings.Contains(e.Action, "("+dir+")") {
+		t.Fatalf("action = %q", e.Action)
+	}
 	var got []string
 	for _, c := range h.api.callsTo("DELETE /v2/me/device") {
 		got = append(got, strings.TrimPrefix(c.Auth, "Bearer "))
@@ -830,6 +884,30 @@ func TestLoginThatCannotBeStoredSignsTheDevicesOut(t *testing.T) {
 		t.Fatal("a key was stored")
 	}
 	h.mustNotContain(testDeviceKey, oldKey)
+}
+
+// With the sign-in kept in the folder ONECLI_CREDENTIALS_DIR names, the
+// next step of one that cannot be stored names that folder. The default
+// one is not where this sign-in goes, so making it writable would change
+// nothing.
+func TestLoginThatCannotBeStoredNamesItsOwnFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to any folder")
+	}
+	h := ownerHarness(t)
+	named := filepath.Join(t.TempDir(), "my-app", "onecli")
+	t.Setenv(config.CredentialsDirVar, named)
+	storeSignIn(t, h, auth.SignIn{DeviceKey: "oc_device_olddev_OLD456", DeviceID: "dev_gone"})
+	browserSignIn(h, signInAnswer(testDeviceKey, true))
+	h.api.on("DELETE /v2/me/device", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	if err := os.Chmod(named, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(named, 0o700) })
+	e := h.fails(exitcode.CodeError, exitcode.Error, "login", "--no-open")
+	if !strings.Contains(e.Error, "could not be stored") || !strings.Contains(e.Action, "("+named+")") || strings.Contains(e.Action, "~/.onecli") {
+		t.Fatalf("error = %+v", e)
+	}
 }
 
 // The line a person reads never needs a part of the answer that a
