@@ -66,7 +66,7 @@ func getenvOf(env map[string]string) func(string) string {
 func TestUserCurlConfigFollowsCurlsOrder(t *testing.T) {
 	root := t.TempDir()
 	env := map[string]string{}
-	if got := userCurlConfig(getenvOf(env)); got != "" {
+	if got := userCurlConfig("", getenvOf(env)); got != "" {
 		t.Fatalf("found %q with nothing set", got)
 	}
 	for _, name := range []string{"CURL_HOME", "HOME", "USERPROFILE", "APPDATA"} {
@@ -81,7 +81,7 @@ func TestUserCurlConfigFollowsCurlsOrder(t *testing.T) {
 		"CURL_HOME/_curlrc", "CURL_HOME/.curlrc",
 	} {
 		want := put(name)
-		if got := userCurlConfig(getenvOf(env)); got != want {
+		if got := userCurlConfig("", getenvOf(env)); got != want {
 			t.Errorf("found %q, want %q", got, want)
 		}
 	}
@@ -113,7 +113,7 @@ func TestUserCurlConfigSkipsWhatCurlSkips(t *testing.T) {
 		if tc.want != "" {
 			want = plainPath(filepath.Join(root, filepath.FromSlash(tc.want)))
 		}
-		if got := userCurlConfig(getenvOf(env)); got != want {
+		if got := userCurlConfig("", getenvOf(env)); got != want {
 			t.Errorf("%s: found %q, want %q", tc.name, got, want)
 		}
 	}
@@ -128,7 +128,7 @@ func TestWriteCurlConfigInsideAnother(t *testing.T) {
 	write := func(folder string) string {
 		t.Helper()
 		bundle := writeTestFile(t, filepath.Join(root, folder, CABundleFileName), rootPEM)
-		dir, err := writeCurlConfig(bundle, getenvOf(env))
+		dir, err := writeCurlConfig(bundle, "", getenvOf(env))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,8 +150,37 @@ func TestWriteCurlConfigInsideAnother(t *testing.T) {
 	if err := os.Remove(user); err != nil {
 		t.Fatal(err)
 	}
-	if got := userCurlConfig(getenvOf(env)); got != "" {
+	if got := userCurlConfig("", getenvOf(env)); got != "" {
 		t.Errorf("found %q, which is gone", got)
+	}
+}
+
+// With none in the home folders, curl reads the file next to its own
+// program: .curlrc, then _curlrc, whatever else is set.
+func TestUserCurlConfigNextToTheProgram(t *testing.T) {
+	root := t.TempDir()
+	curl := filepath.Join(root, "tools", "curl.exe")
+	env := map[string]string{"HOME": filepath.Join(root, "home"), "XDG_CONFIG_HOME": filepath.Join(root, "xdg")}
+	bundle := writeTestFile(t, filepath.Join(root, "ours", CABundleFileName), rootPEM)
+	inner := func() string {
+		dir, err := writeCurlConfig(bundle, curl, getenvOf(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return userCurlConfig(curl, getenvOf(map[string]string{CurlHomeVar: dir}))
+	}
+	if got := userCurlConfig(curl, getenvOf(env)); got != "" {
+		t.Fatalf("found %q with no file there", got)
+	}
+	// Each one added here comes before the ones added so far.
+	for _, name := range []string{"tools/_curlrc", "tools/.curlrc", "home/.curlrc"} {
+		want := plainPath(writeTestFile(t, filepath.Join(root, filepath.FromSlash(name)), "silent\n"))
+		if got := userCurlConfig(curl, getenvOf(env)); got != want {
+			t.Errorf("found %q, want %q", got, want)
+		}
+		if got := inner(); got != want {
+			t.Errorf("inside another exec: found %q, want %q", got, want)
+		}
 	}
 }
 
@@ -162,7 +191,7 @@ func TestWriteCurlConfigKeepsOneForEachUserFile(t *testing.T) {
 	written := map[string]string{}
 	for _, name := range []string{"one", "two"} {
 		user := writeTestFile(t, filepath.Join(root, name, curlrcName), "silent\n")
-		dir, err := writeCurlConfig(bundle, getenvOf(map[string]string{CurlHomeVar: filepath.Dir(user)}))
+		dir, err := writeCurlConfig(bundle, "", getenvOf(map[string]string{CurlHomeVar: filepath.Dir(user)}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -184,10 +213,10 @@ func TestCurlConfigPairs(t *testing.T) {
 	dir := t.TempDir()
 	bundle := writeTestFile(t, filepath.Join(dir, CABundleFileName), rootPEM)
 	none := getenvOf(nil)
-	if pairs, err := CurlConfigPairs("", none); err != nil || pairs != nil {
+	if pairs, err := CurlConfigPairs("", "", none); err != nil || pairs != nil {
 		t.Errorf("no bundle: %v %v", pairs, err)
 	}
-	pairs, err := CurlConfigPairs(bundle, none)
+	pairs, err := CurlConfigPairs(bundle, "", none)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +252,7 @@ func TestCurlTrustsTheBundleThroughTheConfig(t *testing.T) {
 	other := writeTestFile(t, filepath.Join(root, "other.pem"), rootPEM)
 	user := writeTestFile(t, filepath.Join(root, "own", curlrcName),
 		"header = \"X-Own: yes\"\ncacert = "+curlQuote(plainPath(other))+"\n")
-	dir, err := writeCurlConfig(bundle, getenvOf(map[string]string{CurlHomeVar: filepath.Dir(user)}))
+	dir, err := writeCurlConfig(bundle, "", getenvOf(map[string]string{CurlHomeVar: filepath.Dir(user)}))
 	if err != nil {
 		t.Fatal(err)
 	}

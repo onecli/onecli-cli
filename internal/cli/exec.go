@@ -273,8 +273,8 @@ func oneNameEach(env []string) []string {
 // withCurlConfig is env with what the curl of Windows needs to trust the
 // bundle at caPath: it reads no variable for that, only its own config
 // file. Elsewhere, and with no bundle, env stays as it is.
-func withCurlConfig(env []string, caPath string) ([]string, error) {
-	pairs, err := sessionenv.CurlConfigPairs(caPath, func(key string) string { return envLookup(env, key) })
+func (o *execOptions) withCurlConfig(env []string, caPath string) ([]string, error) {
+	pairs, err := sessionenv.CurlConfigPairs(caPath, o.binary, func(key string) string { return envLookup(env, key) })
 	if err != nil {
 		return nil, fmt.Errorf("writing the curl config: %w", err)
 	}
@@ -377,7 +377,7 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	env, err := withCurlConfig(o.f.childEnv(cfg, caPath, true), caPath)
+	env, err := o.withCurlConfig(o.f.childEnv(cfg, caPath, true), caPath)
 	if err != nil {
 		return err
 	}
@@ -437,7 +437,7 @@ func (o *execOptions) runSession(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	env, err := withCurlConfig(o.f.sessionChildEnv(cfg, caPath), caPath)
+	env, err := o.withCurlConfig(o.f.sessionChildEnv(cfg, caPath), caPath)
 	if err != nil {
 		return err
 	}
@@ -712,7 +712,7 @@ func (o *execOptions) runAddressForm(srv *localproxy.Server, sess sessionstore.S
 		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)
-	env, err := withCurlConfig(f.sessionChildEnv(cfg, caPath), caPath)
+	env, err := o.withCurlConfig(f.sessionChildEnv(cfg, caPath), caPath)
 	if err != nil {
 		return err
 	}

@@ -35,6 +35,43 @@ func TestExecRefusesBeforeASessionStarts(t *testing.T) {
 	}
 }
 
+// A curl with its config file next to it keeps those settings, started by
+// its path or found on the PATH by another program.
+func TestExecCurlKeepsTheConfigNextToIt(t *testing.T) {
+	need(t, "go")
+	onecli, system32 := buildOnecli(t), filepath.Join(os.Getenv("SystemRoot"), "System32")
+	tools := t.TempDir()
+	curl := filepath.Join(tools, "curl.exe")
+	program, err := os.ReadFile(filepath.Join(system32, "curl.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, data := range map[string][]byte{curl: program, filepath.Join(tools, "_curlrc"): []byte("header = \"X-Beside: kept\"\n")} {
+		if err := os.WriteFile(path, data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	url := "https://" + knownHost + "/"
+	for name, command := range map[string][]string{
+		"by its path": {curl, "-sS", url},
+		"on the PATH": {filepath.Join(system32, "cmd.exe"), "/d", "/c", "curl.exe", "-sS", url},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGateway(t)
+			m := newMachine(t, onecli, "dana", "ONECLI_API_HOST="+newAPI(t, g).url, "ONECLI_AGENT_TOKEN="+fakeToken,
+				"PATH="+tools+";"+os.Getenv("PATH"))
+			code, stdout, stderr := m.run(append([]string{onecli, "exec", "--"}, command...)...)
+			calls := g.seen()
+			if code != 0 || len(calls) != 1 {
+				t.Fatalf("exit %d, %d calls\nstdout: %s\nstderr: %s", code, len(calls), stdout, stderr)
+			}
+			if got := calls[0].Header.Get("X-Beside"); got != "kept" {
+				t.Errorf("X-Beside = %q: the config next to curl was not read", got)
+			}
+		})
+	}
+}
+
 // git with Windows' own TLS reaches the gateway and trusts it, also when
 // this exec runs inside one whose command does not trust it (--no-ca).
 func TestExecGitWithWindowsTLS(t *testing.T) {
