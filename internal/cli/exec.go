@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -223,11 +224,31 @@ func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) [
 // keeps the last of a name set more than once, so this reads the last.
 func envLookup(env []string, key string) string {
 	for _, kv := range slices.Backward(env) {
-		if value, ok := strings.CutPrefix(kv, key+"="); ok {
+		if name, value, ok := strings.Cut(kv, "="); ok && sameEnvName(name, key) {
 			return value
 		}
 	}
 	return ""
+}
+
+// sameEnvName reports whether a and b name the same variable. Windows does
+// not tell upper case from lower case there.
+func sameEnvName(a, b string) bool {
+	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+}
+
+// withCurlConfig is env with what the curl of Windows needs to trust the
+// bundle at caPath: it reads no variable for that, only its own config
+// file. Elsewhere, and with no bundle, env stays as it is.
+func withCurlConfig(env []string, caPath string) ([]string, error) {
+	pairs, err := sessionenv.CurlConfigPairs(caPath, func(key string) string { return envLookup(env, key) })
+	if err != nil {
+		return nil, fmt.Errorf("writing the curl config: %w", err)
+	}
+	for _, kv := range pairs {
+		env = append(stripKey(env, kv[0]), kv[0]+"="+kv[1])
+	}
+	return env, nil
 }
 
 // withoutKeys is env for a command onecli starts. No key ever reaches the
@@ -244,7 +265,7 @@ func (f *Factory) withoutKeys(env []string) []string {
 func stripKey(env []string, key string) []string {
 	out := env[:0:0]
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, key+"=") {
+		if name, _, ok := strings.Cut(kv, "="); !ok || !sameEnvName(name, key) {
 			out = append(out, kv)
 		}
 	}
@@ -311,7 +332,11 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return o.start(binary, args, o.f.childEnv(cfg, caPath, true))
+	env, err := withCurlConfig(o.f.childEnv(cfg, caPath, true), caPath)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, env)
 }
 
 // runSession runs the command with a sign-in: through a forwarder in
@@ -367,7 +392,11 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	if err != nil {
 		return err
 	}
-	return o.start(binary, args, o.f.sessionChildEnv(cfg, caPath))
+	env, err := withCurlConfig(o.f.sessionChildEnv(cfg, caPath), caPath)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, env)
 }
 
 // runInsideRun runs the command inside an `onecli run`: the environment
@@ -493,17 +522,25 @@ func envNames(cfg *api.GatewayConfig, withCA bool) []string {
 	if withCA {
 		names = append(names, caTrustKeys...)
 		names = append(names, "PGSSLROOTCERT")
+		if runtime.GOOS == "windows" {
+			names = append(names, sessionenv.CurlHomeVar)
+		}
 	}
-	names = append(names, gitAndGHNames()...)
+	names = append(names, gitAndGHNames(withCA)...)
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
 // gitAndGHNames are the names childEnv sets for git and gh, as a command
 // started from this environment gets them.
-func gitAndGHNames() []string {
+func gitAndGHNames(withCA bool) []string {
 	names := []string{sessionenv.GHTokenVar}
-	for _, kv := range sessionenv.GitConfigPairs(os.Getenv) {
+	for _, kv := range sessionenv.GitConfigPairs(func(key string) string {
+		if withCA && key == "GIT_SSL_CAINFO" {
+			return "set" // childEnv sets it to the bundle, which adds settings on Windows
+		}
+		return os.Getenv(key)
+	}) {
 		names = append(names, kv[0])
 	}
 	return names
@@ -631,7 +668,11 @@ func (o *execOptions) runAddressForm(binary string, args []string, srv *localpro
 		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)
-	return o.start(binary, args, f.sessionChildEnv(cfg, caPath))
+	env, err := withCurlConfig(f.sessionChildEnv(cfg, caPath), caPath)
+	if err != nil {
+		return err
+	}
+	return o.start(binary, args, env)
 }
 
 // writeRunCA writes the bundle a command in the address form trusts in

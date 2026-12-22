@@ -241,7 +241,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		if !c.NoCA && (cfg.CACertificate != "" || signedIn) {
 			injected = append(injected, caTrustKeys...)
 		}
-		injected = append(injected, gitAndGHNames()...)
+		injected = append(injected, gitAndGHNames(!c.NoCA)...)
 		if spec, known := agentSkillDir(c.Args[0]); known {
 			for _, v := range spec.extraEnv() {
 				injected = append(injected, v.key)
