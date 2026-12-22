@@ -63,7 +63,7 @@ import (
 // match nothing: the same silent-no-op shape as the docker.sock bug.
 // {{ONECLI}} is ~/.onecli, which can be a symlink of its own.
 //
-// {{HIDE}} is the rules for hiddenFolders, rendered by hideRules.
+// {{HIDE}} is the rules for HiddenFolders, rendered by hideRules.
 //
 // {{PORT}} is the loopback forwarder's port, and scoping the allow to it
 // is load-bearing, not tidiness. Seatbelt's `(remote ip "localhost:*")`
@@ -156,7 +156,10 @@ const seatbeltProfileTemplate = `(version 1)
 
 ; Credential staging: the payload an exfil attempt is after. Egress is
 ; already governed, but denying the read removes the reward for finding a
-; channel we missed.
+; channel we missed. The agent needs none of these (HiddenFolders): the
+; forwarders outside this sandbox read the person's OneCLI key and the
+; sessions their sign-in started before it starts, and the agent's own
+; onecli speaks through the run's forwarder.
 ;
 ; A read-deny matches a path, so it holds only while the folder stays at
 ; that path. 'mv ~/.onecli/credentials x && cat x/device-key' read the key
@@ -172,14 +175,6 @@ const seatbeltProfileTemplate = `(version 1)
 ; nothing by it: with the read denied, it cannot open its credentials here.
 {{HIDE}}
 `
-
-// hiddenFolders are the folders in the home that the agent must not read:
-// SSH and AWS keys, and the person's OneCLI key with the sessions their
-// sign-in started (and their tokens). The agent needs none of them: the
-// forwarders outside this sandbox read the OneCLI ones before it starts, and
-// the agent's own onecli speaks through the run's forwarder. Two OneCLI
-// folders, since ONECLI_ENV=dev picks the second.
-var hiddenFolders = []string{".ssh", ".aws", ".onecli/credentials", ".onecli/credentials-dev"}
 
 // profileFor renders the profile for a home directory. Exported through
 // Profile()/Materialize() so the audit and the enforced run share one
@@ -200,12 +195,12 @@ func profileFor(home string, forwarderPort uint16) string {
 	).Replace(seatbeltProfileTemplate)
 }
 
-// hideRules renders the rules that keep hiddenFolders unreadable and in
+// hideRules renders the rules that keep HiddenFolders unreadable and in
 // place. The symlinks that lead to one stay in place too, so none can be
 // pointed elsewhere for the next run to follow.
 func hideRules(home string) string {
 	var hidden, fixed []string
-	for _, folder := range hiddenFolders {
+	for _, folder := range HiddenFolders() {
 		// Two spellings, for a home such as link/..: ssh opens the first, and
 		// onecli the second, where Join has dropped the link.
 		for _, path := range []string{home + "/" + folder, filepath.Join(home, folder)} {

@@ -170,7 +170,7 @@ func plantKeys(t *testing.T, link string) (base, home string) {
 			t.Fatal(err)
 		}
 	}
-	for _, folder := range hiddenFolders {
+	for _, folder := range HiddenFolders() {
 		if err := os.MkdirAll(filepath.Join(home, folder), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -247,7 +247,7 @@ func TestLiveProfileKeepsHiddenFoldersHidden(t *testing.T) {
 				t.Errorf("the key was reachable: %q", out)
 			}
 			// Refused means nothing on disk changed.
-			for _, folder := range hiddenFolders {
+			for _, folder := range HiddenFolders() {
 				if got, err := os.ReadFile(filepath.Join(home, folder, "key")); err != nil || string(got) != plantedKey {
 					t.Errorf("the key in %s is not where it was: %v", folder, err)
 				}
