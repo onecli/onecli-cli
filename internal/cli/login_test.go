@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -198,7 +199,7 @@ func TestLoginStoresTheDeviceKey(t *testing.T) {
 	want := map[string]string{"device-key": testDeviceKey, "device": "dev_1", "api-host": h.api.srv.URL}
 	for name, content := range want {
 		st, err := os.Stat(storedFile(t, name))
-		if err != nil || st.Mode().Perm() != 0o600 {
+		if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 			t.Fatalf("%s: %v %v", name, err, st)
 		}
 		if stored(t, name) != content {
@@ -474,7 +475,7 @@ func TestLoginWithAKeyFromStdin(t *testing.T) {
 		t.Fatalf("login = %v", got)
 	}
 	st, err := os.Stat(storedKeyFile(t))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) {
 		t.Fatalf("key file: %v %v", err, st)
 	}
 	data, _ := os.ReadFile(storedKeyFile(t))
@@ -798,6 +799,9 @@ func TestPastingAnotherAuthKeyOfTheMachineRevokesNothing(t *testing.T) {
 // signed out, and so is the one the approval just made, which nobody
 // holds.
 func TestLoginThatCannotBeStoredSignsTheDevicesOut(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a folder's mode does not stop a write on Windows")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root writes to any folder")
 	}

@@ -18,13 +18,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 func TestLiveProfileConfinesEgress(t *testing.T) {
 	if err := available(); err != nil {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	// The listener comes FIRST: the profile's network allow is scoped to
 	// the forwarder's port, so the port has to exist before the profile
 	// can be rendered.
@@ -93,7 +95,7 @@ func TestLiveProfileHidesThePersonsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	files := map[string]string{
 		".onecli/credentials/api-key":           "oc_key_live_SECRET",
 		".onecli/credentials/sessions.json":     `{"sessions":[{"token":"oc_agent_live_SECRET"}]}`,

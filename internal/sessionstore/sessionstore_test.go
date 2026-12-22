@@ -423,6 +423,9 @@ func TestASessionWithNoTokenIsNotUsed(t *testing.T) {
 // The credentials folder is made for its owner alone: the sessions file
 // in it holds tokens.
 func TestTheFolderIsMadePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	st := NewStore(dir)
 	var n atomic.Int32

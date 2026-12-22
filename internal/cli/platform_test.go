@@ -21,7 +21,7 @@ func TestWindowsRefusesToConnect(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, dir := sessionHome(t)
 			h := newHarness(t)
-			h.goos = "windows"
+			h.goos, h.refusal = "windows", true
 			e := h.fails(exitcode.CodeError, exitcode.Error, args...)
 			if e.Error != msgWindowsUnsupported || !strings.Contains(e.Action, "WSL") {
 				t.Fatalf("error = %+v", e)

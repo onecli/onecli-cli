@@ -242,6 +242,9 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 
 // The credentials folder is made for its owner alone.
 func TestStoreMakesTheFolderPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
@@ -251,6 +254,9 @@ func TestStoreMakesTheFolderPrivate(t *testing.T) {
 
 // A folder that was there with a looser mode is tightened.
 func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)

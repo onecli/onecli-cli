@@ -24,6 +24,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/skill"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
@@ -286,6 +287,9 @@ type harness struct {
 	inTTY, outTTY, errTTY bool
 	secret                string
 	goos                  string
+	// refusal is set by the test of what Windows refuses. Any other test
+	// that meets that refusal on Windows is skipped.
+	refusal bool
 	// colour allows colour on the streams that are terminals.
 	colour bool
 
@@ -324,7 +328,11 @@ func (h *harness) terminal() *harness {
 // run runs one command line and returns its exit code.
 func (h *harness) run(args ...string) int {
 	h.t.Helper()
-	return Run(h.t.Context(), h.factory(), args)
+	code := Run(h.t.Context(), h.factory(), args)
+	if runtime.GOOS == "windows" && !h.refusal && strings.Contains(h.stdout.String()+h.stderr.String(), msgWindowsUnsupported) {
+		h.t.Skip("needs 'onecli run' or 'onecli connect', which do not work on Windows yet")
+	}
+	return code
 }
 
 // bufferStreams returns streams over in-memory buffers, none a terminal.
@@ -477,9 +485,7 @@ func sessionHome(t *testing.T) (home, dir string) {
 	t.Helper()
 	home = t.TempDir()
 	dir = filepath.Join(t.TempDir(), "onecli")
-	t.Setenv("HOME", home)
-	// Where Windows keeps an editor's settings: in the test's home too.
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	testhome.Set(t, home)
 	t.Setenv(sessionenv.HomeVar, dir)
 	t.Setenv(sessionenv.ProfileVar, filepath.Join(home, ".profile"))
 	t.Setenv(sessionenv.TokenVar, "")

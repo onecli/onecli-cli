@@ -1,0 +1,51 @@
+name: Windows tests
+
+# The Go tests on Windows, then the real onecli.exe with Windows' own
+# curl.exe against a stand-in API and gateway on the same machine. No
+# secret and no OneCLI account: every key in the tests is made up.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      # The variable lets one test add a second Windows user for a moment, to
+      # prove that user cannot read a stored token.
+      - name: Test
+        run: go test ./...
+        env:
+          ONECLI_TEST_SECOND_USER: "1"
+
+      # The two steps below run also when a test above failed: they say
+      # whether `onecli exec` itself works. Each test starts onecli with no
+      # shell, from PowerShell 5.1 and from PowerShell 7.
+      - name: End to end, from PowerShell 5.1
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: go test -count=1 -v ./internal/e2e
+
+      - name: End to end, from PowerShell 7
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: go test -count=1 -v ./internal/e2e

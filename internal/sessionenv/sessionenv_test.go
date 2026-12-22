@@ -34,6 +34,14 @@ func checkMode(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
+// onSystem is the path p as this system has one: under C: on Windows.
+func onSystem(p string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(p)
+	}
+	return p
+}
+
 func good() Settings {
 	return Settings{
 		SessionID:  "ses_1",
@@ -41,8 +49,8 @@ func good() Settings {
 		Token:      "oc_agent_abc_DEF123",
 		Scheme:     "http",
 		Address:    "gateway.example.com:10255",
-		CAFile:     "/tmp/onecli/gateway-ca.pem",
-		BundleFile: "/tmp/onecli/ca-bundle.pem",
+		CAFile:     onSystem("/tmp/onecli/gateway-ca.pem"),
+		BundleFile: onSystem("/tmp/onecli/ca-bundle.pem"),
 	}
 }
 
@@ -64,8 +72,14 @@ func TestCheckRefusesUnsafeValues(t *testing.T) {
 		{"empty address", func(s *Settings) { s.Address = "" }},
 		{"session id with quote", func(s *Settings) { s.SessionID = "a'b" }},
 		{"vault id with newline", func(s *Settings) { s.VaultID = "a\nb" }},
-		{"ca path with quote", func(s *Settings) { s.CAFile = "/tmp/a'b" }},
-		{"ca path with space", func(s *Settings) { s.CAFile = "/tmp/a b" }},
+		{"ca path with quote", func(s *Settings) { s.CAFile = onSystem("/tmp/a'b") }},
+	}
+	// A home on Windows is often a person's full name, space included.
+	if runtime.GOOS != "windows" {
+		cases = append(cases, struct {
+			name string
+			edit func(*Settings)
+		}{"ca path with space", func(s *Settings) { s.CAFile = "/tmp/a b" }})
 	}
 	if err := good().Check(); err != nil {
 		t.Fatalf("good settings refused: %v", err)
@@ -99,8 +113,8 @@ func TestWriteIsMode0600AndRoundTrips(t *testing.T) {
 		"HTTPS_PROXY":             "http://x:oc_agent_abc_DEF123@gateway.example.com:10255",
 		"http_proxy":              "http://x:oc_agent_abc_DEF123@gateway.example.com:10255",
 		"NO_PROXY":                "localhost,127.0.0.1",
-		"SSL_CERT_FILE":           "/tmp/onecli/ca-bundle.pem",
-		"NODE_EXTRA_CA_CERTS":     "/tmp/onecli/gateway-ca.pem",
+		"SSL_CERT_FILE":           good().BundleFile,
+		"NODE_EXTRA_CA_CERTS":     good().CAFile,
 		"NODE_USE_ENV_PROXY":      "1",
 	}
 	for k, v := range want {
@@ -190,8 +204,9 @@ func TestDir(t *testing.T) {
 	cases := []dirCase{
 		{"absolute", "/opt/onecli", true},
 		{"relative", "rel/dir", false},
-		{"quote", "/opt/one'cli", false},
-		{"space", "/opt/one cli", false},
+		{"quote", onSystem("/opt/one'cli"), false},
+		// A home on Windows is often a person's full name.
+		{"space", onSystem("/opt/one cli"), runtime.GOOS == "windows"},
 	}
 	if runtime.GOOS == "windows" {
 		cases = []dirCase{
@@ -309,6 +324,9 @@ func TestPairsAsAServiceChangesOnlyTheProxyUser(t *testing.T) {
 }
 
 func TestWriteMakesANewDirPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "a", "b")
 	if _, err := Write(dir, good()); err != nil {
 		t.Fatal(err)
@@ -360,6 +378,9 @@ func TestWriteAcceptsAnExistingPrivateDir(t *testing.T) {
 // line was added through that link, and it is taken out through it: the
 // link stays, the file it names loses the line, and the mode is kept.
 func TestRemoveProfileLineKeepsALinkAndTheMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes and links differ on Windows, and it has no shell profile")
+	}
 	home := t.TempDir()
 	target := filepath.Join(t.TempDir(), "elsewhere")
 	env := "/x/agent.env"
@@ -405,6 +426,9 @@ func TestPrivateDir(t *testing.T) {
 	}
 	if !PrivateDir(dir) {
 		t.Fatal("a 0700 dir did not count as private")
+	}
+	if runtime.GOOS == "windows" {
+		return // a mode does not share a folder there: its access list does
 	}
 	for _, mode := range []os.FileMode{0o720, 0o702, 0o777} {
 		if err := os.Chmod(dir, mode); err != nil {
