@@ -8,11 +8,14 @@ package sandbox
 // loopback forwarder fronting the gateway.
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/onecli/onecli-cli/v3/internal/config"
 )
 
 // seatbeltProfileTemplate is the Seatbelt profile for enforce-wrap mode.
@@ -160,7 +163,9 @@ const seatbeltProfileTemplate = `(version 1)
 ; their tokens). The agent holds neither: the forwarders outside this
 ; sandbox read them before it starts, and the agent's own onecli speaks
 ; through the run's forwarder. Both folders, since ONECLI_ENV=dev picks
-; the second.
+; the second. A run whose sign-in is kept in the folder
+; ONECLI_CREDENTIALS_DIR names gets one more rule, for that folder, after
+; this text (see hidingNamedSignIn).
 (deny file-read* (subpath "{{HOME}}/.onecli/credentials"))
 (deny file-read* (subpath "{{HOME}}/.onecli/credentials-dev"))
 `
@@ -181,6 +186,58 @@ func profileFor(home string, forwarderPort uint16) string {
 	return strings.ReplaceAll(out, "{{PORT}}", strconv.Itoa(int(forwarderPort)))
 }
 
+// hidingNamedSignIn adds to a rendered profile the folder
+// ONECLI_CREDENTIALS_DIR names. A run with the variable set keeps its key
+// and its sessions there, not in the home's two folders, so without this
+// rule the agent could read them. The rule comes last: Seatbelt applies
+// the last one that matches.
+//
+// The variable is read here, as the home folder is, and is not handed in
+// by the caller: a caller that forgot it would get a profile that loads
+// and hides nothing. For the same reason, a folder that cannot be written
+// into the profile fails the run.
+func hidingNamedSignIn(profile string) (string, error) {
+	dir, err := config.NamedCredentialsDir()
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		return profile, nil
+	}
+	path, err := seatbeltString(realPath(dir))
+	if err != nil {
+		return "", fmt.Errorf("the folder %s names cannot be hidden from the agent: %w", config.CredentialsDirVar, err)
+	}
+	return profile + "\n; The folder " + config.CredentialsDirVar + " names: this run's sign-in is kept there.\n" +
+		"(deny file-read* (subpath " + path + "))\n", nil
+}
+
+// realPath is path with its symlinks followed, as Seatbelt matches it. A
+// part that does not exist yet stays as written, under the real path of
+// the part that does: /tmp/new is /private/tmp/new.
+func realPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	return filepath.Join(realPath(parent), filepath.Base(path))
+}
+
+// seatbeltString writes s as a string of a Seatbelt profile. A control
+// character is refused: a line break would end a comment or split a rule,
+// and no folder of a sign-in needs one.
+func seatbeltString(s string) (string, error) {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("its path has a control character")
+		}
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`, nil
+}
+
 // sandboxExecPath is where macOS ships sandbox-exec. A fixed path, not
 // LookPath: a PATH-shadowed sandbox-exec must never become the
 // enforcement layer.
@@ -198,13 +255,18 @@ func launcherPath() string { return sandboxExecPath }
 // profile returns the rendered profile for the current user. Empty home
 // is not silently tolerated: an unrendered {{HOME}} would load cleanly
 // and match nothing, which is the silent-no-op failure this package
-// exists to avoid.
+// exists to avoid. Nor is a folder ONECLI_CREDENTIALS_DIR names that
+// cannot be hidden.
 func profile(forwarderPort uint16) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return profileFor(home, forwarderPort)
+	rendered, err := hidingNamedSignIn(profileFor(home, forwarderPort))
+	if err != nil {
+		return ""
+	}
+	return rendered
 }
 
 // materialize writes the Seatbelt profile under ~/.onecli and returns its
@@ -218,7 +280,10 @@ func materialize(forwarderPort uint16) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating profile dir: %w", err)
 	}
-	rendered := profileFor(home, forwarderPort)
+	rendered, err := hidingNamedSignIn(profileFor(home, forwarderPort))
+	if err != nil {
+		return "", err
+	}
 	path := filepath.Join(dir, "enforce-wrap.sb")
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == rendered {
 		return path, nil

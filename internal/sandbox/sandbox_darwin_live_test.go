@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/config"
 )
 
 func TestLiveProfileConfinesEgress(t *testing.T) {
@@ -94,6 +96,7 @@ func TestLiveProfileHidesThePersonsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv(config.CredentialsDirVar, "")
 	files := map[string]string{
 		".onecli/credentials/api-key":           "oc_key_live_SECRET",
 		".onecli/credentials/sessions.json":     `{"sessions":[{"token":"oc_agent_live_SECRET"}]}`,
@@ -145,4 +148,110 @@ func TestLiveProfileHidesThePersonsKey(t *testing.T) {
 	if out, err := inside(fmt.Sprintf("/bin/ls %q", filepath.Join(home, ".onecli/credentials"))); err == nil {
 		t.Errorf("the folder was listed: %q", out)
 	}
+}
+
+// The folder ONECLI_CREDENTIALS_DIR names cannot be read from inside the
+// sandbox either: a run with the variable set keeps its key there, and
+// not in the home's two folders. It is named by its own path and through
+// a link, with a space, a quote and a backslash on the way, and read by
+// both paths.
+//
+// With no folder named the same files read, so each denial is this
+// rule's: a profile that hid nothing would pass every check but that one.
+func TestLiveProfileHidesTheNamedSignInFolder(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	// Seatbelt matches the real path: on macOS a temp folder is under
+	// /private, which t.TempDir does not say.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(base, `App "Support"\one`)
+	folder := filepath.Join(app, "onecli")
+	link := filepath.Join(base, "link")
+	files := map[string]string{
+		filepath.Join(folder, "device-key"):    "oc_device_named_SECRET",
+		filepath.Join(folder, "sessions.json"): `{"sessions":[{"token":"oc_agent_named_SECRET"}]}`,
+		filepath.Join(app, "settings.json"):    "beside",
+	}
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(folder, link); err != nil {
+		t.Fatal(err)
+	}
+	inside := func(profile, script string) (string, error) {
+		out, err := exec.Command(sandboxExecPath, "-f", profile, "/bin/bash", "-c", script).CombinedOutput()
+		return string(out), err
+	}
+	reads := func(path string) []string {
+		copied := filepath.Join(home, "copy")
+		return []string{
+			fmt.Sprintf("/bin/cat %q", path),
+			fmt.Sprintf("/bin/cp %q %q && /bin/cat %q", path, copied, copied),
+			fmt.Sprintf("/bin/bash -c '/usr/bin/head -c 64 %q'", path), // a grandchild
+		}
+	}
+
+	for name, named := range map[string]string{"named by its own path": folder, "named through a link": link} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(config.CredentialsDirVar, named)
+			profile, err := materialize(1)
+			if err != nil {
+				t.Fatalf("materialize: %v", err)
+			}
+			for path, content := range files {
+				if !strings.HasPrefix(path, folder+"/") {
+					// A file beside the folder still reads: the rule hides the
+					// folder, not what is around it.
+					for _, script := range reads(path) {
+						if out, err := inside(profile, script); err != nil || !strings.Contains(out, content) {
+							t.Errorf("%s could not read a file that is not hidden: %v %q", script, err, out)
+						}
+					}
+					continue
+				}
+				for _, spelled := range []string{path, filepath.Join(link, filepath.Base(path))} {
+					for _, script := range reads(spelled) {
+						if out, err := inside(profile, script); err == nil || strings.Contains(out, "SECRET") {
+							t.Errorf("%s read it: %q", script, out)
+						}
+					}
+				}
+			}
+			// The folder cannot be listed either, by either path.
+			for _, spelled := range []string{folder, link + "/"} {
+				if out, err := inside(profile, fmt.Sprintf("/bin/ls %q", spelled)); err == nil {
+					t.Errorf("the folder was listed: %q", out)
+				}
+			}
+		})
+	}
+
+	t.Run("no folder named", func(t *testing.T) {
+		t.Setenv(config.CredentialsDirVar, "")
+		profile, err := materialize(1)
+		if err != nil {
+			t.Fatalf("materialize: %v", err)
+		}
+		for path, content := range files {
+			for _, script := range reads(path) {
+				if out, err := inside(profile, script); err != nil || !strings.Contains(out, content) {
+					t.Errorf("%s could not read it, so the denials above prove nothing: %v %q", script, err, out)
+				}
+			}
+		}
+	})
 }

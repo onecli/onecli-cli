@@ -271,6 +271,35 @@ func TestCredentialsDirRefusesARelativePath(t *testing.T) {
 	}
 }
 
+// NamedCredentialsDir is the named folder's path alone, which the sandbox
+// of an enforced run hides. It says the folder CredentialsDir uses, and it
+// makes nothing: the sandbox must not leave a folder behind.
+func TestNamedCredentialsDirSaysTheFolderAndMakesNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(CredentialsDirVar, "")
+	if got, err := NamedCredentialsDir(); err != nil || got != "" {
+		t.Fatalf("with the variable unset: %q, %v", got, err)
+	}
+
+	named := filepath.Join(t.TempDir(), "an app", "onecli")
+	t.Setenv(CredentialsDirVar, named+string(filepath.Separator))
+	got, err := NamedCredentialsDir()
+	if err != nil || got != named {
+		t.Fatalf("NamedCredentialsDir() = %q, %v, want %q", got, err, named)
+	}
+	if _, err := os.Stat(named); !os.IsNotExist(err) {
+		t.Fatalf("the folder was made: %v", err)
+	}
+	if used, err := CredentialsDir(); err != nil || used != got {
+		t.Fatalf("CredentialsDir() = %q, %v: not the folder NamedCredentialsDir says", used, err)
+	}
+
+	t.Setenv(CredentialsDirVar, filepath.Join("some", "folder"))
+	if got, err := NamedCredentialsDir(); err == nil || got != "" || !strings.Contains(err.Error(), CredentialsDirVar) {
+		t.Fatalf("a relative path: %q, %v, want a refusal that names the variable", got, err)
+	}
+}
+
 // An API is named by the variable or by api-host in the config file. The
 // hosted default that APIHost falls back to is not a name.
 func TestAPIHostNamed(t *testing.T) {

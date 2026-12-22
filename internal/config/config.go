@@ -296,21 +296,35 @@ func UpdateDir() (string, error) {
 	return filepath.Join(home, updateDir), nil
 }
 
+// NamedCredentialsDir returns the folder ONECLI_CREDENTIALS_DIR names, or
+// "" when the variable is unset. It makes nothing. The sandbox of an
+// enforced run reads it too, to hide the folder the sign-in is kept in.
+func NamedCredentialsDir() (string, error) {
+	named := os.Getenv(CredentialsDirVar)
+	if named == "" {
+		return "", nil
+	}
+	// A relative path would move the sign-in with the folder a command
+	// runs in: one command would store a key the next cannot find.
+	if !filepath.IsAbs(named) {
+		return "", fmt.Errorf("%s must be an absolute path", CredentialsDirVar)
+	}
+	return filepath.Clean(named), nil
+}
+
 // CredentialsDir returns the absolute path to the credentials directory:
 // the folder ONECLI_CREDENTIALS_DIR names, else the one in the home folder.
 // Creates the directory if it doesn't exist.
 func CredentialsDir() (string, error) {
-	if named := os.Getenv(CredentialsDirVar); named != "" {
-		// A relative path would move the sign-in with the folder a command
-		// runs in: one command would store a key the next cannot find.
-		if !filepath.IsAbs(named) {
-			return "", fmt.Errorf("%s must be an absolute path", CredentialsDirVar)
-		}
-		dir := filepath.Clean(named)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	named, err := NamedCredentialsDir()
+	if err != nil {
+		return "", err
+	}
+	if named != "" {
+		if err := os.MkdirAll(named, 0o700); err != nil {
 			return "", fmt.Errorf("creating credentials directory: %w", err)
 		}
-		return dir, nil
+		return named, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
