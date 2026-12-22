@@ -315,8 +315,8 @@ func TestHeldCallsErrorsCarryTheStatus(t *testing.T) {
 //
 //	openssl x509 -outform DER, for each in order | shasum -a 256
 const (
-	twoCAsFingerprint = "sha256:f031decd70f9c7743ad4e2fc1027825dde6cc0cbd392caf31b1ba3e9a4c05d41"
-	oldCAFingerprint  = "sha256:701da1cf16f131fab0772fd537a49a47dd3194127c093242aaef2eb2e3878db2"
+	twoCAsFingerprint = "sha256:c4ed5b25715dac628697b95aaf0a489591fc201576d81effe504e4e7fa58b83e"
+	oldCAFingerprint  = "sha256:ad9856fe2b190b217ae1052db401f43440266f008fe47dd8b5c2902e9302130b"
 )
 
 // twoCAs is testdata/gateway-ca.pem, and its first certificate alone.
@@ -331,7 +331,8 @@ func twoCAs(t *testing.T) (both, first string) {
 	return string(data), first + end
 }
 
-// The server computes the same fingerprint, so its value is pinned.
+// The server computes the same fingerprint: onecli pins the same value on the
+// same two certificates (packages/api/src/lib/gateway-ca.test.ts).
 func TestCAFingerprint(t *testing.T) {
 	both, first := twoCAs(t)
 	second := strings.TrimPrefix(both, first)
