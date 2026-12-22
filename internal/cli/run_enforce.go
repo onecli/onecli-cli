@@ -30,9 +30,26 @@ var enforceSupportedAgents = map[string]bool{
 	"Claude Code": true,
 }
 
-// claudeSandboxSettings is the sandbox block injected via --settings.
+// claudeHiddenFolders are the folders the agent may not read, the same
+// four the OneCLI sandbox hides (internal/sandbox): the person's OneCLI
+// keys and session tokens, and their SSH and AWS keys. Claude Code reads
+// "~/" as the home folder.
+var claudeHiddenFolders = []string{
+	"~/.ssh", "~/.aws", "~/.onecli/credentials", "~/.onecli/credentials-dev",
+}
+
+// claudeSandboxSettings is what is injected via --settings.
 type claudeSandboxSettings struct {
-	Sandbox claudeSandbox `json:"sandbox"`
+	Sandbox     claudeSandbox     `json:"sandbox"`
+	Permissions claudePermissions `json:"permissions"`
+}
+
+// claudePermissions are the rules for Claude Code's own tools. Its sandbox
+// covers Bash only: Read and Grep run in Claude Code itself, and read a
+// folder the sandbox denies unless a rule here does too. A deny wins over
+// every allow, and over --dangerously-skip-permissions.
+type claudePermissions struct {
+	Deny []string `json:"deny"`
 }
 
 type claudeSandbox struct {
@@ -45,6 +62,12 @@ type claudeSandbox struct {
 	// command fails inside the sandbox.
 	AllowUnsandboxedCommands bool                 `json:"allowUnsandboxedCommands"`
 	Network                  claudeSandboxNetwork `json:"network"`
+	Filesystem               claudeSandboxFiles   `json:"filesystem"`
+}
+
+// claudeSandboxFiles are the folders no Bash command may read.
+type claudeSandboxFiles struct {
+	DenyRead []string `json:"denyRead"`
 }
 
 type claudeSandboxNetwork struct {
@@ -72,6 +95,10 @@ func writeEnforceSettings(forwarderPort uint16) (string, error) {
 		return "", fmt.Errorf("creating settings dir: %w", err)
 	}
 
+	denied := make([]string, 0, len(claudeHiddenFolders))
+	for _, folder := range claudeHiddenFolders {
+		denied = append(denied, "Read("+folder+"/**)")
+	}
 	settings := claudeSandboxSettings{
 		Sandbox: claudeSandbox{
 			Enabled:                  true,
@@ -81,7 +108,9 @@ func writeEnforceSettings(forwarderPort uint16) (string, error) {
 				HTTPProxyPort:  forwarderPort,
 				AllowedDomains: []string{"*"},
 			},
+			Filesystem: claudeSandboxFiles{DenyRead: claudeHiddenFolders},
 		},
+		Permissions: claudePermissions{Deny: denied},
 	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {

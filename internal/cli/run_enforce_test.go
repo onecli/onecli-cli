@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,9 +93,21 @@ func TestWriteEnforceSettings(t *testing.T) {
 		t.Errorf("allowedDomains = %v (host policy belongs to the gateway)", got.Sandbox.Network.AllowedDomains)
 	}
 
+	// Each hidden folder is denied twice: to Bash by the sandbox, and to
+	// Claude Code's own tools by a permission rule.
+	for _, folder := range []string{"~/.ssh", "~/.aws", "~/.onecli/credentials", "~/.onecli/credentials-dev"} {
+		if !slices.Contains(got.Sandbox.Filesystem.DenyRead, folder) {
+			t.Errorf("Bash may read %s: denyRead = %v", folder, got.Sandbox.Filesystem.DenyRead)
+		}
+		if rule := "Read(" + folder + "/**)"; !slices.Contains(got.Permissions.Deny, rule) {
+			t.Errorf("the Read tool may read %s: deny = %v", folder, got.Permissions.Deny)
+		}
+	}
+
 	// Serialized keys must match Claude Code's schema exactly.
 	for _, key := range []string{`"sandbox"`, `"enabled"`, `"failIfUnavailable"`,
-		`"allowUnsandboxedCommands"`, `"httpProxyPort"`, `"allowedDomains"`} {
+		`"allowUnsandboxedCommands"`, `"httpProxyPort"`, `"allowedDomains"`,
+		`"filesystem"`, `"denyRead"`, `"permissions"`, `"deny"`} {
 		if !strings.Contains(string(data), key) {
 			t.Errorf("settings JSON missing key %s", key)
 		}
