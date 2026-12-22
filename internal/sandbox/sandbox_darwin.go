@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -197,7 +198,7 @@ var runsLater = []string{
 // definition: two copies of a security policy is how the docker.sock rule
 // stayed broken while a text assertion passed.
 func profileFor(home, dir string, forwarderPort uint16) string {
-	later, laterKept := locate(slices.Concat(inHome(home, runsLater), moved(), gitHooks(dir)))
+	later, laterKept := locate(slices.Concat(inHome(home, runsLater), moved(dir), gitHooks(dir)))
 	hidden, hiddenKept := locate(inHome(home, HiddenFolders()))
 	return strings.NewReplacer(
 		"{{RUNS_LATER}}", denyRule("file-write*", "subpath", later)+"\n"+
@@ -219,24 +220,46 @@ func inHome(home string, names []string) []string {
 	return paths
 }
 
-// moved is where the environment puts files of runsLater in place of the home.
-func moved() []string {
+// moved is where the environment puts files of runsLater in place of the home,
+// for a run that starts in dir. A shell takes a relative path from there, and
+// git mostly from the top of the repository.
+func moved(dir string) []string {
 	var paths []string
-	if dir := os.Getenv("ZDOTDIR"); filepath.IsAbs(dir) {
-		for _, name := range runsLater {
-			if strings.HasPrefix(name, ".z") {
-				paths = append(paths, dir+"/"+name)
+	for _, start := range []string{dir, repoTop(dir)} {
+		if folder := os.Getenv("ZDOTDIR"); folder != "" {
+			for _, name := range runsLater {
+				if strings.HasPrefix(name, ".z") {
+					paths = append(paths, from(start, folder)+"/"+name)
+				}
 			}
 		}
-	}
-	if dir := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
-		paths = append(paths, dir+"/git")
-	}
-	// Often /dev/null, for no config. Everything writes to that.
-	if file := os.Getenv("GIT_CONFIG_GLOBAL"); filepath.IsAbs(file) && !strings.HasPrefix(file, "/dev/") {
-		paths = append(paths, file)
+		if folder := os.Getenv("XDG_CONFIG_HOME"); folder != "" {
+			paths = append(paths, from(start, folder)+"/git")
+		}
+		if file := os.Getenv("GIT_CONFIG_GLOBAL"); file != "" {
+			paths = append(paths, from(start, file))
+		}
 	}
 	return paths
+}
+
+// repoTop is the top folder of the git repository dir is in, or dir outside one.
+func repoTop(dir string) string {
+	_, folder := follow(dir)
+	for ; folder != filepath.Dir(folder); folder = filepath.Dir(folder) {
+		if _, err := os.Stat(folder + "/.git"); err == nil {
+			return folder
+		}
+	}
+	return dir
+}
+
+// from is what path names, seen from dir.
+func from(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return dir + "/" + path
 }
 
 // gitHooks is the hooks folder of each git repository dir is in, and the files
@@ -280,10 +303,7 @@ func folderIn(dir, file string) string {
 	if err != nil {
 		return ""
 	}
-	path := strings.TrimRight(strings.TrimPrefix(string(data), "gitdir: "), "\r\n")
-	if !filepath.IsAbs(path) {
-		path = dir + "/" + path
-	}
+	path := from(dir, strings.TrimRight(strings.TrimPrefix(string(data), "gitdir: "), "\r\n"))
 	if !isFolder(path) {
 		return ""
 	}
@@ -300,16 +320,10 @@ func isFolder(path string) bool {
 // and every folder above. Seatbelt matches the real path of a file, so a rule
 // on the path of a symlink would load cleanly and match nothing. A symlink in
 // one of the folders, such as a ~/.ssh/config that leads to a dotfiles repo, is
-// one more path.
+// one more path, and so is one in a folder that leads to.
 func locate(paths []string) (real, kept []string) {
-	all := slices.Clone(paths)
-	for _, path := range paths {
-		_, end := follow(path)
-		all = append(all, linksIn(end)...)
-	}
-	for _, path := range all {
-		links, end := follow(path)
-		real = append(real, end)
+	for todo := slices.Clone(paths); len(todo) > 0; todo = todo[1:] {
+		links, end := follow(todo[0])
 		kept = append(kept, links...)
 		for _, place := range append(links, end) {
 			// Up to the root, which nothing can rename or clone.
@@ -317,16 +331,34 @@ func locate(paths []string) (real, kept []string) {
 				kept = append(kept, dir)
 			}
 		}
+		// A link to /dev/null stands for an empty file, and every command writes
+		// to that. A folder seen before is where a loop of links ends.
+		if strings.HasPrefix(end, "/dev/") || slices.Contains(real, end) {
+			continue
+		}
+		real = append(real, end)
+		todo = append(todo, linksIn(end)...)
 	}
 	return real, kept
 }
 
+// sampleHook is what the profile lets an agent write in a hooks folder.
+var sampleHook = regexp.MustCompile(`/\.git/hooks/[^/]*\.sample$`)
+
 // linksIn is the symlinks in a folder, at any depth. What cannot be read has
-// none.
+// none, and a sample hook does not count: an agent could make one a link to a
+// folder of the person's, and the next run would deny that.
 func linksIn(folder string) []string {
 	var links []string
 	_ = filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Type() == fs.ModeSymlink {
+		switch {
+		case err != nil:
+			return nil
+		case sampleHook.MatchString(path):
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+		case entry.Type() == fs.ModeSymlink:
 			links = append(links, path)
 		}
 		return nil
@@ -418,7 +450,8 @@ func materialize(forwarderPort uint16) (string, error) {
 	}
 	// The agent cannot make a folder the profile keeps in place, and its tools
 	// need some that may be missing, such as ~/.config.
-	_, kept := locate(slices.Concat(inHome(home, runsLater), moved()))
+	start, _ := os.Getwd()
+	_, kept := locate(slices.Concat(inHome(home, runsLater), moved(start)))
 	for _, folder := range kept {
 		_ = os.MkdirAll(folder, 0o700)
 	}

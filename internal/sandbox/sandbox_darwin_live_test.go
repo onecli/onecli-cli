@@ -267,24 +267,34 @@ func TestLiveProfileKeepsHiddenFoldersHidden(t *testing.T) {
 	}
 }
 
-// A dotfile manager can link the files in a hidden folder one by one. Each is
-// hidden where it really is.
+// A dotfile manager can link what is in a hidden folder piece by piece. A key
+// is hidden where it really is, however many links lead there.
 func TestLiveProfileHidesALinkedKeyFile(t *testing.T) {
 	if err := available(); err != nil {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
 	_, home := plantKeys(t, "")
-	if out, err := runUnder(permissiveProfile(t), home, "/bin/mkdir dot && /bin/mv .ssh/key dot/key && /bin/ln -s ../dot/key .ssh/key"); err != nil {
+	setup := "set -e; /bin/mkdir -p dot/keys far; /bin/mv .ssh/key dot/key; /bin/ln -s ../dot/key .ssh/key; " +
+		"/bin/cp dot/key far/key; /bin/ln -s ../dot/keys .ssh/keys; /bin/ln -s ../../far/key dot/keys/key; " +
+		"/bin/ln -s . dot/keys/loop; /bin/ln -s /dev/null .ssh/known_hosts"
+	if out, err := runUnder(permissiveProfile(t), home, setup); err != nil {
 		t.Fatalf("setup: %v %q", err, out)
 	}
 	profile, err := materialize(1)
 	if err != nil {
 		t.Fatalf("materialize: %v", err)
 	}
-	for _, script := range []string{"/bin/cat dot/key", "/bin/mv dot/key x && /bin/cat x", "/bin/mv dot x && /bin/cat x/key"} {
+	for _, script := range []string{
+		"/bin/cat dot/key", "/bin/mv dot/key x && /bin/cat x", "/bin/mv dot x && /bin/cat x/key",
+		"/bin/cat far/key", "/bin/mv far x && /bin/cat x/key",
+	} {
 		if out, err := runUnder(profile, home, script); err == nil || strings.Contains(out, plantedKey) {
 			t.Errorf("%s read the key: %q", script, out)
 		}
+	}
+	// Every command writes to /dev/null, also where a link leads to it.
+	if out, err := runUnder(profile, home, "echo > /dev/null && /bin/cat /dev/null"); err != nil {
+		t.Errorf("/dev/null was refused: %v %q", err, out)
 	}
 }
 

@@ -342,6 +342,55 @@ func TestGitHooks(t *testing.T) {
 	}
 }
 
+// A shell takes a relative path in one of these from where it starts, and git
+// mostly from the top of the repository.
+func TestProfileFollowsARelativeVariable(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"repo/.git", "repo/sub"} {
+		if err := os.MkdirAll(filepath.Join(base, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, file := range map[string]string{
+		"ZDOTDIR": "conf/.zshrc", "XDG_CONFIG_HOME": "conf/git", "GIT_CONFIG_GLOBAL": "conf",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "./conf")
+			got := profileFor(base, filepath.Join(base, "repo", "sub"), 1)
+			for _, dir := range []string{"repo", "repo/sub"} {
+				if want := `(subpath "` + filepath.Join(base, dir, file) + `")`; !strings.Contains(got, want) {
+					t.Errorf("profile missing %q", want)
+				}
+			}
+		})
+	}
+}
+
+// An agent may write a sample hook, which git never runs. One that is a link
+// must not have the next run deny the folder it leads to.
+func TestProfileLeavesWhereASampleHookLeads(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := filepath.Join(base, "repo", ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.sample", "pre-commit"} {
+		if err := os.Symlink(filepath.Join(base, "to-"+name), filepath.Join(hooks, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := profileFor(base, filepath.Join(base, "repo"), 1)
+	if !strings.Contains(got, "/to-pre-commit") || strings.Contains(got, "/to-a.sample") {
+		t.Error("want where the hook leads denied, and not where the sample does")
+	}
+}
+
 // The agent can read the profile, and can make a git file a link to a key it
 // cannot read. What the file holds must not get there, and one that is a pipe
 // must not hang the person's next run.
