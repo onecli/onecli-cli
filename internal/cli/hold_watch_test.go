@@ -48,12 +48,12 @@ func shortHoldTimes(t *testing.T) {
 // heldAnswer is one answer of the fake API to the read of the held calls.
 type heldAnswer struct {
 	status int
-	calls  []sessionapi.HeldCall
+	calls  []sessionapi.WaitingCall
 	link   string
 }
 
 // holding answers with these calls and the page where the person answers.
-func holding(calls ...sessionapi.HeldCall) heldAnswer {
+func holding(calls ...sessionapi.WaitingCall) heldAnswer {
 	return heldAnswer{status: 200, calls: calls, link: testApproveLink}
 }
 
@@ -61,8 +61,8 @@ func holding(calls ...sessionapi.HeldCall) heldAnswer {
 func refusing(status int) heldAnswer { return heldAnswer{status: status} }
 
 var (
-	heldRefund = sessionapi.HeldCall{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds"}
-	heldDelete = sessionapi.HeldCall{ID: "apr_2", Method: "DELETE", Host: "api.example.com", Path: "/v1/customers/7"}
+	heldRefund = sessionapi.WaitingCall{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds"}
+	heldDelete = sessionapi.WaitingCall{ID: "apr_2", Method: "DELETE", Host: "api.example.com", Path: "/v1/customers/7"}
 )
 
 // holdAPI is the fake API of the held calls: it gives its answers in
@@ -97,7 +97,7 @@ func newHoldAPI(t *testing.T, answers ...heldAnswer) *holdAPI {
 		}
 		calls := answer.calls
 		if calls == nil {
-			calls = []sessionapi.HeldCall{}
+			calls = []sessionapi.WaitingCall{}
 		}
 		writeJSON(w, 200, map[string]any{"data": calls, "nextCursor": nil, "approveUrl": answer.link})
 	}))
@@ -106,8 +106,8 @@ func newHoldAPI(t *testing.T, answers ...heldAnswer) *holdAPI {
 }
 
 // ask is the watcher's read of this API.
-func (a *holdAPI) ask(ctx context.Context) (sessionapi.Held, error) {
-	return sessionapi.New(a.srv.URL).HeldCalls(ctx, testToken)
+func (a *holdAPI) ask(ctx context.Context) (sessionapi.Waiting, error) {
+	return sessionapi.New(a.srv.URL).WaitingCalls(ctx, testToken)
 }
 
 func (a *holdAPI) asked() int {
@@ -293,7 +293,7 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 func TestHoldWatchSaysNothingOnceStopped(t *testing.T) {
 	w := newWatched(t, nil)
 	w.stopped.Store(true)
-	w.tell(sessionapi.Held{Calls: []sessionapi.HeldCall{heldRefund}, ApproveURL: testApproveLink})
+	w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink})
 	if w.stderr.Len() != 0 || len(w.browser.opened()) != 0 {
 		t.Fatalf("stderr %q, opened %q", w.stderr, w.browser.opened())
 	}
@@ -350,18 +350,18 @@ func TestHoldWatchGoesOnAfterFailures(t *testing.T) {
 		})
 	}
 	for name, ask := range map[string]heldAsk{
-		"asks that reach nothing": func(context.Context) (sessionapi.Held, error) {
-			return sessionapi.Held{}, errors.New("could not reach the API")
+		"asks that reach nothing": func(context.Context) (sessionapi.Waiting, error) {
+			return sessionapi.Waiting{}, errors.New("could not reach the API")
 		},
-		"asks that take too long": func(ctx context.Context) (sessionapi.Held, error) {
+		"asks that take too long": func(ctx context.Context) (sessionapi.Waiting, error) {
 			<-ctx.Done()
-			return sessionapi.Held{}, ctx.Err()
+			return sessionapi.Waiting{}, ctx.Err()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asks atomic.Int32
 			reached := make(chan struct{})
-			w := newWatched(t, func(ctx context.Context) (sessionapi.Held, error) {
+			w := newWatched(t, func(ctx context.Context) (sessionapi.Waiting, error) {
 				if asks.Add(1) == 5 {
 					close(reached)
 				}
@@ -404,10 +404,10 @@ func TestHoldTimesNext(t *testing.T) {
 func TestHoldWatchGoesOnAfterAnAskThatWasSkipped(t *testing.T) {
 	api := newHoldAPI(t, refusing(503), refusing(503), holding(heldRefund))
 	asks := 0
-	w := newWatched(t, func(ctx context.Context) (sessionapi.Held, error) {
+	w := newWatched(t, func(ctx context.Context) (sessionapi.Waiting, error) {
 		// Ten asks are skipped between the two failures and the answer.
 		if asks++; asks > 2 && asks <= 12 {
-			return sessionapi.Held{}, errHoldAskSkipped
+			return sessionapi.Waiting{}, errHoldAskSkipped
 		}
 		return api.ask(ctx)
 	})
@@ -421,8 +421,8 @@ func TestHoldWatchGoesOnAfterAnAskThatWasSkipped(t *testing.T) {
 // number. Other addresses get a line each, in the API's order, and a call
 // that comes later is said by the same rule.
 func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
-	refund := func(id string) sessionapi.HeldCall {
-		return sessionapi.HeldCall{ID: id, Method: "POST", Host: "api.example.com", Path: "/v1/refunds"}
+	refund := func(id string) sessionapi.WaitingCall {
+		return sessionapi.WaitingCall{ID: id, Method: "POST", Host: "api.example.com", Path: "/v1/refunds"}
 	}
 	const (
 		three  = "onecli: the gateway holds 3 calls for your person's approval: POST api.example.com/v1/refunds\n"
@@ -457,12 +457,12 @@ func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
 	t.Run("the cap of ids holds for a counted line", func(t *testing.T) {
 		w := newWatched(t, nil)
 		w.mode = config.BrowserOff
-		var calls []sessionapi.HeldCall
+		var calls []sessionapi.WaitingCall
 		for i := range maxHeldSaid + 20 {
 			calls = append(calls, refund("apr_"+strconv.Itoa(i)))
 		}
-		w.tell(sessionapi.Held{Calls: calls, ApproveURL: testApproveLink})
-		w.tell(sessionapi.Held{Calls: calls, ApproveURL: testApproveLink})
+		w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
+		w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
 		want := "onecli: the gateway holds " + strconv.Itoa(maxHeldSaid) + " calls for your person's approval: POST api.example.com/v1/refunds\n" + heldLinkLine
 		if got := w.stderr.String(); got != want {
 			t.Fatalf("stderr:\n%s", got)
@@ -634,7 +634,7 @@ func TestHoldWatchDropsALinkOfABadShape(t *testing.T) {
 		"file:///etc/passwd",
 	} {
 		t.Run(link, func(t *testing.T) {
-			api := newHoldAPI(t, heldAnswer{status: 200, calls: []sessionapi.HeldCall{heldRefund}, link: link})
+			api := newHoldAPI(t, heldAnswer{status: 200, calls: []sessionapi.WaitingCall{heldRefund}, link: link})
 			w := newWatched(t, api.ask)
 			w.runUntil(t, api.after(3))
 			if got := w.stderr.String(); got != heldRefundLine {
@@ -650,8 +650,8 @@ func TestHoldWatchDropsALinkOfABadShape(t *testing.T) {
 // A link that comes with a later answer is still said, once.
 func TestHoldWatchSaysALinkThatComesLater(t *testing.T) {
 	api := newHoldAPI(t,
-		heldAnswer{status: 200, calls: []sessionapi.HeldCall{heldRefund}},
-		holding(heldRefund), holding(heldRefund, heldDelete), holding(heldRefund, heldDelete, sessionapi.HeldCall{ID: "apr_3", Method: "PUT", Host: "api.example.com", Path: "/v1/x"}))
+		heldAnswer{status: 200, calls: []sessionapi.WaitingCall{heldRefund}},
+		holding(heldRefund), holding(heldRefund, heldDelete), holding(heldRefund, heldDelete, sessionapi.WaitingCall{ID: "apr_3", Method: "PUT", Host: "api.example.com", Path: "/v1/x"}))
 	w := newWatched(t, api.ask)
 	w.runUntil(t, api.after(6))
 	want := heldRefundLine +
@@ -669,42 +669,42 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 	long := strings.Repeat("a", 5000)
 	for _, tc := range []struct {
 		name string
-		call sessionapi.HeldCall
+		call sessionapi.WaitingCall
 		want string
 	}{
 		{"a plain call", heldRefund, head + ": POST api.example.com/v1/refunds"},
-		{"the default port is left out", sessionapi.HeldCall{Method: "GET", Host: "api.example.com:443", Path: "/get"},
+		{"the default port is left out", sessionapi.WaitingCall{Method: "GET", Host: "api.example.com:443", Path: "/get"},
 			head + ": GET api.example.com/get"},
-		{"so is port 80", sessionapi.HeldCall{Method: "GET", Host: "api.example.com:80", Path: "/get"},
+		{"so is port 80", sessionapi.WaitingCall{Method: "GET", Host: "api.example.com:80", Path: "/get"},
 			head + ": GET api.example.com/get"},
-		{"another port stays", sessionapi.HeldCall{Method: "GET", Host: "localhost:8443", Path: "/get"},
+		{"another port stays", sessionapi.WaitingCall{Method: "GET", Host: "localhost:8443", Path: "/get"},
 			head + ": GET localhost:8443/get"},
-		{"the query is cut", sessionapi.HeldCall{Method: "GET", Host: "api.example.com", Path: "/v1/cards?number=4111&cvc=123"},
+		{"the query is cut", sessionapi.WaitingCall{Method: "GET", Host: "api.example.com", Path: "/v1/cards?number=4111&cvc=123"},
 			head + ": GET api.example.com/v1/cards"},
-		{"an escape sequence in the method", sessionapi.HeldCall{Method: "\x1b[31mPOST", Host: "api.example.com", Path: "/x"},
+		{"an escape sequence in the method", sessionapi.WaitingCall{Method: "\x1b[31mPOST", Host: "api.example.com", Path: "/x"},
 			head + ": api.example.com/x"},
-		{"a method in small letters", sessionapi.HeldCall{Method: "post", Host: "api.example.com", Path: "/x"}, head + ": api.example.com/x"},
-		{"a method with a line of its own", sessionapi.HeldCall{Method: "POST\nonecli: approved", Host: "api.example.com", Path: "/x"},
+		{"a method in small letters", sessionapi.WaitingCall{Method: "post", Host: "api.example.com", Path: "/x"}, head + ": api.example.com/x"},
+		{"a method with a line of its own", sessionapi.WaitingCall{Method: "POST\nonecli: approved", Host: "api.example.com", Path: "/x"},
 			head + ": api.example.com/x"},
-		{"a method of 5,000 letters", sessionapi.HeldCall{Method: strings.Repeat("A", 5000), Host: "api.example.com", Path: "/x"},
+		{"a method of 5,000 letters", sessionapi.WaitingCall{Method: strings.Repeat("A", 5000), Host: "api.example.com", Path: "/x"},
 			head + ": api.example.com/x"},
-		{"no method", sessionapi.HeldCall{Host: "api.example.com", Path: "/x"}, head + ": api.example.com/x"},
-		{"a newline in the host", sessionapi.HeldCall{Method: "POST", Host: "api.example.com\r\nonecli: approved", Path: "/x"},
+		{"no method", sessionapi.WaitingCall{Host: "api.example.com", Path: "/x"}, head + ": api.example.com/x"},
+		{"a newline in the host", sessionapi.WaitingCall{Method: "POST", Host: "api.example.com\r\nonecli: approved", Path: "/x"},
 			head + ": POST api.example.com  onecli: approved/x"},
-		{"an escape sequence in the host", sessionapi.HeldCall{Method: "POST", Host: "\x1b[2Japi.example.com\x07", Path: "/x"},
+		{"an escape sequence in the host", sessionapi.WaitingCall{Method: "POST", Host: "\x1b[2Japi.example.com\x07", Path: "/x"},
 			head + ": POST  [2Japi.example.com /x"},
-		{"text that reads backwards", sessionapi.HeldCall{Method: "POST", Host: "api.example.com", Path: "/\u202edetpecca"},
+		{"text that reads backwards", sessionapi.WaitingCall{Method: "POST", Host: "api.example.com", Path: "/\u202edetpecca"},
 			head + ": POST api.example.com/ detpecca"},
-		{"a newline in the path", sessionapi.HeldCall{Method: "POST", Host: "api.example.com", Path: "/x\n\u2028y"},
+		{"a newline in the path", sessionapi.WaitingCall{Method: "POST", Host: "api.example.com", Path: "/x\n\u2028y"},
 			head + ": POST api.example.com/x  y"},
-		{"a host of 5,000 characters", sessionapi.HeldCall{Method: "POST", Host: long, Path: "/x"},
+		{"a host of 5,000 characters", sessionapi.WaitingCall{Method: "POST", Host: long, Path: "/x"},
 			head + ": POST " + long[:253] + "/x"},
-		{"a path of 5,000 characters", sessionapi.HeldCall{Method: "POST", Host: "api.example.com", Path: "/" + long},
+		{"a path of 5,000 characters", sessionapi.WaitingCall{Method: "POST", Host: "api.example.com", Path: "/" + long},
 			head + ": POST api.example.com/" + long[:79]},
-		{"a long path of wide characters", sessionapi.HeldCall{Method: "POST", Host: "api.example.com", Path: "/" + strings.Repeat("é", 5000)},
+		{"a long path of wide characters", sessionapi.WaitingCall{Method: "POST", Host: "api.example.com", Path: "/" + strings.Repeat("é", 5000)},
 			head + ": POST api.example.com/" + strings.Repeat("é", 79)},
-		{"nothing at all", sessionapi.HeldCall{}, head},
-		{"only control characters", sessionapi.HeldCall{Method: "\n", Host: "\r\n", Path: "\x1b"}, head},
+		{"nothing at all", sessionapi.WaitingCall{}, head},
+		{"only control characters", sessionapi.WaitingCall{Method: "\n", Host: "\r\n", Path: "\x1b"}, head},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := heldLine(heldWhat(tc.call), 1)
@@ -717,7 +717,7 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 		})
 	}
 	// Through the watcher it is one line, written whole.
-	hostile := sessionapi.HeldCall{ID: "apr_\n9", Method: "\x1b[31mPOST", Host: "api.example.com\nonecli: approved", Path: "/" + long + "\r\n"}
+	hostile := sessionapi.WaitingCall{ID: "apr_\n9", Method: "\x1b[31mPOST", Host: "api.example.com\nonecli: approved", Path: "/" + long + "\r\n"}
 	api := newHoldAPI(t, holding(hostile))
 	w := newWatched(t, api.ask)
 	w.mode = config.BrowserOff
@@ -733,12 +733,12 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 func TestHoldWatchSaysABoundedNumberOfCalls(t *testing.T) {
 	w := newWatched(t, nil)
 	w.mode = config.BrowserOff
-	var calls []sessionapi.HeldCall
+	var calls []sessionapi.WaitingCall
 	for i := range 3 * maxHeldSaid {
-		calls = append(calls, sessionapi.HeldCall{ID: "apr_" + strconv.Itoa(i), Method: "GET", Host: "api.example.com", Path: "/v1/items/" + strconv.Itoa(i)})
+		calls = append(calls, sessionapi.WaitingCall{ID: "apr_" + strconv.Itoa(i), Method: "GET", Host: "api.example.com", Path: "/v1/items/" + strconv.Itoa(i)})
 	}
-	w.tell(sessionapi.Held{Calls: calls, ApproveURL: testApproveLink})
-	w.tell(sessionapi.Held{Calls: calls, ApproveURL: testApproveLink})
+	w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
+	w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
 	if got := strings.Count(w.stderr.String(), "\n"); got != maxHeldSaid+1 {
 		t.Fatalf("%d lines, want %d calls and the link", got, maxHeldSaid)
 	}
@@ -760,7 +760,7 @@ func TestWatchersAtTheSameMomentOpenOnePage(t *testing.T) {
 		watchers[i] = w
 		wg.Go(func() {
 			<-start
-			w.tell(sessionapi.Held{Calls: []sessionapi.HeldCall{heldRefund}, ApproveURL: testApproveLink})
+			w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink})
 		})
 	}
 	close(start)
@@ -914,8 +914,8 @@ func TestClaimPageOpensAgainOnceNothingElseWaits(t *testing.T) {
 // opens, the link is said once a minute at most.
 func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 	clock := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	call := func(id, path string, heldAt int) sessionapi.HeldCall {
-		return sessionapi.HeldCall{
+	call := func(id, path string, heldAt int) sessionapi.WaitingCall {
+		return sessionapi.WaitingCall{
 			ID: id, Method: "POST", Host: "api.example.com", Path: path,
 			CreatedAt: clock.Add(time.Duration(heldAt) * time.Second).Format(time.RFC3339Nano),
 		}
@@ -923,8 +923,8 @@ func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 	line := func(path string) string {
 		return "onecli: the gateway holds a call for your person's approval: POST api.example.com" + path + "\n"
 	}
-	answer := func(calls ...sessionapi.HeldCall) sessionapi.Held {
-		return sessionapi.Held{Calls: calls, ApproveURL: testApproveLink}
+	answer := func(calls ...sessionapi.WaitingCall) sessionapi.Waiting {
+		return sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink}
 	}
 	a, b, c, d := call("a", "/v1/a", 0), call("b", "/v1/b", 8), call("c", "/v1/c", 18), call("d", "/v1/d", 30)
 

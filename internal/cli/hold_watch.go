@@ -72,7 +72,7 @@ const (
 
 // heldAsk reads the calls the gateway holds for the session of one
 // command. errHoldAskSkipped says it had nothing to ask with this time.
-type heldAsk func(ctx context.Context) (sessionapi.Held, error)
+type heldAsk func(ctx context.Context) (sessionapi.Waiting, error)
 
 // errHoldAskSkipped is the answer of an ask that was not made. It is not
 // a failure and not an answer: nothing is said and no count changes.
@@ -193,7 +193,7 @@ func (t holdTimes) next(elapsed time.Duration, failures int) time.Duration {
 // with one METHOD host/path are one line with their number: commands that
 // run together hold the same call several times, and each would print the
 // same line for each. Lines come in the order the API gave the calls.
-func (h *holdWatch) tell(held sessionapi.Held) {
+func (h *holdWatch) tell(held sessionapi.Waiting) {
 	if h.said == nil {
 		h.said = map[string]bool{}
 	}
@@ -279,7 +279,7 @@ func personHere(getenv func(string) string, goos string) bool {
 type heldSpan struct{ oldest, newest time.Time }
 
 // spanOf reads the span of calls. A time that does not read is left out.
-func spanOf(calls []sessionapi.HeldCall) heldSpan {
+func spanOf(calls []sessionapi.WaitingCall) heldSpan {
 	var span heldSpan
 	for _, call := range calls {
 		at, err := time.Parse(time.RFC3339, call.CreatedAt)
@@ -389,7 +389,7 @@ const (
 // without its query and the host without its default port, as the
 // dashboard shows it. Every part comes from a server, so none can end the
 // line, move the cursor or run on without end.
-func heldWhat(call sessionapi.HeldCall) string {
+func heldWhat(call sessionapi.WaitingCall) string {
 	path, _, _ := strings.Cut(call.Path, "?")
 	what := firstRunes(output.Clean(bareHost(call.Host)), heldHostMax) + firstRunes(output.Clean(path), heldPathMax)
 	if heldMethodRE.MatchString(call.Method) {

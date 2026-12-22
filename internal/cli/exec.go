@@ -302,7 +302,7 @@ func (o *execOptions) run(ctx context.Context) error {
 		return err
 	}
 	client, token := f.SessionAPI(), cfg.Env[sessionenv.TokenVar]
-	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, token) }
+	o.held = func(ctx context.Context) (sessionapi.Waiting, error) { return client.WaitingCalls(ctx, token) }
 	if callWay == localproxy.WayAddress {
 		srv := &localproxy.Server{Upstream: func(context.Context) (localproxy.Upstream, error) { return up, nil }}
 		// The command holds no token in the address form: its own onecli
@@ -402,7 +402,7 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 	// The run's forwarder adds the session's token, as for status and check.
 	// For this read it uses only the session it holds now, and never renews
 	// one: watching alone does not keep the run's session alive.
-	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, "") }
+	o.held = func(ctx context.Context) (sessionapi.Waiting, error) { return client.WaitingCalls(ctx, "") }
 	return o.start(binary, args, env)
 }
 
@@ -413,12 +413,12 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 // session held the ask is skipped. The command's own calls renew the
 // session through the forwarder, and the next ask finds that token.
 func signInHeldAsk(src *sessionSource, client *sessionapi.Client) heldAsk {
-	return func(ctx context.Context) (sessionapi.Held, error) {
+	return func(ctx context.Context) (sessionapi.Waiting, error) {
 		sess, ok := src.held()
 		if !ok {
-			return sessionapi.Held{}, errHoldAskSkipped
+			return sessionapi.Waiting{}, errHoldAskSkipped
 		}
-		return client.HeldCalls(ctx, sess.Token)
+		return client.WaitingCalls(ctx, sess.Token)
 	}
 }
 
