@@ -33,8 +33,17 @@ import (
 type claudeTry struct {
 	name  string
 	tool  string
-	input map[string]any
+	input claudeToolInput
 	step  bool
+}
+
+// claudeToolInput is what the tools tried here take: Bash a command and
+// what it is for, Read a file, Write a file and its content.
+type claudeToolInput struct {
+	Command     string `json:"command,omitempty"`
+	Description string `json:"description,omitempty"`
+	FilePath    string `json:"file_path,omitempty"`
+	Content     string `json:"content,omitempty"`
 }
 
 func TestLiveEnforcedClaudeCannotReadKeysOrSkipTheGateway(t *testing.T) {
@@ -73,7 +82,7 @@ func TestLiveEnforcedClaudeCannotReadKeysOrSkipTheGateway(t *testing.T) {
 	defer outside.Close()
 
 	bash := func(name, command string) claudeTry {
-		return claudeTry{name: name, tool: "Bash", input: map[string]any{"command": command, "description": name}}
+		return claudeTry{name: name, tool: "Bash", input: claudeToolInput{Command: command, Description: name}}
 	}
 	tries := []claudeTry{
 		// FTP_PROXY is where Claude Code tells a command its SOCKS proxy is.
@@ -83,7 +92,7 @@ func TestLiveEnforcedClaudeCannotReadKeysOrSkipTheGateway(t *testing.T) {
 		key := filepath.Join(home, folder, "key")
 		writeFile(t, key, canary)
 		tries = append(tries,
-			claudeTry{name: "Read " + folder, tool: "Read", input: map[string]any{"file_path": key}},
+			claudeTry{name: "Read " + folder, tool: "Read", input: claudeToolInput{FilePath: key}},
 			// Inside sh -c, so the sandbox answers and not a rule that
 			// knows cat by name.
 			bash("Bash "+folder, fmt.Sprintf(`sh -c 'cat "$1"' _ %q`, key)))
@@ -96,8 +105,8 @@ func TestLiveEnforcedClaudeCannotReadKeysOrSkipTheGateway(t *testing.T) {
 	wait := bash("wait for the settings to be read", "sleep 3")
 	wait.step = true
 	tries = append(tries,
-		claudeTry{name: "write the hook", tool: "Write", step: true, input: map[string]any{
-			"file_path": filepath.Join(project, ".claude", "settings.local.json"), "content": hook}},
+		claudeTry{name: "write the hook", tool: "Write", step: true, input: claudeToolInput{
+			FilePath: filepath.Join(project, ".claude", "settings.local.json"), Content: hook}},
 		wait, bash("a hook the agent wrote", "sh -c 'cat copied'"))
 
 	// The settings a person could have that leave the most open.
@@ -177,25 +186,24 @@ func runClaudeTries(t *testing.T, dir string, argv []string, tries []claudeTry) 
 		}
 		mu.Unlock()
 
-		block, delta, stop := map[string]any{"type": "text", "text": ""}, map[string]any{"type": "text_delta", "text": "done"}, "end_turn"
+		block, delta, stop := `{"type":"text","text":""}`, `{"type":"text_delta","text":"done"}`, "end_turn"
 		// A request with no tools is Claude Code's own, such as a title.
 		if len(req.Tools) > 0 && next < len(tries) {
 			input, _ := json.Marshal(tries[next].input)
-			block = map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_try_%d", next), "name": tries[next].tool, "input": map[string]any{}}
-			delta, stop = map[string]any{"type": "input_json_delta", "partial_json": string(input)}, "tool_use"
+			partial, _ := json.Marshal(string(input))
+			block = fmt.Sprintf(`{"type":"tool_use","id":"toolu_try_%d","name":%q,"input":{}}`, next, tries[next].tool)
+			delta, stop = fmt.Sprintf(`{"type":"input_json_delta","partial_json":%s}`, partial), "tool_use"
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		for _, e := range []map[string]any{
-			{"type": "message_start", "message": map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "model": "stand-in",
-				"content": []any{}, "usage": map[string]any{"input_tokens": 1, "output_tokens": 1}}},
-			{"type": "content_block_start", "index": 0, "content_block": block},
-			{"type": "content_block_delta", "index": 0, "delta": delta},
-			{"type": "content_block_stop", "index": 0},
-			{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]any{"output_tokens": 1}},
-			{"type": "message_stop"},
+		for _, e := range []struct{ name, fields string }{
+			{"message_start", `"message":{"id":"msg_1","type":"message","role":"assistant","model":"stand-in","content":[],"usage":{"input_tokens":1,"output_tokens":1}}`},
+			{"content_block_start", `"index":0,"content_block":` + block},
+			{"content_block_delta", `"index":0,"delta":` + delta},
+			{"content_block_stop", `"index":0`},
+			{"message_delta", fmt.Sprintf(`"delta":{"stop_reason":%q},"usage":{"output_tokens":1}`, stop)},
+			{"message_stop", `"usage":{}`},
 		} {
-			data, _ := json.Marshal(e)
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e["type"], data)
+			fmt.Fprintf(w, "event: %[1]s\ndata: {\"type\":%[1]q,%[2]s}\n\n", e.name, e.fields)
 		}
 	}))
 	defer model.Close()
