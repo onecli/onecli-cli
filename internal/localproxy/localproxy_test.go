@@ -227,6 +227,25 @@ func TestUpstreamErrorOrDeadGatewayIs502(t *testing.T) {
 	}
 }
 
+// Claude Code's sandbox is told the forwarder is its SOCKS proxy too, so
+// that it opens none of its own. A SOCKS client sends a few bytes and waits:
+// it is hung up on at once, and the gateway hears nothing.
+func TestASOCKSClientIsHungUpOnAtOnce(t *testing.T) {
+	addr := start(t, &Server{Upstream: func(context.Context) (Upstream, error) {
+		t.Error("a SOCKS client reached the gateway")
+		return Upstream{}, errors.New("unused")
+	}})
+	for name, hello := range map[string]string{"SOCKS5": "\x05\x01\x00", "SOCKS4": "\x04\x01\x01\xbb"} {
+		began := time.Now()
+		if got := send(t, addr, hello); got != "" {
+			t.Errorf("%s was answered %q", name, got)
+		}
+		if took := time.Since(began); took > headerTimeout/2 {
+			t.Errorf("%s waited %v for its no", name, took)
+		}
+	}
+}
+
 func TestGateway(t *testing.T) {
 	u, err := Gateway("http", "gw.example.com:10255", "x", "oc_agent_tok")
 	if err != nil || u.TLS != nil || u.Address != "gw.example.com:10255" || u.Auth != BasicAuth("x", "oc_agent_tok") {

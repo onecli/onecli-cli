@@ -100,9 +100,16 @@ Under --enforce nothing but the gateway is reachable, so an SDK cannot
 call the OneCLI API at all.
 
 With --enforce, the agent runs in an OS sandbox whose only way out is the
-gateway, so no call can skip it, and where your OneCLI keys cannot be
-read. Without --enforce, the agent runs as you and can read your files,
-your OneCLI keys among them.
+gateway, so no call can skip it, and where your OneCLI, SSH and AWS keys
+cannot be read. Without --enforce, the agent runs as you and can read your
+files, your OneCLI keys among them.
+
+For Claude Code, that is its own sandbox. It holds the commands Claude
+runs, and Claude's file tools cannot open your keys either. Outside it,
+and so not held by --enforce, are hooks, MCP servers, plugins, commands you
+type after '!', and what your own Claude Code settings leave open.
+Under --enforce, Claude cannot edit its own settings, hooks, skills,
+commands or agents: a hook in one would run outside the sandbox.
 
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while
@@ -132,7 +139,7 @@ Its calls through the gateway work.`,
 	fl := cmd.Flags()
 	fl.StringVar(&c.Gateway, "gateway", "", gatewayFlagHelp)
 	fl.BoolVar(&c.NoCA, "no-ca", false, "Do not write or set the OneCLI certificate")
-	fl.BoolVar(&c.Enforce, "enforce", false, "Sandbox the agent so its only way out is the gateway")
+	fl.BoolVar(&c.Enforce, "enforce", false, "Enforce the gateway as the agent's only way out, and hide your keys from it")
 	fl.BoolVar(&c.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
 	addSessionVaultFlag(cmd, &c.Vault)
 	fl.StringSliceVar(&c.Services, "services", nil, "With your sign-in: only these `services`, comma-separated (unset: all of them)")
@@ -397,7 +404,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("enforce mode unavailable: %w", err)
 		}
-		args = append(append([]string{}, c.Args...), enforceAgentArgs(settingsPath)...)
+		args = enforceAgentArgs(c.Args, settingsPath)
 		out.Stderr(fmt.Sprintf("onecli: enforce mode active: sandboxed egress locked to the gateway (forwarder :%d).", port))
 	}
 
