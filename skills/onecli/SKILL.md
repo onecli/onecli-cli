@@ -166,9 +166,9 @@ onecli disconnect                 # end the session when you are done
   `manual_approval_denied` (403) with `reason` `declined` or `expired`,
   and nothing was sent. `approval_cancelled` (403): you cancelled or
   replaced it while it waited, and nothing was sent.
-  `approval_result_unknown` (502): approved and sent, and no answer came
+  `approval_result_unknown` (403): approved and sent, and no answer came
   back. It may have run: check before you send it again.
-  `approval_answer_too_large` (502): approved and sent, and the service
+  `approval_answer_too_large` (403): approved and sent, and the service
   answered with the error's `status`, but its answer was over 1 MiB and
   was not kept. The call ran: do not send it again, read what you need
   with a smaller request.
