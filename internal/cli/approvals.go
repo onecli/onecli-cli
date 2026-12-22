@@ -270,7 +270,8 @@ status, headers and body (base64 when body_encoding says so).
 
 Exit 0 means the answer was printed, whatever its status, as with curl:
 a service's 500 is an answer, and so is OneCLI's own refusal when it
-refused the approved call as it sent it. Read the status.
+refused the approved call as it sent it. Read the status. stderr says
+which of the two it is.
 
 The exit code says how the wait ended:
 
@@ -296,6 +297,11 @@ give a shorter --timeout and run it again on exit 14.`,
 	addSessionVaultFlag(cmd, &o.Vault)
 	return cmd
 }
+
+// gatewayErrorHeader names the error of an answer OneCLI wrote itself. Only
+// OneCLI sets it: a service's header of that name is never passed on, so
+// an answer that carries it is not the service's.
+const gatewayErrorHeader = "x-onecli-error"
 
 func (o *approvalWaitOptions) run(ctx context.Context, id string) error {
 	f := o.f
@@ -327,7 +333,13 @@ func (o *approvalWaitOptions) run(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	p.Stderr("onecli: the call was approved and sent. Its answer has status " + strconv.Itoa(call.Answer.Status))
+	status := strconv.Itoa(call.Answer.Status)
+	if code := call.Answer.Headers[gatewayErrorHeader]; code != "" {
+		p.Stderr("onecli: the call was approved, and OneCLI answered it with its own error, " +
+			output.Clean(code) + ", status " + status + ". This is not the service's answer")
+	} else {
+		p.Stderr("onecli: the call was approved and sent. Its answer has status " + status)
+	}
 	if !call.Answer.BodyKept {
 		p.Stderr("onecli: the answer's body was not kept: it was larger than 1 MiB, or your organization's kept calls were at their size limit. --json gives what was kept")
 	}

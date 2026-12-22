@@ -14,7 +14,8 @@ status, headers and body (base64 when body_encoding says so).
 
 Exit 0 means the answer was printed, whatever its status, as with curl:
 a service's 500 is an answer, and so is OneCLI's own refusal when it
-refused the approved call as it sent it. Read the status.
+refused the approved call as it sent it. Read the status. stderr says
+which of the two it is.
 
 The exit code says how the wait ended:
 

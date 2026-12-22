@@ -153,8 +153,9 @@ onecli disconnect                 # end the session when you are done
      first with `onecli approvals cancel <approval_id>`, or send the new
      call with the header `X-OneCLI-Replaces: <approval_id>`.
 - `onecli approvals wait` exits 0 when it printed the answer, whatever
-  the answer's status (stderr says the status). 10: your person denied the
-  call. 11: nobody answered in 15 minutes. 12: it was cancelled. In those
+  the answer's status. stderr says the status, and says so when the
+  answer is OneCLI's own error and not the service's: the call was then
+  refused, not done. 10: your person denied the call. 11: nobody answered in 15 minutes. 12: it was cancelled. In those
   three nothing was sent. 13 (`APPROVAL_UNKNOWN`): it was sent and no
   answer came back, so it may have run: check before sending it again.
   14: it still waits when `--timeout` passed: run the same command again,
@@ -178,6 +179,11 @@ onecli disconnect                 # end the session when you are done
   A call you cancelled or replaced is a new call when sent again.
   `approval_cancelled` (403) answers only a call that was cancelled just
   as it was being answered, and nothing was sent.
+- A command run again is the same call, whatever its client stamps anew
+  on each send: the date, a tracing id, the time in an AWS signature, an
+  `Idempotency-Key`. The kept call is sent once, with the key it first
+  came with. To make the same call a second time on purpose, collect the
+  first one's answer first.
 - Lost the id? `onecli approvals` lists the calls of your session that
   wait, with their ids and the approve page (`approve_url`).
 - Many writes at once: still send them in parallel, with the

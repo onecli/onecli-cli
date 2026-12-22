@@ -389,7 +389,8 @@ type Answer struct {
 	BodyEncoding string            `json:"bodyEncoding"`
 	// BodyKept is false when the answer's body was not kept: Body is then "".
 	// It was larger than 1 MiB, or the organization's kept calls were at
-	// their size limit, and then Headers is empty too.
+	// their size limit. At that limit a service's answer keeps no header,
+	// and OneCLI's own refusal keeps the ones that name it.
 	BodyKept bool `json:"bodyKept"`
 }
 

@@ -159,9 +159,18 @@ func TestApprovalsWaitPrintsTheAnswer(t *testing.T) {
 			"onecli: the call was approved and sent. Its answer has status 200\n"},
 		{"an empty body", textAnswer(204, ""), "",
 			"onecli: the call was approved and sent. Its answer has status 204\n"},
-		{"a refusal of OneCLI's own", textAnswer(403, `{"error":"approval_no_longer_valid"}`),
-			`{"error":"approval_no_longer_valid"}`,
-			"onecli: the call was approved and sent. Its answer has status 403\n"},
+		// OneCLI's own refusal is told as one: nothing says the call was sent.
+		{"a refusal of OneCLI's own", map[string]any{"status": 403,
+			"headers": map[string]string{"content-type": "application/json", "x-onecli-error": "blocked_by_policy"},
+			"body":    `{"error":"blocked_by_policy"}`, "bodyEncoding": "utf8", "bodyKept": true},
+			`{"error":"blocked_by_policy"}`,
+			"onecli: the call was approved, and OneCLI answered it with its own error, blocked_by_policy, status 403. This is not the service's answer\n"},
+		// One kept by its status and its name alone.
+		{"a refusal whose body was not kept", map[string]any{"status": 429,
+			"headers": map[string]string{"x-onecli-error": "rate_limited", "retry-after": "37"},
+			"body":    "", "bodyEncoding": "utf8", "bodyKept": false}, "",
+			"onecli: the call was approved, and OneCLI answered it with its own error, rate_limited, status 429. This is not the service's answer\n" +
+				"onecli: the answer's body was not kept: it was larger than 1 MiB, or your organization's kept calls were at their size limit. --json gives what was kept\n"},
 		// Larger than 1 MiB, or the organization's kept calls were at their
 		// size limit: the answer does not say which, so the line names both.
 		{"a body that was not kept", map[string]any{"status": 200, "headers": map[string]string{},
