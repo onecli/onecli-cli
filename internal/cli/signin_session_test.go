@@ -187,13 +187,15 @@ func sessionHarness(t *testing.T, vaults []api.Vault) (*harness, *signInSessions
 }
 
 // storedSession files a session for vlt_1 in the shared cache, as an
-// earlier command left it, ending in left.
+// earlier command left it, ending in left to the nanosecond: a test that
+// starts a little above what counts as fresh must not lose that to a
+// rounded second.
 func storedSession(t *testing.T, h *harness, left time.Duration) {
 	t.Helper()
 	dir, _ := config.CredentialsDir()
 	writeFile(t, filepath.Join(dir, sessionstore.FileName), fmt.Sprintf(
 		`{"sessions":[{"api":%q,"tokenId":"person","vault":"vlt_1","sessionId":"ses_old","vaultId":"vlt_1","vaultName":"Team","token":%q,"expiresAt":%q,"gateway":{"address":"gw:1","scheme":"http"},"caPem":%q}],"aliases":[{"api":%[1]q,"tokenId":"person","ref":"*","vaultId":"vlt_1"}]}`,
-		h.api.srv.URL, testRunToken, time.Now().Add(left).UTC().Format(time.RFC3339), testPEM))
+		h.api.srv.URL, testRunToken, time.Now().Add(left).UTC().Format(time.RFC3339Nano), testPEM))
 }
 
 // With agent.env here and no vault named, the session this place holds is

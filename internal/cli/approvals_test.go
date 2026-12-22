@@ -447,6 +447,9 @@ func TestApprovalsWaitKeepsTheSessionAlive(t *testing.T) {
 	if n := len(h.api.callsTo("PATCH /v2/agent-sessions/ses_old")); n != 1 {
 		t.Fatalf("the session's end was moved forward %d times, want once", n)
 	}
+	if !extendedWhileWaiting(h) {
+		t.Fatal("the session's end was moved when the command opened it, not by the wait")
+	}
 	reads := h.api.callsTo("GET " + approvalRoute)
 	if len(reads) < 2 {
 		t.Fatalf("%d reads, want one after the session ran low", len(reads))
@@ -456,6 +459,58 @@ func TestApprovalsWaitKeepsTheSessionAlive(t *testing.T) {
 			t.Fatalf("a read went as %q", call.Auth)
 		}
 	}
+}
+
+// A session whose end cannot be moved forward still lasts the time it had:
+// the wait goes on reading, and says once why it may end early.
+func TestApprovalsWaitSaysWhenTheSessionCannotBeExtended(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	// Fresh when the command opens it, and low after the first read.
+	storedSession(t, h, sessionstore.MinRemaining+400*time.Millisecond)
+	h.api.on("PATCH /v2/agent-sessions/ses_old", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 500, "internal_error", "Try again.")
+	})
+	approvalAnswers(h, func(w http.ResponseWriter) {
+		time.Sleep(600 * time.Millisecond)
+		inState("waiting", nil)(w)
+	}, inState("waiting", nil), inState("answered", textAnswer(200, "done")))
+	h.ok("approvals", "wait", testApprovalID, "--vault", "team", "--timeout", "30s")
+	if got := h.stdout.String(); got != "done" {
+		t.Fatalf("stdout %q", got)
+	}
+	const note = "could not move this session's end forward"
+	if n := strings.Count(h.stderr.String(), note); n != 1 {
+		t.Fatalf("said %d times that the session was not extended, want once: %q", n, h.stderr)
+	}
+	if n := len(h.api.callsTo("PATCH /v2/agent-sessions/ses_old")); n < 2 {
+		t.Fatalf("tried to move the session's end %d times, want once for each read", n)
+	}
+	if !extendedWhileWaiting(h) {
+		t.Fatal("the session's end was tried when the command opened it, not by the wait")
+	}
+	for _, call := range h.api.callsTo("GET " + approvalRoute) {
+		if call.Auth != "Bearer "+testRunToken {
+			t.Fatalf("a read went as %q", call.Auth)
+		}
+	}
+}
+
+// extendedWhileWaiting reports whether the first try to move the stored
+// session's end came after the wait's first read: the wait asked for it,
+// not the command opening a session that was already low.
+func extendedWhileWaiting(h *harness) bool {
+	h.api.mu.Lock()
+	defer h.api.mu.Unlock()
+	read := false
+	for _, c := range h.api.calls {
+		switch c.Method + " " + c.Path {
+		case "GET " + approvalRoute:
+			read = true
+		case "PATCH /v2/agent-sessions/ses_old":
+			return read
+		}
+	}
+	return false
 }
 
 // Inside an `onecli run` the commands reach the run's session through its

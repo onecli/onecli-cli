@@ -348,11 +348,19 @@ func (o *approvalWaitOptions) await(ctx context.Context, a sessionAccess, id str
 	var waited time.Duration
 	var last *sessionapi.Approval
 	var failure error
+	var notExtended bool
 	for waited < o.Timeout {
 		left := o.Timeout - waited
 		asked := time.Now()
 		inTime, cancel := context.WithTimeout(ctx, left)
-		a.keepAlive(inTime)
+		// A session whose end could not be moved still lasts the time it
+		// had, so the wait goes on, and says once why it may end early.
+		// Running out of the wait's own time is not such a failure.
+		if err := a.keepAlive(inTime); err != nil && inTime.Err() == nil && !notExtended {
+			notExtended = true
+			o.f.Printer().Warn("could not move this session's end forward (" + err.Error() +
+				"), so the wait lasts only while the session does")
+		}
 		call, err := a.client.Approval(inTime, a.token, id, left-approvalAnswerTime)
 		cancel()
 		took := time.Since(asked)

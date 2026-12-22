@@ -262,10 +262,15 @@ type sessionAccess struct {
 // nothing. The token stays the one read at the start: a session started
 // in place of one that ended is not the call's, and the old token then
 // gets the API's own answer.
-func (a sessionAccess) keepAlive(ctx context.Context) {
-	if a.signIn != nil {
-		_, _ = a.signIn.Session(ctx)
+//
+// The error says why the end could not be moved. The session then lasts
+// the time it had, so the caller goes on and says why it may end early.
+func (a sessionAccess) keepAlive(ctx context.Context) error {
+	if a.signIn == nil {
+		return nil
 	}
+	_, err := a.signIn.Session(ctx)
+	return err
 }
 
 // sessionAccessFor resolves how an agent command calls the session routes
