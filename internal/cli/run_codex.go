@@ -66,18 +66,18 @@ func builtInCodexAuth() ([]byte, error) {
 	}, "", "  ")
 }
 
-// newCodexAuth is the auth.json for a home that has none: the built-in one,
-// or the API's when it says the vault holds only API keys. A ChatGPT login
-// the API gives is not used: it can name the account of another vault than
-// the run's, and Codex refuses that.
-func newCodexAuth(ctx context.Context, client *api.Client) ([]byte, error) {
+// newCodexAuth is the auth.json for a home that has none: builtIn, or the
+// API's when it says the vault holds only API keys. A ChatGPT login the API
+// gives is not used: it can name the account of another vault than the
+// run's, and Codex refuses that.
+func newCodexAuth(ctx context.Context, client *api.Client, builtIn []byte) []byte {
 	if client != nil {
 		stub, err := client.GetCredentialStub(ctx, "codex")
 		if err == nil && codexAuthIn([]byte(stub.Content)).AuthMode == "apikey" {
-			return []byte(stub.Content), nil
+			return []byte(stub.Content)
 		}
 	}
-	return builtInCodexAuth()
+	return builtIn
 }
 
 // ensureCodexAuthStub makes sure ~/.codex/auth.json holds a login Codex can
@@ -101,34 +101,33 @@ func ensureCodexAuthStub(ctx context.Context, out *output.Printer, client *api.C
 // writeCodexAuth creates the auth.json at path when there is none, and
 // replaces a placeholder login that is not the built-in one: older versions
 // named an account in it that Codex now refuses. A login of the person's own
-// is left as it is, also one they make while this runs. It returns what it
-// did, or "" when it wrote nothing.
+// is left as it is, also one they make while the API is asked: a new file
+// never lands on another, and a replacement asks nothing and follows its
+// read at once. It returns what it did, or "" when it wrote nothing.
 func writeCodexAuth(ctx context.Context, client *api.Client, path string) (string, error) {
+	builtIn, err := builtInCodexAuth()
+	if err != nil {
+		return "", err
+	}
 	held, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		content, err := newCodexAuth(ctx, client)
-		if err != nil {
-			return "", err
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-			return "", err
-		}
-		err = writeNewFile(path, content)
-		if errors.Is(err, fs.ErrExist) {
+	if err == nil {
+		login := codexAuthIn(held).Tokens
+		if login.AccessToken != gatewayManagedToken || login == codexAuthIn(builtIn).Tokens {
 			return "", nil
 		}
-		return "created", err
+		return "updated", writePrivateInPlace(path, builtIn)
 	}
-	if err != nil {
+	if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	content, err := builtInCodexAuth()
-	if err != nil {
+
+	content := newCodexAuth(ctx, client, builtIn)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return "", err
 	}
-	login := codexAuthIn(held).Tokens
-	if login.AccessToken != gatewayManagedToken || login == codexAuthIn(content).Tokens {
+	err = writeNewFile(path, content)
+	if errors.Is(err, fs.ErrExist) {
 		return "", nil
 	}
-	return "updated", writePrivateInPlace(path, content)
+	return "created", err
 }
