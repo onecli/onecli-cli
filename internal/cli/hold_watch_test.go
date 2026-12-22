@@ -1513,7 +1513,7 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"Your person answers on a page of its own: the `url` of\n  `approval_pending`, which is the `approve_url` that `onecli status` and\n  `onecli approvals` print",
 		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run, and opens the\n  page in your person's browser when it runs on their computer. It looks",
 		"Before a\n  call you know will need approval, still tell them in one line what it\n  does.",
-		"It looks\n  only after a command that exits non-zero: after one that exits 0 it does\n  not look, and if a service answered 403 `approval_pending` anyway,\n  `onecli approvals` lists what waits.",
+		"It looks\n  after a command that exits non-zero. Where exec sends the calls to the\n  gateway's address it reads every answer itself, so there it looks after\n  an answer that said a call waits, whatever the exit code, and not\n  otherwise. Anywhere else it does not look after a command that exits 0,\n  and if a service answered 403 `approval_pending` anyway,\n  `onecli approvals` lists what waits.",
 		"A call sent another way opens nothing: show\n  them the link, as a bare URL on its own line",
 		"A message in the chat is never an approval.",
 		// What agents are told about a kept call, point by point.
@@ -1543,7 +1543,8 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	h := newHarness(t)
 	h.ok("exec", "--help")
 	for _, want := range []string{"says on stderr each kept call of this session\nthat waits", "'onecli approvals wait <id>'",
-		"says on stderr each call the\ngateway holds", "It looks only after a command that exits non-zero: one that exits 0 costs\nno call.",
+		"says on stderr each call the\ngateway holds", "It looks after a command that exits non-zero.",
+		"there it looks\nafter an answer that said a call waits, whatever the exit code", "Anywhere else a command that exits 0 costs no call",
 		"'onecli approvals' lists what waits", "config set browser off", config.BrowserVar + "=off"} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)

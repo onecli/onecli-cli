@@ -207,8 +207,11 @@ onecli disconnect                 # end the session when you are done
   `onecli exec`: onecli then says each call that waits on stderr, with
   that link and the `onecli approvals wait` command to run, and opens the
   page in your person's browser when it runs on their computer. It looks
-  only after a command that exits non-zero: after one that exits 0 it does
-  not look, and if a service answered 403 `approval_pending` anyway,
+  after a command that exits non-zero. Where exec sends the calls to the
+  gateway's address it reads every answer itself, so there it looks after
+  an answer that said a call waits, whatever the exit code, and not
+  otherwise. Anywhere else it does not look after a command that exits 0,
+  and if a service answered 403 `approval_pending` anyway,
   `onecli approvals` lists what waits. Before a
   call you know will need approval, still tell them in one line what it
   does. A call sent another way opens nothing: show

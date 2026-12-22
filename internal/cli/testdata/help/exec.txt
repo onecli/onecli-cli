@@ -31,9 +31,12 @@ the command ended, onecli says on stderr each kept call of this session
 that waits, with the 'onecli approvals wait <id>' that gets its answer,
 and the page where they answer.
 
-It looks only after a command that exits non-zero: one that exits 0 costs
-no call. If a service answered 403 approval_pending and the command still
-exited 0, 'onecli approvals' lists what waits.
+It looks after a command that exits non-zero. Where exec sends the calls
+to the gateway's address it reads every answer itself, so there it looks
+after an answer that said a call waits, whatever the exit code, and not
+otherwise. Anywhere else a command that exits 0 costs no call: if a
+service answered 403 approval_pending and the command still exited 0,
+'onecli approvals' lists what waits.
 
 A call that cannot be kept (a body over 1 MiB, git, a model provider, an
 answer that carries a secret, Postgres) is held on its open connection

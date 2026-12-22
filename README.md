@@ -389,9 +389,12 @@ status, headers and body.
 A call sent with `onecli exec` ends at once with that 403, so when its
 command ended `exec` says on stderr each kept call of the session that
 waits, with the command that collects its answer, and the approve page.
-It looks only after a command that exits non-zero, so a command that
-exits 0 costs no call: if a service answered 403 `approval_pending` and
-the command still exited 0, `onecli approvals` lists what waits.
+It looks after a command that exits non-zero. Where `exec` sends the
+calls to the gateway's address it reads every answer itself, so there it
+looks after an answer that said a call waits, whatever the exit code, and
+not otherwise. Anywhere else a command that exits 0 costs no call: if a
+service answered 403 `approval_pending` and the command still exited 0,
+`onecli approvals` lists what waits.
 
 ```
 onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. Once they approve, get its answer: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44

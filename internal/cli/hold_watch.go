@@ -143,11 +143,12 @@ func (c *callsSeen) through(srv *localproxy.Server) {
 // mayWait reports whether there is a reason to think a call of the
 // command waits for approval now, for a command that failed (it exited
 // non-zero) or not. Where every answer was read, the reason is an answer
-// that said so: only the gateway's decision in its head is read for it,
-// never a body. Anywhere else it is a command that failed, having made a
-// call whose answer went unread. A command that succeeded is not asked
-// for: it either showed the gateway's answer, which names the page and
-// the command to run, or chose to go on without it.
+// that said so, whatever the exit code: only the gateway's decision in
+// its head is read for it, never a body. Anywhere else it is a command
+// that failed, having made a call whose answer went unread. There a
+// command that succeeded is not asked for: it either showed the gateway's
+// answer, which names the page and the command to run, or chose to go on
+// without it.
 func (c *callsSeen) mayWait(failed bool) bool {
 	switch {
 	case c == nil:
@@ -257,7 +258,7 @@ func (h *holdWatch) run(ctx context.Context) (readable bool) {
 // last asks once more when the command ended, and says the kept calls
 // that wait: a kept call ends its command at once, often before the first
 // ask of run. It is made only with a reason to (callsSeen.mayWait), so a
-// command that succeeded costs no call. An ask that fails says nothing.
+// command that gave none costs no call. An ask that fails says nothing.
 func (h *holdWatch) last() {
 	ctx, cancel := context.WithTimeout(context.Background(), h.times.Last)
 	defer cancel()
