@@ -11,7 +11,28 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
+
+// checkMode fails the test unless path has exactly mode, or on Windows,
+// which keeps no mode, unless its access list lets in nobody but its owner.
+func checkMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if err := ownerfs.CheckOwnerOnly(path); err != nil {
+			t.Error(err)
+		}
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != mode {
+		t.Errorf("%s: mode %04o, want %04o", filepath.Base(path), got, mode)
+	}
+}
 
 func good() Settings {
 	return Settings{
@@ -66,13 +87,7 @@ func TestWriteIsMode0600AndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o, want 600", st.Mode().Perm())
-	}
+	checkMode(t, path, 0o600)
 	vals, err := Read(path)
 	if err != nil {
 		t.Fatal(err)
@@ -168,14 +183,24 @@ func TestTokenPrefersEnvThenFile(t *testing.T) {
 }
 
 func TestDir(t *testing.T) {
-	cases := []struct {
+	type dirCase struct {
 		name, home string
 		ok         bool
-	}{
+	}
+	cases := []dirCase{
 		{"absolute", "/opt/onecli", true},
 		{"relative", "rel/dir", false},
 		{"quote", "/opt/one'cli", false},
 		{"space", "/opt/one cli", false},
+	}
+	if runtime.GOOS == "windows" {
+		cases = []dirCase{
+			{"absolute", `C:\onecli`, true},
+			{"relative", `rel\dir`, false},
+			{"no folder after the drive", `C:onecli`, false},
+			{"quote", `C:\one'cli`, false},
+			{"space", `C:\Users\Dana Levi דנה\.config\onecli`, true},
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -288,16 +313,13 @@ func TestWriteMakesANewDirPrivate(t *testing.T) {
 	if _, err := Write(dir, good()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o700 {
-		t.Fatalf("new dir mode = %04o, want 0700", st.Mode().Perm())
-	}
+	checkMode(t, dir, 0o700)
 }
 
 func TestWriteRefusesAGroupOrWorldWritableDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no modes: TestWriteRefusesADirOtherUsersCanWrite covers the access list")
+	}
 	for _, mode := range []os.FileMode{0o770, 0o707, 0o777, os.ModeSticky | 0o777} {
 		dir := filepath.Join(t.TempDir(), "shared")
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -362,7 +384,7 @@ func TestRemoveProfileLineKeepsALinkAndTheMode(t *testing.T) {
 	if data, _ := os.ReadFile(target); string(data) != "export A=1\n" {
 		t.Fatalf("the file the link names holds %q", data)
 	}
-	if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o640 {
+	if st, err := os.Stat(target); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o640) {
 		t.Fatalf("the file's mode changed, want the original 0640 (%v)", err)
 	}
 	if _, err := os.Stat(profile + ".new"); !os.IsNotExist(err) {
@@ -371,6 +393,9 @@ func TestRemoveProfileLineKeepsALinkAndTheMode(t *testing.T) {
 }
 
 func TestPrivateDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no modes: TestWriteRefusesADirOtherUsersCanWrite covers the access list")
+	}
 	dir := filepath.Join(t.TempDir(), "d")
 	if PrivateDir(dir) {
 		t.Fatal("a missing dir counted as private")
@@ -420,7 +445,11 @@ func TestPairsPointReplacingClientsAtTheBundle(t *testing.T) {
 }
 
 func TestCheckRefusesAnUnsafeBundlePath(t *testing.T) {
-	for _, p := range []string{"", "/tmp/a b", "/tmp/a'b"} {
+	bad := []string{"", "/tmp/a'b"}
+	if runtime.GOOS != "windows" {
+		bad = append(bad, "/tmp/a b")
+	}
+	for _, p := range bad {
 		s := good()
 		s.BundleFile = p
 		if s.Check() == nil {
@@ -452,9 +481,7 @@ func TestWriteCABundleHoldsTheRootsAndTheGatewayCertificate(t *testing.T) {
 	if string(data) != rootPEM+gatewayPEM {
 		t.Fatalf("bundle = %q, want roots then the gateway certificate", data)
 	}
-	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
-		t.Fatalf("dir mode = %v", st.Mode())
-	}
+	checkMode(t, dir, 0o700)
 }
 
 func TestWriteCABundleFailsLoudWithNoSystemRoots(t *testing.T) {

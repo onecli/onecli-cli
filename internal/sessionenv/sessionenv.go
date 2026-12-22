@@ -64,7 +64,6 @@ var (
 	plainRE   = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 	addressRE = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
-	dirRE     = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	apiHostRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$`)
 	lineRE    = regexp.MustCompile(`^export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'$`)
 	// serviceIDRE is a service id the gateway reads from a proxy user
@@ -134,7 +133,7 @@ func Dir() (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", errors.New("the folder for agent.env must be an absolute path")
 	}
-	if !dirRE.MatchString(filepath.ToSlash(dir)) {
+	if !safePath(dir) {
 		return "", errors.New("the folder for agent.env has a character that is not safe to write")
 	}
 	return dir, nil
@@ -172,10 +171,10 @@ func (s Settings) Check() error {
 	if !idRE.MatchString(s.SessionID) || !idRE.MatchString(s.VaultID) {
 		return errors.New("the server's answer had an id that is not safe to write")
 	}
-	if s.CAFile == "" || !dirRE.MatchString(filepath.ToSlash(s.CAFile)) {
+	if s.CAFile == "" || !safePath(s.CAFile) {
 		return errors.New("the certificate path is not safe to write")
 	}
-	if s.BundleFile == "" || !dirRE.MatchString(filepath.ToSlash(s.BundleFile)) {
+	if s.BundleFile == "" || !safePath(s.BundleFile) {
 		return errors.New("the certificate bundle path is not safe to write")
 	}
 	return nil
