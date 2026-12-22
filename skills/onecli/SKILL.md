@@ -142,10 +142,12 @@ onecli disconnect                 # end the session when you are done
   can be approved for 15 minutes. Then:
   1. Give your person the `url`, as a bare URL on its own line, and say
      in one line what the call does.
-  2. Run `onecli approvals wait <approval_id>`. It returns when they
-     answered, with the service's answer on stdout. Or send the very same
-     call again: that connection waits, for up to 3 minutes, and gets the
-     answer. Do one or the other, not both.
+  2. Run `onecli approvals wait <approval_id>`. It waits for your person
+     and returns when they answered, with the service's answer on stdout.
+     Or send the very same call again once they have approved: it gets
+     the answer. Sent before that, it answers `approval_pending` again at
+     once, with the same id, so never send it in a loop to wait. Do one
+     or the other, not both.
   3. Do not send the call again in another form to get past the approval:
      a changed call is a new approval. To change it, cancel the old one
      first with `onecli approvals cancel <approval_id>`, or send the new
@@ -162,16 +164,19 @@ onecli disconnect                 # end the session when you are done
   new approval. A denied call is your person's answer: do not send it
   again on your own, and do not look for another way round. Send it again
   only when they ask you to: it is then a new approval.
-- The same call sent again gets the same outcomes as answers:
+- The same call sent again is told the same outcomes as answers, once
+  each: after that it is a new call and a new approval.
   `manual_approval_denied` (403) with `reason` `declined` or `expired`,
-  and nothing was sent. `approval_cancelled` (403): you cancelled or
-  replaced it while it waited, and nothing was sent.
-  `approval_result_unknown` (403): approved and sent, and no answer came
-  back. It may have run: check before you send it again.
-  `approval_answer_too_large` (403): approved and sent, and the service
-  answered with the error's `status`, but its answer was over 1 MiB and
-  was not kept. The call ran: do not send it again, read what you need
-  with a smaller request.
+  and nothing was sent. `approval_result_unknown` (403): approved and
+  sent, and no answer came back. It may have run: check before you send
+  it again. `approval_answer_too_large` (403): approved and sent, and the
+  service answered with the error's `status`, but its answer was over
+  1 MiB and was not kept. The call ran: if it changed anything, do not
+  send it again. Read what you need with a smaller request, or send the
+  read with the header `X-OneCLI-Keep: false`.
+  A call you cancelled or replaced is a new call when sent again.
+  `approval_cancelled` (403) answers only a call that was cancelled just
+  as it was being answered, and nothing was sent.
 - Lost the id? `onecli approvals` lists the calls of your session that
   wait, with their ids and the approve page (`approve_url`).
 - Many writes at once: still send them in parallel, with the
@@ -188,6 +193,9 @@ onecli disconnect                 # end the session when you are done
   answer comes back on it. Keep that connection open and do not open a
   second one: its approval ends with the connection. A WebSocket never
   waits: one that needs approval is refused.
+- A kept answer holds up to 1 MiB. To read a larger one, send the call
+  with the header `X-OneCLI-Keep: false`: it is not kept, it waits on its
+  open connection the same way, and its answer comes back whole.
 - Your person answers on a page of its own: the `url` of
   `approval_pending`, which is the `approve_url` that `onecli status` and
   `onecli approvals` print, and `onecli check` too when it answers

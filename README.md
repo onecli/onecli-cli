@@ -402,7 +402,9 @@ A few calls cannot be kept: a body over 1 MiB, git, a call to a model
 provider, a call whose answer carries a secret, and Postgres. The gateway
 holds such a call on its open connection instead, for up to 3 minutes, and
 the command that made it only waits. (A WebSocket that needs approval is
-refused: it never waits.) While the command runs, `exec` says each of those too:
+refused: it never waits.) A call sent with the header `X-OneCLI-Keep: false`
+is held the same way: that is how to read an answer over 1 MiB, which a
+kept call does not keep. While the command runs, `exec` says each of those too:
 
 ```
 onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/uploads
