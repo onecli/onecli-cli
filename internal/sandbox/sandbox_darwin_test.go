@@ -55,6 +55,16 @@ func TestProfileShape(t *testing.T) {
 		// The person's key and their sign-in's session tokens.
 		`(deny file-read* (subpath "/Users/probe/.onecli/credentials"))`,
 		`(deny file-read* (subpath "/Users/probe/.onecli/credentials-dev"))`,
+		// Moving a hidden folder, or a folder above it, would carry it out
+		// from under the read-deny: unlink and rename of each and of its
+		// contents is denied, up to and including the home folder.
+		`(deny file-write-unlink`,
+		`(literal "/Users/probe")`,
+		`(literal "/Users/probe/.onecli"))`,
+		`(deny file-write-unlink (subpath "/Users/probe/.ssh"))`,
+		`(deny file-write-unlink (subpath "/Users/probe/.aws"))`,
+		`(deny file-write-unlink (subpath "/Users/probe/.onecli/credentials"))`,
+		`(deny file-write-unlink (subpath "/Users/probe/.onecli/credentials-dev"))`,
 	} {
 		if !strings.Contains(profile, want) {
 			t.Errorf("profile missing %q", want)

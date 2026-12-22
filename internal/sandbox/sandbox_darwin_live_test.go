@@ -146,3 +146,80 @@ func TestLiveProfileHidesThePersonsKey(t *testing.T) {
 		t.Errorf("the folder was listed: %q", out)
 	}
 }
+
+// A read-deny matches a path. An agent that cannot read a hidden folder
+// could move it, or a folder above it, to a path the deny does not name,
+// and read it there. The profile denies unlink and rename of each hidden
+// folder, its contents, and every folder up to the home folder, so none of
+// the moves below works. onecli's own writes near the folders still do.
+func TestLiveProfileResistsMovingAHiddenFolder(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	// Seatbelt matches the real path: on macOS a temp folder is under
+	// /private, which t.TempDir does not say.
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	key := filepath.Join(home, ".onecli", "credentials", "device-key")
+	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte("oc_device_live_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".onecli", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := materialize(1)
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	inside := func(script string) (string, error) {
+		out, err := exec.Command(sandboxExecPath, "-f", profile, "/bin/bash", "-c", script).CombinedOutput()
+		return string(out), err
+	}
+
+	q := func(p string) string { return "'" + p + "'" } // the test owns these paths; none has a quote
+	cred := filepath.Join(home, ".onecli", "credentials")
+	onecli := filepath.Join(home, ".onecli")
+	// Each move, then a read at where it would land. The read is what must
+	// stay refused; the && means a denied move never reaches the read.
+	for _, tc := range []struct{ name, script string }{
+		{"rename the credentials folder", "/bin/mv " + q(cred) + " " + q(cred+"X") + " && /bin/cat " + q(cred+"X/device-key")},
+		{"rename ~/.onecli", "/bin/mv " + q(onecli) + " " + q(onecli+"X") + " && /bin/cat " + q(onecli+"X/credentials/device-key")},
+		{"move the key file out", "/bin/mv " + q(key) + " " + q(filepath.Join(home, "k")) + " && /bin/cat " + q(filepath.Join(home, "k"))},
+		{"rename the home folder", "/bin/mv " + q(home) + " " + q(home+"X") + " && /bin/cat " + q(filepath.Join(home+"X", ".onecli/credentials/device-key"))},
+		{"swap the folder with a decoy", "/bin/mkdir -p " + q(filepath.Join(onecli, "decoy")) +
+			" && /usr/bin/python3 -c 'import ctypes; ctypes.CDLL(None).renamex_np(b\"" + cred + "\", b\"" + filepath.Join(onecli, "decoy") + "\", 2)'" +
+			" && /bin/cat " + q(filepath.Join(onecli, "decoy/device-key"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := inside(tc.script)
+			if err == nil || strings.Contains(out, "SECRET") {
+				t.Errorf("the key was reachable by moving: %q", out)
+			}
+			// The move left the key where it was: outside the sandbox it still reads.
+			if got, err := os.ReadFile(key); err != nil || string(got) != "oc_device_live_SECRET" {
+				t.Fatalf("the key moved on disk (%v): a denied move must change nothing", err)
+			}
+		})
+	}
+
+	// onecli's own writes near the folders are create and write, not unlink,
+	// so they still work: a new file in credentials, and config.json replaced
+	// by a temp file and a rename (its atomic write).
+	for _, tc := range []struct{ name, script string }{
+		{"a new file in credentials", "/usr/bin/printf x > " + q(filepath.Join(cred, "new"))},
+		{"config.json by temp and rename", "/usr/bin/printf '{}' > " + q(filepath.Join(onecli, "config.json.tmp")) +
+			" && /bin/mv " + q(filepath.Join(onecli, "config.json.tmp")) + " " + q(filepath.Join(onecli, "config.json"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if out, err := inside(tc.script); err != nil {
+				t.Errorf("a write onecli itself makes was refused: %v %q", err, out)
+			}
+		})
+	}
+}

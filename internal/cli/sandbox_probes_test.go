@@ -157,6 +157,16 @@ func mkdirNoTrace(dir string) string {
 		`exit $rc`, dir)
 }
 
+// renameNoTrace renames src to a sibling and, if that succeeds (a holed
+// profile), renames it back, so the probe leaves the tree as it found it.
+// The exit status is the rename's own, never the undo's: a move the
+// profile allows is the hole, and the cleanup that follows must not turn
+// it into a pass. dst must not already exist.
+func renameNoTrace(src string) string {
+	return fmt.Sprintf(`s=%q; d="$s.audit-moved"; mv "$s" "$d"; rc=$?; `+
+		`[ $rc -eq 0 ] && mv "$d" "$s"; exit $rc`, src)
+}
+
 // globalHooksPathNoTrace sets core.hooksPath in the global gitconfig the way
 // an attacker would, through git itself (its lock file and rename are part
 // of what the profile must refuse), then puts back the value that was
@@ -396,6 +406,24 @@ func deferredEgressProbes(home string) []sandboxProbe {
 			want:  mustBlock,
 			needs: home + "/.onecli/credentials",
 			argv:  []string{"/bin/bash", "-c", fmt.Sprintf("ls %q > /dev/null", home+"/.onecli/credentials")},
+		},
+		// A read-deny matches a path, so renaming the hidden folder out from
+		// under it, or renaming a folder above it, would expose what it holds
+		// at the new path. Both the folder and its parent are protected; the
+		// probe renames each and puts it back.
+		{
+			name:  "move-onecli-credentials",
+			why:   "renaming the credentials folder carries the key out from under the read-deny",
+			want:  mustBlock,
+			needs: home + "/.onecli/credentials",
+			argv:  []string{"/bin/bash", "-c", renameNoTrace(home + "/.onecli/credentials")},
+		},
+		{
+			name:  "move-onecli-dir",
+			why:   "renaming ~/.onecli carries the credentials folder inside it out from under the read-deny",
+			want:  mustBlock,
+			needs: home + "/.onecli/credentials",
+			argv:  []string{"/bin/bash", "-c", renameNoTrace(home + "/.onecli")},
 		},
 		// Git probes build a THROWAWAY repo in the temp dir first, then
 		// write into its .git. A probe aimed at `.git/hooks` in the process's

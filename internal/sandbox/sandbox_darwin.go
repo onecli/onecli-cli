@@ -163,6 +163,24 @@ const seatbeltProfileTemplate = `(version 1)
 ; the second.
 (deny file-read* (subpath "{{HOME}}/.onecli/credentials"))
 (deny file-read* (subpath "{{HOME}}/.onecli/credentials-dev"))
+
+; A read-deny above matches a path, so moving a hidden folder (or a folder
+; above it) to a path the deny does not name would make it readable again:
+; 'mv ~/.onecli/credentials x && cat x/device-key' read the key before this.
+; Deny unlink (which is also rename's source) of each hidden folder and its
+; contents, and of every folder between it and the home folder. The home
+; folder itself is here too: it only matters where its parent is writable (a
+; test home, not ~/Users/you), but the rule is free and the property then
+; holds wherever the home is. Create and write are left alone, so onecli's
+; own writes (a new session file, config.json by a temp file and a rename)
+; still work; only unlink and rename of these directories are refused.
+(deny file-write-unlink
+  (literal "{{HOME}}")
+  (literal "{{HOME}}/.onecli"))
+(deny file-write-unlink (subpath "{{HOME}}/.ssh"))
+(deny file-write-unlink (subpath "{{HOME}}/.aws"))
+(deny file-write-unlink (subpath "{{HOME}}/.onecli/credentials"))
+(deny file-write-unlink (subpath "{{HOME}}/.onecli/credentials-dev"))
 `
 
 // profileFor renders the profile for a home directory. Exported through
