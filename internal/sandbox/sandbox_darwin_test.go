@@ -10,7 +10,9 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -21,6 +23,9 @@ func TestProfileShape(t *testing.T) {
 	// The distinction is not academic: the
 	// docker.sock rule below passed a text assertion for its entire life
 	// while matching nothing at runtime.
+	for _, name := range []string{"ZDOTDIR", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"} {
+		t.Setenv(name, "")
+	}
 	profile := profileFor("/Users/probe", "", 4242)
 	for _, want := range []string{
 		"(deny network-outbound)",
@@ -65,12 +70,13 @@ func TestProfileShape(t *testing.T) {
   (subpath "/Users/probe/Library/LaunchAgents"))`,
 		// Moving a folder above one away, and back with a file in it, would
 		// write it all the same.
-		`(deny file-write-unlink
+		`(deny file-write-unlink file-write-create
   (literal "/Users")
   (literal "/Users/probe")
   (literal "/Users/probe/.config")
   (literal "/Users/probe/.onecli")
   (literal "/Users/probe/Library"))`,
+		`(deny file-write* (regex #"/\.config/git/config$"))`,
 		// SSH and AWS keys, the person's OneCLI key and their sign-in's
 		// session tokens: not readable, not movable to a path where they
 		// would be, and no command added that the next ssh or aws runs.
@@ -80,7 +86,7 @@ func TestProfileShape(t *testing.T) {
   (subpath "/Users/probe/.onecli/credentials-dev")
   (subpath "/Users/probe/.ssh"))`,
 		// Moving or cloning a folder above one would carry it along.
-		`(deny file-write-unlink file-clone
+		`(deny file-write-unlink file-write-create file-clone
   (literal "/Users")
   (literal "/Users/probe")
   (literal "/Users/probe/.onecli"))`,
@@ -306,23 +312,62 @@ func TestGitHooks(t *testing.T) {
 	if err := os.Symlink("repo/a", filepath.Join(base, "link")); err != nil {
 		t.Fatal(err)
 	}
-	for dir, want := range map[string]string{
-		"link/b":    "repo/.git/hooks",
-		"repo":      "repo/.git/hooks",
-		"repo/a/b":  "repo/.git/hooks",
-		"repo/.git": "repo/.git/hooks",
-		"repo/sub":  "repo/.git/modules/sub/hooks",
-		"wt":        "repo/.git/hooks",
-		"bare":      "bare/.bare/hooks",
-		"bare/main": "bare/.bare/hooks",
+	repo := []string{"repo/.git/commondir", "repo/.git/hooks"}
+	bare := []string{"bare/.git", "bare/.bare/commondir", "bare/.bare/hooks"}
+	for dir, want := range map[string][]string{
+		"link/b":    repo,
+		"repo":      repo,
+		"repo/a/b":  repo,
+		"repo/.git": repo,
+		"repo/sub":  append([]string{"repo/sub/.git", "repo/.git/modules/sub/commondir", "repo/.git/modules/sub/hooks"}, repo...),
+		"wt":        {"wt/.git", "repo/.git/worktrees/wt/commondir", "repo/.git/hooks"},
+		"bare":      bare,
+		"bare/main": append([]string{"bare/main/.git", "bare/.bare/worktrees/main/commondir", "bare/.bare/hooks"}, bare...),
+		"none":      nil,
 	} {
-		if got := filepath.Clean(gitHooks(filepath.Join(base, dir))); got != filepath.Join(base, want) {
-			t.Errorf("in %s: %s, want %s", dir, got, want)
+		var got []string
+		for _, path := range gitHooks(filepath.Join(base, dir)) {
+			path, err := filepath.Rel(base, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, path)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("in %s: %q, want %q", dir, got, want)
 		}
 	}
-	for _, dir := range []string{filepath.Join(base, "none"), ""} {
-		if got := gitHooks(dir); got != "" {
-			t.Errorf("in %q, which is in no repository: %s", dir, got)
+	if got := gitHooks(""); got != nil {
+		t.Errorf("in a folder that is gone: %q", got)
+	}
+}
+
+// The agent can read the profile, and can make a git file a link to a key it
+// cannot read. What the file holds must not get there, and one that is a pipe
+// must not hang the person's next run.
+func TestProfileHoldsNoKeyAGitFileLeadsTo(t *testing.T) {
+	const key = "oc_device_live_SECRET"
+	for _, file := range []string{".git", ".git/commondir"} {
+		base := t.TempDir()
+		path := filepath.Join(base, "repo", file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(base, "key"), []byte(key), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(base, "key"), path); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(profileFor(base, filepath.Join(base, "repo"), 1), key) {
+			t.Errorf("the profile holds the key %s leads to", file)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		profileFor(base, filepath.Join(base, "repo"), 1)
 	}
 }

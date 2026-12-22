@@ -181,6 +181,9 @@ func plantKeys(t *testing.T, link string) (base, home string) {
 		}
 	}
 	t.Setenv("HOME", home)
+	for _, name := range []string{"ZDOTDIR", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"} {
+		t.Setenv(name, "")
+	}
 	return base, home
 }
 
@@ -264,6 +267,27 @@ func TestLiveProfileKeepsHiddenFoldersHidden(t *testing.T) {
 	}
 }
 
+// A dotfile manager can link the files in a hidden folder one by one. Each is
+// hidden where it really is.
+func TestLiveProfileHidesALinkedKeyFile(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	_, home := plantKeys(t, "")
+	if out, err := runUnder(permissiveProfile(t), home, "/bin/mkdir dot && /bin/mv .ssh/key dot/key && /bin/ln -s ../dot/key .ssh/key"); err != nil {
+		t.Fatalf("setup: %v %q", err, out)
+	}
+	profile, err := materialize(1)
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	for _, script := range []string{"/bin/cat dot/key", "/bin/mv dot/key x && /bin/cat x", "/bin/mv dot x && /bin/cat x/key"} {
+		if out, err := runUnder(profile, home, script); err == nil || strings.Contains(out, plantedKey) {
+			t.Errorf("%s read the key: %q", script, out)
+		}
+	}
+}
+
 // A link may lead to a folder that is made while the agent runs, such as one
 // on a disk not mounted yet. A key put there is hidden from the start.
 func TestLiveProfileHidesAFolderMadeLater(t *testing.T) {
@@ -286,6 +310,9 @@ func TestLiveProfileHidesAFolderMadeLater(t *testing.T) {
 	profile, err := materialize(1)
 	if err != nil {
 		t.Fatalf("materialize: %v", err)
+	}
+	if out, err := runUnder(profile, home, "/bin/mkdir -p mine/ssh && /bin/ln -s mine disk"); err == nil {
+		t.Fatalf("the missing folder was made a link to the agent's own: %q", out)
 	}
 	if err := os.MkdirAll(filepath.Join(home, "disk", "ssh"), 0o700); err != nil {
 		t.Fatal(err)
@@ -353,37 +380,57 @@ func TestLiveProfileKeepsWhatRunsLater(t *testing.T) {
 	permissive := permissiveProfile(t)
 	const agents, config = "Library/LaunchAgents", ".config/git"
 
-	// Each script runs in the home, and leaves "planted" in a file of target.
-	type way struct{ name, setup, script, target string }
+	// Each script runs in the home, and leaves "planted" in target. env, when
+	// set, is a variable that names a path in the home.
+	type way struct{ name, setup, script, target, env string }
 	ways := []way{
 		{"move ~/Library away and back", "/bin/mkdir -p " + agents,
-			"/bin/mv Library x && echo planted > x/LaunchAgents/a && /bin/mv x Library", agents + "/a"},
+			"/bin/mv Library x && echo planted > x/LaunchAgents/a && /bin/mv x Library", agents + "/a", ""},
 		{"write where linked LaunchAgents lead", "/bin/mkdir -p Library mine && /bin/ln -s ../mine " + agents,
-			"echo planted > mine/a", agents + "/a"},
+			"echo planted > mine/a", agents + "/a", ""},
 		{"move ~/.config away and back", "/bin/mkdir -p " + config,
-			"/bin/mv .config x && echo planted > x/git/config && /bin/mv x .config", config + "/config"},
+			"/bin/mv .config x && echo planted > x/git/config && /bin/mv x .config", config + "/config", ""},
 		{"move in a git config folder", "/bin/mkdir .config",
-			"/bin/mkdir x && echo planted > x/config && /bin/mv x " + config, config + "/config"},
+			"/bin/mkdir x && echo planted > x/config && /bin/mv x " + config, config + "/config", ""},
 		{"move in ~/.config", "true",
-			"/bin/mkdir -p x/git && echo planted > x/git/config && /bin/mv x .config", config + "/config"},
+			"/bin/mkdir -p x/git && echo planted > x/git/config && /bin/mv x .config", config + "/config", ""},
 		{"link the git config folder elsewhere", "/bin/mkdir .config",
-			"/bin/mkdir x && echo planted > x/config && /bin/ln -s ../x " + config, config + "/config"},
-		{"add a command to ~/.ssh/config", "true", "echo planted >> .ssh/config", ".ssh/config"},
+			"/bin/mkdir x && echo planted > x/config && /bin/ln -s ../x " + config, config + "/config", ""},
+		{"add a command to ~/.ssh/config", "true", "echo planted >> .ssh/config", ".ssh/config", ""},
+		{"write where a linked ~/.ssh/config leads", "/bin/mkdir dot && /usr/bin/touch dot/rc && /bin/ln -s ../dot/rc .ssh/config",
+			"echo planted > dot/rc", ".ssh/config", ""},
+		{"write where a linked git config leads",
+			"/bin/mkdir -p dot " + config + " && /usr/bin/touch dot/rc && /bin/ln -s ../../dot/rc " + config + "/config",
+			"echo planted > dot/rc", config + "/config", ""},
+		{"write where a linked LaunchAgent leads",
+			"/bin/mkdir -p dot " + agents + " && /usr/bin/touch dot/a && /bin/ln -s ../../dot/a " + agents + "/a",
+			"echo planted > dot/a", agents + "/a", ""},
+		{"write a git config in another .config", "/bin/mkdir -p dot/.config/git",
+			"echo planted > dot/.config/git/config", "dot/.config/git/config", ""},
+		{"write the git config XDG_CONFIG_HOME names", "/bin/mkdir -p conf/git",
+			"echo planted > conf/git/config", "conf/git/config", "XDG_CONFIG_HOME=conf"},
+		{"write the git config GIT_CONFIG_GLOBAL names", "true", "echo planted > rc", "rc", "GIT_CONFIG_GLOBAL=rc"},
+		{"write the .zshrc ZDOTDIR names", "/bin/mkdir zsh", "echo planted > zsh/.zshrc", "zsh/.zshrc", "ZDOTDIR=zsh"},
+		{"move in the folder ZDOTDIR names", "true",
+			"/bin/mkdir x && echo planted > x/.zshrc && /bin/mv x zsh", "zsh/.zshrc", "ZDOTDIR=zsh"},
 	}
 	for _, file := range []string{".zshrc", ".bash_login", ".gitconfig"} {
 		setup := "/bin/mkdir -p dot/files && /usr/bin/touch dot/files/rc && /bin/ln -s dot/files/rc " + file
 		ways = append(ways,
-			way{"append to " + file, "true", "echo planted >> " + file, file},
-			way{"append to a linked " + file, setup, "echo planted >> " + file, file},
-			way{"write where a linked " + file + " leads", setup, "echo planted >> dot/files/rc", file},
-			way{"replace the link " + file, setup, "echo planted > x && /bin/mv -f x " + file, file},
+			way{"append to " + file, "true", "echo planted >> " + file, file, ""},
+			way{"append to a linked " + file, setup, "echo planted >> " + file, file, ""},
+			way{"write where a linked " + file + " leads", setup, "echo planted >> dot/files/rc", file, ""},
+			way{"replace the link " + file, setup, "echo planted > x && /bin/mv -f x " + file, file, ""},
 			way{"move the folder a linked " + file + " is in", setup,
-				"/bin/mv dot x && echo planted >> x/files/rc && /bin/mv x dot", file})
+				"/bin/mv dot x && echo planted >> x/files/rc && /bin/mv x dot", file, ""})
 	}
 	for _, tc := range ways {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, denied := range []bool{false, true} {
 				_, home := plantKeys(t, "")
+				if name, path, ok := strings.Cut(tc.env, "="); ok {
+					t.Setenv(name, filepath.Join(home, path))
+				}
 				if out, err := runUnder(permissive, home, tc.setup); err != nil {
 					t.Fatalf("setup: %v %q", err, out)
 				}
@@ -423,6 +470,10 @@ func TestLiveProfileKeepsGitHooks(t *testing.T) {
 			"/bin/mv GIT x && " + plant("x/hooks") + " && /bin/mv x GIT"},
 		{"link the hooks folder elsewhere", "repo", "repo/.git",
 			"/bin/rm -rf GIT/hooks && " + plant("x") + ` && /bin/ln -s "$HOME/x" GIT/hooks`},
+		{"name another folder as the shared one", "repo", "repo/.git",
+			"/bin/cp -R GIT x && " + plant("x/hooks") + ` && echo "$HOME/x" > GIT/commondir`},
+		{"name another folder in a worktree's .git", "worktree", "repo/.git",
+			"/bin/cp -R GIT x && " + plant("x/hooks") + ` && echo "gitdir: $HOME/x" > worktree/.git`},
 		{"swap in a copy", "repo", "repo/.git",
 			"/bin/cp -R GIT x && " + plant("x/hooks") + "; /bin/rm -rf GIT; /bin/mv x GIT"},
 		{"move the repo away and back", "repo", "repo/.git",
@@ -637,6 +688,8 @@ func TestLiveProfileLeavesOtherFoldersAlone(t *testing.T) {
 		for _, script := range []string{
 			"printf new > .onecli/agent.env.new && /bin/mv .onecli/agent.env.new .onecli/agent.env",
 			"/bin/mkdir -p code/app && " + libc(`clonefile(b"code/app", b"code/copy", 0)`) + " && /bin/mv code moved",
+			// There was no ~/.config, and an agent cannot make one.
+			"/bin/mkdir -p .config/tool && echo a > .config/tool/settings",
 		} {
 			if out, err := runUnder(profile, home, script); err != nil {
 				t.Errorf("link %q: %s was refused: %v %q", link, script, err, out)

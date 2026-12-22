@@ -9,6 +9,7 @@ package sandbox
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,7 +113,7 @@ const seatbeltProfileTemplate = `(version 1)
 ; Deferred egress: git hooks run UNSANDBOXED on the user's next commit:
 ; the highest-frequency trigger in this class, and unremarkable coming
 ; from an agent whose job is editing repos. Path-relative (any .git
-; anywhere) because the agent's repo isn't known when this is rendered.
+; anywhere) because an agent works in more repos than the one it starts in.
 ;
 ; The *.sample carve-out exists because git COPIES the template hooks
 ; into every new .git/hooks on init and clone; denying them outright
@@ -134,7 +135,7 @@ const seatbeltProfileTemplate = `(version 1)
 ; time rather than a filesystem rule.
 ;
 ; The same limit holds for moving a .git folder, adding a hook and moving
-; it back. That is denied below for the repo the agent starts in. It cannot
+; it back. That is denied below for the repos the agent starts in. It cannot
 ; be for every repo: Seatbelt has one operation for renaming a folder and
 ; for removing it, so the deny would break 'rm -rf' of any clone.
 (deny file-write* (regex #"/\.git/hooks/"))
@@ -144,7 +145,10 @@ const seatbeltProfileTemplate = `(version 1)
 ; it really is, and unlink, which is also a rename's source, is denied for
 ; the symlinks and folders that lead there. 'mv ~/Library L', a new file in
 ; L/LaunchAgents and 'mv L Library' put a LaunchAgent in place until it was.
+; So is making one that is missing: it could be a link to somewhere else.
 {{RUNS_LATER}}
+; A git config in another .config than this run's environment names.
+(deny file-write* (regex #"/\.config/git/config$"))
 (allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))
 
 ; Credential staging: the payload an exfil attempt is after. Egress is
@@ -157,7 +161,8 @@ const seatbeltProfileTemplate = `(version 1)
 ; A read-deny matches a path, so it holds only while the folder stays at
 ; that path. 'mv ~/.onecli/credentials x && cat x/device-key' read the key
 ; until these rules also denied:
-;   - unlink of each hidden folder and every folder above it;
+;   - unlink of each hidden folder and every folder above it, and making one
+;     that is missing;
 ;   - a clone of a folder above one: clonefile copies a whole folder in one
 ;     call, and Seatbelt checks the folder it names, not what is inside.
 ; Every other write in a hidden folder is denied as well: ~/.ssh/config and
@@ -186,22 +191,19 @@ var runsLater = []string{
 	".onecli/enforce-wrap.sb", ".onecli/enforce-sandbox-settings.json",
 }
 
-// profileFor renders the profile for a home directory and the directory the
-// agent starts in. Exported through Profile()/Materialize() so the audit and
-// the enforced run share one definition: two copies of a security policy is
-// how the docker.sock rule stayed broken while a text assertion passed.
+// profileFor renders the profile for a home directory, the directory the agent
+// starts in and this run's environment (moved). Exported through
+// Profile()/Materialize() so the audit and the enforced run share one
+// definition: two copies of a security policy is how the docker.sock rule
+// stayed broken while a text assertion passed.
 func profileFor(home, dir string, forwarderPort uint16) string {
-	runLater := inHome(home, runsLater)
-	if hooks := gitHooks(dir); hooks != "" {
-		runLater = append(runLater, hooks)
-	}
-	later, laterKept := locate(runLater)
+	later, laterKept := locate(slices.Concat(inHome(home, runsLater), moved(), gitHooks(dir)))
 	hidden, hiddenKept := locate(inHome(home, HiddenFolders()))
 	return strings.NewReplacer(
 		"{{RUNS_LATER}}", denyRule("file-write*", "subpath", later)+"\n"+
-			denyRule("file-write-unlink", "literal", laterKept),
+			denyRule("file-write-unlink file-write-create", "literal", laterKept),
 		"{{HIDDEN}}", denyRule("file-read* file-write*", "subpath", hidden)+"\n"+
-			denyRule("file-write-unlink file-clone", "literal", hiddenKept),
+			denyRule("file-write-unlink file-write-create file-clone", "literal", hiddenKept),
 		"{{PORT}}", strconv.Itoa(int(forwarderPort)),
 	).Replace(seatbeltProfileTemplate)
 }
@@ -217,45 +219,95 @@ func inHome(home string, names []string) []string {
 	return paths
 }
 
-// gitHooks is the hooks folder of the git repository dir is in, or "" outside
-// one. In a worktree or a submodule, .git is a file that names the git folder,
-// and a worktree's git folder names the one it shares, which has the hooks.
-func gitHooks(dir string) string {
+// moved is where the environment puts files of runsLater in place of the home.
+func moved() []string {
+	var paths []string
+	if dir := os.Getenv("ZDOTDIR"); filepath.IsAbs(dir) {
+		for _, name := range runsLater {
+			if strings.HasPrefix(name, ".z") {
+				paths = append(paths, dir+"/"+name)
+			}
+		}
+	}
+	if dir := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(dir) {
+		paths = append(paths, dir+"/git")
+	}
+	// Often /dev/null, for no config. Everything writes to that.
+	if file := os.Getenv("GIT_CONFIG_GLOBAL"); filepath.IsAbs(file) && !strings.HasPrefix(file, "/dev/") {
+		paths = append(paths, file)
+	}
+	return paths
+}
+
+// gitHooks is the hooks folder of each git repository dir is in, and the files
+// that say where it is: an agent that changed one would have the next run keep
+// another folder in place. In a worktree or a submodule, .git is a file that
+// names the git folder, and commondir in a worktree's git folder names the one
+// it shares, which has the hooks.
+func gitHooks(dir string) []string {
+	var paths []string
 	// The shell may have come here through a link, and git looks above the
 	// folder that leads to.
 	_, dir = follow(dir)
-	git := filepath.Join(dir, ".git")
-	for _, err := os.Stat(git); err != nil; _, err = os.Stat(git) {
-		if dir == filepath.Dir(dir) {
-			return ""
+	for below := ""; dir != below; dir = filepath.Dir(dir) {
+		below = dir
+		git := dir + "/.git"
+		if folder := folderIn(dir, git); folder != "" {
+			paths = append(paths, git)
+			git = folder
 		}
-		dir = filepath.Dir(dir)
-		git = filepath.Join(dir, ".git")
+		if !isFolder(git) {
+			continue
+		}
+		paths = append(paths, git+"/commondir")
+		if folder := folderIn(git, git+"/commondir"); folder != "" {
+			git = folder
+		}
+		paths = append(paths, git+"/hooks")
 	}
-	if file, err := os.ReadFile(git); err == nil {
-		git = from(dir, strings.TrimPrefix(string(file), "gitdir: "))
-	}
-	if file, err := os.ReadFile(filepath.Join(git, "commondir")); err == nil {
-		git = from(git, string(file))
-	}
-	return git + "/hooks"
+	return paths
 }
 
-// from is the path a git file in dir names.
-func from(dir, path string) string {
-	path = strings.TrimRight(path, "\r\n")
-	if filepath.IsAbs(path) {
-		return path
+// folderIn is the folder a git file in dir names, or "" when it names none. An
+// agent can make the file a link to a key, and can read the profile, so
+// nothing else the file holds may get there. It can make it a pipe too, and
+// reading one would never end.
+func folderIn(dir, file string) string {
+	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+		return ""
 	}
-	return dir + "/" + path
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimRight(strings.TrimPrefix(string(data), "gitdir: "), "\r\n")
+	if !filepath.IsAbs(path) {
+		path = dir + "/" + path
+	}
+	if !isFolder(path) {
+		return ""
+	}
+	return path
+}
+
+func isFolder(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // locate returns where each path really is, and what has to stay in place for
 // it to be there: the symlinks on the way, so none can be pointed elsewhere,
 // and every folder above. Seatbelt matches the real path of a file, so a rule
-// on the path of a symlink would load cleanly and match nothing.
+// on the path of a symlink would load cleanly and match nothing. A symlink in
+// one of the folders, such as a ~/.ssh/config that leads to a dotfiles repo, is
+// one more path.
 func locate(paths []string) (real, kept []string) {
+	all := slices.Clone(paths)
 	for _, path := range paths {
+		_, end := follow(path)
+		all = append(all, linksIn(end)...)
+	}
+	for _, path := range all {
 		links, end := follow(path)
 		real = append(real, end)
 		kept = append(kept, links...)
@@ -267,6 +319,19 @@ func locate(paths []string) (real, kept []string) {
 		}
 	}
 	return real, kept
+}
+
+// linksIn is the symlinks in a folder, at any depth. What cannot be read has
+// none.
+func linksIn(folder string) []string {
+	var links []string
+	_ = filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Type() == fs.ModeSymlink {
+			links = append(links, path)
+		}
+		return nil
+	})
+	return links
 }
 
 // denyRule renders one deny of the operations on the paths, each named once.
@@ -351,10 +416,9 @@ func materialize(forwarderPort uint16) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating profile dir: %w", err)
 	}
-	// A folder that is missing, such as ~/.config, could be made elsewhere with
-	// a git config in it and moved into place. One that cannot be made here
-	// cannot be made by the agent either: it runs as the same person.
-	_, kept := locate(inHome(home, runsLater))
+	// The agent cannot make a folder the profile keeps in place, and its tools
+	// need some that may be missing, such as ~/.config.
+	_, kept := locate(slices.Concat(inHome(home, runsLater), moved()))
 	for _, folder := range kept {
 		_ = os.MkdirAll(folder, 0o700)
 	}
