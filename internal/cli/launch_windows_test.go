@@ -39,9 +39,30 @@ func TestMainArgsHelper(t *testing.T) {
 	}
 }
 
-// Hostile text reaches a program behind an npm-style .cmd file as the same
-// text, and none of it runs.
+// Hostile text passed to an npm-style .cmd file never runs. Behind node,
+// which is what npm's files start, it also arrives as the same text. A Go
+// program reads a doubled quote by an older rule and splits there, so for
+// it only "nothing ran" is checked.
 func TestCmdFileArgumentsDoNotRun(t *testing.T) {
+	t.Run("go", func(t *testing.T) {
+		cmdFileArguments(t, "\""+os.Args[0]+"\" -test.run=TestMainArgsHelper -- %*", false)
+	})
+	t.Run("node", func(t *testing.T) {
+		node, err := exec.LookPath("node")
+		if err != nil {
+			t.Skip("no node here")
+		}
+		script := filepath.Join(t.TempDir(), "args.js")
+		js := `require("fs").writeFileSync(process.env.ONECLI_TEST_OUT, JSON.stringify(process.argv.slice(2)))`
+		if err := os.WriteFile(script, []byte(js), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cmdFileArguments(t, "\""+node+"\" \""+script+"\" %*", true)
+	})
+}
+
+func cmdFileArguments(t *testing.T, line string, same bool) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "a dir & more")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -49,7 +70,7 @@ func TestCmdFileArgumentsDoNotRun(t *testing.T) {
 	out, marker := filepath.Join(dir, "args.json"), filepath.Join(dir, "ran")
 	shim := filepath.Join(dir, "tool.cmd")
 	// The last line is how npm's shims pass their arguments on.
-	body := "@ECHO off\r\nSETLOCAL\r\n\"" + os.Args[0] + "\" -test.run=TestMainArgsHelper -- %*\r\n"
+	body := "@ECHO off\r\nSETLOCAL\r\n" + line + "\r\n"
 	if err := os.WriteFile(shim, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +98,7 @@ func TestCmdFileArgumentsDoNotRun(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got, want) {
+	if same && !slices.Equal(got, want) {
 		t.Errorf("arguments changed:\n got %q\nwant %q", got, want)
 	}
 }
