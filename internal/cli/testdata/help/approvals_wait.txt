@@ -2,9 +2,10 @@ Wait until your person answered the call with this approval id, and print
 what the service answered. <id> is the approval_id of the 403
 approval_pending answer. 'onecli approvals' lists the ids too.
 
-It sends nothing and changes nothing: run it as often as you like. Once
-your person approves, OneCLI sends the kept call itself, once. The answer
-stays for 15 minutes and reads the same each time.
+It sends nothing: run it as often as you like. Once your person approves,
+OneCLI sends the kept call itself, once. The answer stays for 15 minutes
+and reads the same each time. Once you have the answer, do not send the
+call again: sent again, it is a new call for your person to approve.
 
 stdout gets the answer's body and nothing else, byte for byte as the
 service sent it, so it pipes. The status goes to stderr. With --json,
