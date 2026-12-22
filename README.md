@@ -401,6 +401,9 @@ onecli: a call waits for your person's approval, and nothing was sent yet: POST 
 onecli: opened the page where your person approves or denies: https://app.example.com/approve/...
 ```
 
+With a sign-in, the command in the first line ends with `--vault` and the
+vault `exec` used, so it reaches the same session from any folder.
+
 A few calls cannot be kept: a body over 1 MiB, git, a call to a model
 provider, a call whose answer carries a secret, and Postgres. The gateway
 holds such a call on its open connection instead, for up to 3 minutes, and
