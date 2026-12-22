@@ -353,6 +353,7 @@ func (o *approvalWaitOptions) await(ctx context.Context, a sessionAccess, id str
 		left := o.Timeout - waited
 		asked := time.Now()
 		inTime, cancel := context.WithTimeout(ctx, left)
+		a.keepAlive(inTime)
 		call, err := a.client.Approval(inTime, a.token, id, left-approvalAnswerTime)
 		cancel()
 		took := time.Since(asked)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 )
 
 // testApprovalID is the id of a kept call, as the API makes one.
@@ -433,6 +434,32 @@ func TestApprovalsWithASignIn(t *testing.T) {
 	for _, call := range h.api.callsTo("GET " + approvalRoute) {
 		if call.Auth != "Bearer "+testRunToken || call.Door != doorPerson {
 			t.Fatalf("a read went as %q to the %s door", call.Auth, call.Door)
+		}
+	}
+}
+
+// A wait can outlast the time its session had left, and a call that waits
+// ends with its session: the wait moves the session's end forward once it
+// runs low, and goes on reading with the same token.
+func TestApprovalsWaitKeepsTheSessionAlive(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	storedSession(t, h, sessionstore.MinRemaining+400*time.Millisecond)
+	approvalAnswers(h, func(w http.ResponseWriter) {
+		time.Sleep(600 * time.Millisecond)
+		inState("waiting", nil)(w)
+	}, inState("waiting", nil))
+	h.fails(exitcode.CodeApprovalPending, exitcode.ApprovalPending,
+		"approvals", "wait", testApprovalID, "--vault", "team", "--timeout", "3s")
+	if n := len(h.api.callsTo("PATCH /v2/agent-sessions/ses_old")); n != 1 {
+		t.Fatalf("the session's end was moved forward %d times, want once", n)
+	}
+	reads := h.api.callsTo("GET " + approvalRoute)
+	if len(reads) < 2 {
+		t.Fatalf("%d reads, want one after the session ran low", len(reads))
+	}
+	for _, call := range reads {
+		if call.Auth != "Bearer "+testRunToken {
+			t.Fatalf("a read went as %q", call.Auth)
 		}
 	}
 }

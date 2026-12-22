@@ -250,6 +250,22 @@ type sessionAccess struct {
 	source sessionenv.Source
 	// session is set with a sign-in.
 	session *sessionstore.Session
+	// signIn is the sign-in's source of that session, which moves its end
+	// forward (see keepAlive).
+	signIn *sessionSource
+}
+
+// keepAlive moves the end of a sign-in's session forward when it runs
+// low, as a run's forwarder does on each call. A command that waits can
+// outlast the time its session had left, and a call that waits for
+// approval ends with its session. While the session is fresh it calls
+// nothing. The token stays the one read at the start: a session started
+// in place of one that ended is not the call's, and the old token then
+// gets the API's own answer.
+func (a sessionAccess) keepAlive(ctx context.Context) {
+	if a.signIn != nil {
+		_, _ = a.signIn.Session(ctx)
+	}
 }
 
 // sessionAccessFor resolves how an agent command calls the session routes
@@ -261,11 +277,11 @@ func (f *Factory) sessionAccessFor(ctx context.Context, vaultFlag string, follow
 		return sessionAccess{}, err
 	}
 	if way == waySignIn {
-		_, sess, err := f.openSession(ctx, vaultFlag, followNow)
+		src, sess, err := f.openSession(ctx, vaultFlag, followNow)
 		if err != nil {
 			return sessionAccess{}, err
 		}
-		return sessionAccess{client: sessionapi.New(f.APIHost()), token: sess.Token, session: &sess}, nil
+		return sessionAccess{client: sessionapi.New(f.APIHost()), token: sess.Token, session: &sess, signIn: src}, nil
 	}
 	return f.heldAccess()
 }
