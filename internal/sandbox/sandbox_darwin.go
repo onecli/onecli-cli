@@ -168,15 +168,17 @@ const seatbeltProfileTemplate = `(version 1)
 ; above it) to a path the deny does not name would make it readable again:
 ; 'mv ~/.onecli/credentials x && cat x/device-key' read the key before this.
 ; Deny unlink (which is also rename's source) of each hidden folder and its
-; contents, and of every folder between it and the home folder. The home
-; folder itself is here too: it only matters where its parent is writable (a
-; test home, not ~/Users/you), but the rule is free and the property then
-; holds wherever the home is. Create and write are left alone, so onecli's
-; own writes (a new session file, config.json by a temp file and a rename)
-; still work; only unlink and rename of these directories are refused.
+; contents, and of every folder above one: ~/.onecli, the home folder, and
+; each folder above that. Most of those are not the user's to rename, but a
+; home such as ~/homes/work has a parent that is.
+;
+; ~/.onecli is a literal, not a subpath: onecli replaces config.json there
+; by a temp file and a rename, which must keep working. Inside the hidden
+; folders such a replace is refused. onecli loses nothing by it: with the
+; read denied, it could not open its credentials folder in here before.
 (deny file-write-unlink
-  (literal "{{HOME}}")
-  (literal "{{HOME}}/.onecli"))
+  (literal "{{HOME}}/.onecli")
+  {{HOME_AND_ABOVE}})
 (deny file-write-unlink (subpath "{{HOME}}/.ssh"))
 (deny file-write-unlink (subpath "{{HOME}}/.aws"))
 (deny file-write-unlink (subpath "{{HOME}}/.onecli/credentials"))
@@ -195,8 +197,19 @@ func profileFor(home string, forwarderPort uint16) string {
 	if real, err := filepath.EvalSymlinks(home); err == nil {
 		home = real
 	}
-	out := strings.ReplaceAll(seatbeltProfileTemplate, "{{HOME}}", home)
+	out := strings.ReplaceAll(seatbeltProfileTemplate, "{{HOME_AND_ABOVE}}", homeAndAbove(home))
+	out = strings.ReplaceAll(out, "{{HOME}}", home)
 	return strings.ReplaceAll(out, "{{PORT}}", strconv.Itoa(int(forwarderPort)))
+}
+
+// homeAndAbove names the home folder and every folder above it, as the
+// literals of one rule. The root is left out: nothing can rename it.
+func homeAndAbove(home string) string {
+	var literals []string
+	for dir := filepath.Clean(home); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		literals = append(literals, `(literal "`+dir+`")`)
+	}
+	return strings.Join(literals, "\n  ")
 }
 
 // sandboxExecPath is where macOS ships sandbox-exec. A fixed path, not

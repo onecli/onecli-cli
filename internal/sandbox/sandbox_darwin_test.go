@@ -55,12 +55,12 @@ func TestProfileShape(t *testing.T) {
 		// The person's key and their sign-in's session tokens.
 		`(deny file-read* (subpath "/Users/probe/.onecli/credentials"))`,
 		`(deny file-read* (subpath "/Users/probe/.onecli/credentials-dev"))`,
-		// Moving a hidden folder, or a folder above it, would carry it out
-		// from under the read-deny: unlink and rename of each and of its
-		// contents is denied, up to and including the home folder.
-		`(deny file-write-unlink`,
-		`(literal "/Users/probe")`,
-		`(literal "/Users/probe/.onecli"))`,
+		// Moving a hidden folder, or any folder above it, would carry it out
+		// from under the read-deny.
+		"(deny file-write-unlink\n" +
+			`  (literal "/Users/probe/.onecli")` + "\n" +
+			`  (literal "/Users/probe")` + "\n" +
+			`  (literal "/Users"))`,
 		`(deny file-write-unlink (subpath "/Users/probe/.ssh"))`,
 		`(deny file-write-unlink (subpath "/Users/probe/.aws"))`,
 		`(deny file-write-unlink (subpath "/Users/probe/.onecli/credentials"))`,
