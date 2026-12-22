@@ -1,7 +1,7 @@
 // Package claim is how the runs of onecli agree on which one starts a
 // background job: the run that creates the claim file starts it, and the
-// job gives the claim back when it ends. The update check and the skill
-// sync both claim this way.
+// job gives the claim back when it ends. The update check, the skill
+// sync and the refresh of the gateway's certificates claim this way.
 package claim
 
 import (

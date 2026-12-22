@@ -8,8 +8,12 @@ package sessionapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -591,6 +595,71 @@ func (c *Client) CA(ctx context.Context) ([]byte, error) {
 		return nil, errors.New("the gateway's certificate did not look like one")
 	}
 	return body, nil
+}
+
+// CAList is the certificates of the gateway a client trusts.
+type CAList struct {
+	PEM string `json:"pem"`
+	// Fingerprint is CAFingerprint of PEM.
+	Fingerprint string `json:"fingerprint"`
+}
+
+// SessionCA fetches the gateway's certificates for the calling session:
+// GET /v2/agent-sessions/me/gateway-ca. held is the fingerprint of the list
+// the session holds now, or "" for none. An older API has no such route and
+// answers 404: its list is the one CA fetches. A list that is not whole is
+// an error.
+func (c *Client) SessionCA(ctx context.Context, token, held string) (CAList, error) {
+	path := "/v2/agent-sessions/me/gateway-ca"
+	if held != "" {
+		path += "?" + url.Values{"held": {held}}.Encode()
+	}
+	status, body, err := c.do(ctx, request{method: http.MethodGet, path: path, bearer: token})
+	if e, ok := errors.AsType[*Error](err); ok && e.StatusCode == http.StatusNotFound {
+		data, err := c.CA(ctx)
+		if err != nil {
+			return CAList{}, err
+		}
+		fingerprint, err := CAFingerprint(data)
+		return CAList{PEM: string(data), Fingerprint: fingerprint}, err
+	}
+	if err != nil {
+		return CAList{}, err
+	}
+	list, err := decode[CAList](status, body)
+	if err != nil {
+		return CAList{}, err
+	}
+	fingerprint, err := CAFingerprint([]byte(list.PEM))
+	if err != nil {
+		return CAList{}, err
+	}
+	if fingerprint != list.Fingerprint {
+		return CAList{}, errors.New("the gateway's certificates do not match their fingerprint")
+	}
+	return list, nil
+}
+
+// CAFingerprint names a PEM list of certificates: "sha256:" and the hex
+// SHA-256 of their DER bytes, joined in list order. It fails when list
+// holds none, or any block that is not a whole X.509 certificate.
+func CAFingerprint(list []byte) (string, error) {
+	sum, n := sha256.New(), 0
+	for block, rest := pem.Decode(list); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			return "", errors.New("the gateway's certificates hold a block that is not a certificate")
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return "", fmt.Errorf("reading the gateway's certificates: %w", err)
+		}
+		sum.Write(block.Bytes)
+		n++
+	}
+	// pem.Decode skips a block it cannot read, such as one cut short.
+	if n == 0 || bytes.Count(list, []byte("-----BEGIN ")) != n {
+		return "", errors.New("the gateway's certificates are not a whole PEM list")
+	}
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil)), nil
 }
 
 // Skill fetches the agent page: GET /v2/skill, markdown.

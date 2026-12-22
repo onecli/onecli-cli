@@ -2,10 +2,14 @@ package sessionapi
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -451,5 +455,113 @@ func TestApprovalErrorsCarryTheStatus(t *testing.T) {
 				t.Errorf("%s, %d: err = %v, want an *Error with the status", name, status, err)
 			}
 		}
+	}
+}
+
+// The fingerprints of testdata/gateway-ca.pem, two certificates, and of the
+// first of them alone, computed with openssl and shasum:
+//
+//	openssl x509 -outform DER, for each in order | shasum -a 256
+const (
+	twoCAsFingerprint = "sha256:c4ed5b25715dac628697b95aaf0a489591fc201576d81effe504e4e7fa58b83e"
+	oldCAFingerprint  = "sha256:ad9856fe2b190b217ae1052db401f43440266f008fe47dd8b5c2902e9302130b"
+)
+
+// twoCAs is testdata/gateway-ca.pem, and its first certificate alone.
+func twoCAs(t *testing.T) (both, first string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "gateway-ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const end = "-----END CERTIFICATE-----\n"
+	first, _, _ = strings.Cut(string(data), end)
+	return string(data), first + end
+}
+
+// The server computes the same fingerprint: onecli pins the same value on the
+// same two certificates (packages/api/src/lib/gateway-ca.test.ts).
+func TestCAFingerprint(t *testing.T) {
+	both, first := twoCAs(t)
+	second := strings.TrimPrefix(both, first)
+	key := "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+	for _, tt := range []struct{ name, list, want string }{
+		{"two certificates", both, twoCAsFingerprint},
+		{"one certificate", first, oldCAFingerprint},
+		{"text around the certificates", "# old\n" + first + "\n# new\n" + second + "# end\n", twoCAsFingerprint},
+		{"nothing", "", ""},
+		{"no PEM", "<html>sign in</html>", ""},
+		{"a PEM header around garbage", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", ""},
+		{"garbage after a certificate", first + "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", ""},
+		{"a last certificate cut short", both[:len(both)-40], ""},
+		{"a middle certificate cut short", first[:len(first)-40] + "\n" + second, ""},
+		{"a key", first + key, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := CAFingerprint([]byte(tt.list))
+			if got != tt.want || (err == nil) != (tt.want != "") {
+				t.Fatalf("CAFingerprint = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionCA(t *testing.T) {
+	both, _ := twoCAs(t)
+	answer := func(list, fingerprint string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]string{"pem": list, "fingerprint": fingerprint})
+		}
+	}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	text := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+	}
+	for _, tt := range []struct {
+		name, held string
+		route, old http.HandlerFunc
+		ok         bool
+		// calls are the requests made, with their query and credential.
+		calls []string
+	}{
+		{"the list", oldCAFingerprint, answer(both, twoCAsFingerprint), nil, true,
+			[]string{"/v2/agent-sessions/me/gateway-ca?held=" + url.QueryEscape(oldCAFingerprint) + " Bearer " + token}},
+		{"nothing held", "", answer(both, twoCAsFingerprint), nil, true,
+			[]string{"/v2/agent-sessions/me/gateway-ca Bearer " + token}},
+		{"another list's fingerprint", "", answer(both, oldCAFingerprint), nil, false,
+			[]string{"/v2/agent-sessions/me/gateway-ca Bearer " + token}},
+		{"an older API", "", status(404), text(both), true,
+			[]string{"/v2/agent-sessions/me/gateway-ca Bearer " + token, "/v1/gateway/ca "}},
+		{"an older API with garbage", "", status(404), text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), false,
+			[]string{"/v2/agent-sessions/me/gateway-ca Bearer " + token, "/v1/gateway/ca "}},
+		{"a server fault", "", status(500), text(both), false,
+			[]string{"/v2/agent-sessions/me/gateway-ca Bearer " + token}},
+		{"a session refused", "", status(401), text(both), false,
+			[]string{"/v2/agent-sessions/me/gateway-ca Bearer " + token}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.URL.String()+" "+r.Header.Get("Authorization"))
+				if r.URL.Path == "/v1/gateway/ca" {
+					tt.old(w, r)
+					return
+				}
+				tt.route(w, r)
+			}))
+			defer srv.Close()
+			got, err := New(srv.URL).SessionCA(t.Context(), token, tt.held)
+			if (err == nil) != tt.ok {
+				t.Fatalf("SessionCA: %v, want success %v", err, tt.ok)
+			}
+			if tt.ok && got != (CAList{PEM: both, Fingerprint: twoCAsFingerprint}) {
+				t.Errorf("got the list %s", got.Fingerprint)
+			}
+			if !slices.Equal(calls, tt.calls) {
+				t.Errorf("called %q, want %q", calls, tt.calls)
+			}
+		})
 	}
 }

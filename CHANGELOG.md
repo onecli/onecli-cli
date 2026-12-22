@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.24.0](https://github.com/onecli/onecli-cli/compare/v3.23.0...v3.24.0) (2026-12-22)
+
+
+### Features
+
+* refresh the gateway certificates a session holds once a day ([#208](https://github.com/onecli/onecli-cli/issues/208)) ([03ce2e2](https://github.com/onecli/onecli-cli/commit/03ce2e207710ac3175224bd9ceb7a54aec100370))
+
 ## [3.23.0](https://github.com/onecli/onecli-cli/compare/v3.22.0...v3.23.0) (2026-12-21)
 
 

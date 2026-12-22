@@ -112,14 +112,8 @@ func ValidAPIHost(s string) bool { return apiHostRE.MatchString(s) }
 // APIHost is the api agent.env in dir names, the one that started its
 // session, or "" when there is none or it is not plainly safe.
 func APIHost(dir string) string {
-	vals, err := Read(filepath.Join(dir, FileName))
-	if err != nil {
-		return ""
-	}
-	if v := vals[APIHostVar]; ValidAPIHost(v) {
-		return v
-	}
-	return ""
+	_, apiHost := Held(dir)
+	return apiHost
 }
 
 // Dir returns the folder for agent.env: ONECLI_HOME, then /etc/onecli for
@@ -598,14 +592,25 @@ func Token(dir string) (string, Source) {
 
 // HeldToken is the token agent.env in dir already holds, if any.
 func HeldToken(dir string) string {
+	token, _ := Held(dir)
+	return token
+}
+
+// Held is HeldToken and APIHost from one read of agent.env, for a caller
+// that sends the one to the other: read apart, a connect in between would
+// pair a new session's token with the API of the session before it.
+func Held(dir string) (token, apiHost string) {
 	vals, err := Read(filepath.Join(dir, FileName))
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	if v := vals[TokenVar]; ValidToken(v) {
-		return v
+		token = v
 	}
-	return ""
+	if v := vals[APIHostVar]; ValidAPIHost(v) {
+		apiHost = v
+	}
+	return token, apiHost
 }
 
 // ProfileLine is the one line that reads agent.env in every new shell.

@@ -243,6 +243,10 @@ onecli disconnect                 # end the session when you are done
   run a different method than the one you sent (an override header or
   parameter). It was not sent. Send it again with the method you mean as
   the HTTP method itself, and without the override.
+- `unclear_path_refused` (403) means the path had a hidden `.` or `..`: next
+  to an encoded slash (`%2F`), encoded twice (`%252e`) or before a `;`.
+  Services read that as different addresses, so it was not sent. Send it
+  again with the full path written out.
 - `destination_not_allowed` (403) means the error's `host` resolves to
   a private, loopback or link-local address that this gateway does not
   reach. Nothing was sent. Do not retry. Tell your person: only whoever runs
