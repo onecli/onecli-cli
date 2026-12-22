@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -60,6 +62,10 @@ func newAddressGateway(t *testing.T) *addressGateway {
 			// The app refuses the call the gateway sent on: its own 401.
 			w.Header().Set("WWW-Authenticate", `Bearer realm="api.example.com"`)
 			w.WriteHeader(http.StatusUnauthorized)
+		case "/needs-approval":
+			// The gateway kept the call for a person's approval.
+			w.Header().Set(decisionHeader, DecisionNeedsApproval)
+			w.WriteHeader(http.StatusForbidden)
 		case "/echo":
 			// Both ways at once, as a streaming upstream answers.
 			_ = http.NewResponseController(w).EnableFullDuplex()
@@ -403,5 +409,32 @@ func TestAddressFormAppRefusalIsNotATokenRefusal(t *testing.T) {
 	g.mu.Unlock()
 	if refused != 1 || sent != 1 {
 		t.Fatalf("the app's 401: refused %d times and sent %d times, want 1 and 1", refused, sent)
+	}
+}
+
+// In the address form the forwarder reads every answer, so it hears each
+// decision the gateway names, and no call goes past it in a tunnel.
+func TestAddressFormHearsEachDecision(t *testing.T) {
+	g := newAddressGateway(t)
+	var mu sync.Mutex
+	var heard []string
+	var tunnels atomic.Int32
+	c := addressClientWith(t, &Server{
+		Upstream:  static(g.upstream(t)),
+		Decided:   func(decision string) { mu.Lock(); heard = append(heard, decision); mu.Unlock() },
+		Tunnelled: func() { tunnels.Add(1) },
+		Address:   &AddressForm{},
+	})
+	for _, path := range []string{"/items", "/needs-approval", "/items"} {
+		resp, err := c.Get("https://api.example.com" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(heard, []string{DecisionNeedsApproval}) || tunnels.Load() != 0 {
+		t.Fatalf("heard %q and %d tunnels, want the one decision the gateway named", heard, tunnels.Load())
 	}
 }

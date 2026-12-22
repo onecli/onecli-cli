@@ -203,6 +203,7 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target, service st
 	if s.Accepted != nil && !gatewayRefused(resp) {
 		s.Accepted(u)
 	}
+	s.hear(resp.Header.Get(decisionHeader))
 	answerHeaders(resp.Header, base(u)+addressPrefix)
 	resp.Proto, resp.ProtoMajor, resp.ProtoMinor = "HTTP/1.1", 1, 1
 	keepAlive = keepAlive && !r.Close && !resp.Close

@@ -113,6 +113,15 @@ type Server struct {
 	// its decision "claim_required"). The command sees only the status
 	// of a refused CONNECT, never the gateway's reason.
 	ClaimRequired func()
+	// Decided, when set, hears what the gateway says it decided in each
+	// answer the forwarder reads the head of: every answer in the address
+	// form, and a plain request's through the proxy. It is not called for
+	// an answer that names no decision.
+	Decided func(decision string)
+	// Tunnelled, when set, hears that a tunnel opened through the proxy.
+	// What the gateway answers inside it is the command's alone to read:
+	// Decided hears none of it.
+	Tunnelled func()
 	// Password, when set, must come with each request as the Basic
 	// Proxy-Authorization of Username. Empty: no password is asked.
 	Password string
@@ -219,13 +228,16 @@ func (s *Server) handle(conn net.Conn) {
 	// status. A plain request's answer carries the gateway's own words to
 	// the command, and its 429 may be a rule's rate limit, which the
 	// gateway marks "throttled" as well.
-	if req.Method == http.MethodConnect {
-		switch decision, wait := decided(head); {
-		case s.Throttled != nil && decision == decisionThrottled && statusOf(head) == http.StatusTooManyRequests:
-			s.Throttled(wait)
-		case s.ClaimRequired != nil && decision == decisionClaimRequired:
-			s.ClaimRequired()
-		}
+	decision, wait := decided(head)
+	switch tunnel, status := req.Method == http.MethodConnect, statusOf(head); {
+	case !tunnel:
+		s.hear(decision)
+	case s.Throttled != nil && decision == decisionThrottled && status == http.StatusTooManyRequests:
+		s.Throttled(wait)
+	case s.ClaimRequired != nil && decision == decisionClaimRequired:
+		s.ClaimRequired()
+	case s.Tunnelled != nil && status >= 200 && status < 300:
+		s.Tunnelled()
 	}
 	if s.Accepted != nil && statusOf(head) != http.StatusProxyAuthRequired {
 		s.Accepted(upstream.u)
@@ -361,6 +373,18 @@ const (
 	// claim it, and the call would have gone out with no credential.
 	decisionClaimRequired = "claim_required"
 )
+
+// DecisionNeedsApproval is what the gateway names for a call that needs a
+// person's approval: one it kept and answered at once, one it could not
+// keep any more of, and one it held and gave up on.
+const DecisionNeedsApproval = "needs_approval"
+
+// hear tells Decided of a decision the gateway named.
+func (s *Server) hear(decision string) {
+	if s.Decided != nil && decision != "" {
+		s.Decided(decision)
+	}
+}
 
 // decided is what the gateway says it decided in an answer head, "" when
 // the answer is not its own, and the wait its Retry-After gives.

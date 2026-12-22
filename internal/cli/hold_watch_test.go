@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -240,7 +241,7 @@ func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
 	personAtAMac(t, h)
 	f := h.factory()
 	began := time.Now()
-	f.watchHolds(ask, f.Streams.Err, vault)()
+	f.watchHolds(ask, f.Streams.Err, vault, nil)()
 	if took := time.Since(began); took > holdTestWait {
 		t.Fatalf("the end of the command took %v", took)
 	}
@@ -283,7 +284,68 @@ func TestHoldWatchSaysNoHeldCallOnceTheCommandEnded(t *testing.T) {
 	}
 	// With no way to ask there is no watcher at all.
 	f := h.factory()
-	f.watchHolds(nil, f.Streams.Err, "")()
+	f.watchHolds(nil, f.Streams.Err, "", nil)()
+}
+
+// The ask made when the command ended is made only when a call of the
+// command may wait: its forwarder read an answer that said so, or a call
+// went past it unread. With no forwarder nothing was seen, and it asks.
+func TestHoldWatchAsksAtTheEndOnlyWhenACallMayWait(t *testing.T) {
+	pending := func(c *callsSeen) { c.approval.Store(true) }
+	unread := func(c *callsSeen) { c.unread.Store(true) }
+	for _, tc := range []struct {
+		name string
+		seen func() *callsSeen
+		asks int
+	}{
+		{"no forwarder", func() *callsSeen { return nil }, 1},
+		{"a forwarder that saw no call", func() *callsSeen { return &callsSeen{} }, 0},
+		{"an answer that needs approval", func() *callsSeen { c := &callsSeen{}; pending(c); return c }, 1},
+		{"a tunnel nobody read", func() *callsSeen { c := &callsSeen{}; unread(c); return c }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionHome(t)
+			shortHoldTimes(t)
+			holdWatchTimes.First = time.Hour
+			api := newHoldAPI(t, holding(keptRefund))
+			h := newHarness(t)
+			t.Setenv("CI", "true")
+			f := h.factory()
+			f.watchHolds(api.ask, f.Streams.Err, "", tc.seen())()
+			want := ""
+			if tc.asks > 0 {
+				want = keptWaitsLine + heldLinkLine
+			}
+			if api.asked() != tc.asks || h.stderr.String() != want {
+				t.Fatalf("%d asks, want %d. stderr:\n%s", api.asked(), tc.asks, h.stderr)
+			}
+		})
+	}
+}
+
+// What a forwarder tells of its command's calls: only the gateway's
+// needs_approval decision says a call waits, and a tunnel says an answer
+// went unread.
+func TestCallsSeenThroughAForwarder(t *testing.T) {
+	srv := &localproxy.Server{}
+	seen := &callsSeen{}
+	seen.through(srv)
+	for _, decision := range []string{"blocked", "allowed", "throttled"} {
+		srv.Decided(decision)
+	}
+	if seen.mayWait() {
+		t.Fatal("a decision that is not needs_approval was read as one")
+	}
+	srv.Decided(localproxy.DecisionNeedsApproval)
+	if !seen.mayWait() {
+		t.Fatal("needs_approval was not read as a call that waits")
+	}
+	tunnelled := &callsSeen{}
+	tunnelled.through(srv)
+	srv.Tunnelled()
+	if !tunnelled.mayWait() {
+		t.Fatal("a tunnel was read as nothing to ask about")
+	}
 }
 
 // The command that collects an answer names the vault the command ran
@@ -313,7 +375,7 @@ func TestHoldWatchLastAskMayFail(t *testing.T) {
 	h := newHarness(t)
 	f := h.factory()
 	began := time.Now()
-	f.watchHolds(slow, f.Streams.Err, "")()
+	f.watchHolds(slow, f.Streams.Err, "", nil)()
 	if took := time.Since(began); took > holdTestWait/2 || h.stderr.Len() != 0 {
 		t.Fatalf("an API that does not answer kept exec for %v, stderr %q", took, h.stderr)
 	}
@@ -358,7 +420,7 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 	api := newHoldAPI(t, holding(heldRefund))
 	stuck := &stuckWriter{began: make(chan struct{}), free: make(chan struct{})}
 	t.Cleanup(func() { close(stuck.free) })
-	stop := newHarness(t).factory().watchHolds(api.ask, stuck, "")
+	stop := newHarness(t).factory().watchHolds(api.ask, stuck, "", nil)
 	select {
 	case <-stuck.began:
 	case <-time.After(holdTestWait):
@@ -1068,20 +1130,6 @@ func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 
 // ---- exec, end to end ----
 
-// exceptTheLastAsk is calls without the reads of what waits for approval,
-// which must be n: the one each exec makes when its command ended, with
-// the session's own token.
-func exceptTheLastAsk(t *testing.T, calls []recorded, n int) []recorded {
-	t.Helper()
-	rest := slices.DeleteFunc(slices.Clone(calls), func(c recorded) bool {
-		return c.Method == http.MethodGet && c.Path == "/v2/agent-sessions/me/approvals" && c.Auth == "Bearer "+testRunToken
-	})
-	if asks := len(calls) - len(rest); asks != n {
-		t.Fatalf("%d reads of what waits for approval, want %d", asks, n)
-	}
-	return rest
-}
-
 // holdingAPI makes the harness's API hold one call, and returns a file it
 // makes once the watcher asked a second time: by then the watcher has
 // said the first answer, so a command that waits for the file outlives
@@ -1242,6 +1290,53 @@ func TestExecSaysAKeptCallWhenItsCommandEnded(t *testing.T) {
 	h.mustNotContain(testToken)
 }
 
+// In the address form exec's forwarder reads every answer of the command.
+// So it asks what waits only when the gateway said, in an answer's head,
+// that a call needs approval: a command whose calls all went through asks
+// nothing.
+func TestExecInTheAddressFormAsksOnlyAfterACallThatNeedsApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, stderr string
+		asks               int
+	}{
+		{"a call that needs approval", "/v1/refunds", addressFormNote + "\n" + keptWaitsLine + heldLinkLine, 1},
+		{"calls the gateway let through", "/v1/items", addressFormNote + "\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionHome(t)
+			t.Setenv(sessionenv.TokenVar, testToken)
+			shortHoldTimes(t)
+			holdWatchTimes.First = time.Hour
+			gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/v1/refunds") {
+					// Only the decision says it: the body is not read.
+					w.Header().Set("X-OneCLI-Decision", localproxy.DecisionNeedsApproval)
+					w.WriteHeader(http.StatusForbidden)
+				}
+				_, _ = io.WriteString(w, "{}")
+			}))
+			t.Cleanup(gw.Close)
+			h := newHarness(t)
+			h.detect = addressWay
+			t.Setenv("CI", "true")
+			h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, 200, sessionapi.Self{
+					ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
+					Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
+				})
+			}))
+			waitingRows(h, keptRow)
+			h.ok("exec", "--", "sh", "-c", `curl -s -o /dev/null http://api.example.com`+tc.path)
+			if got := h.stderr.String(); got != tc.stderr {
+				t.Fatalf("stderr:\n%s\nwant:\n%s", got, tc.stderr)
+			}
+			if n := len(h.api.callsTo("GET /v2/agent-sessions/me/approvals")); n != tc.asks {
+				t.Fatalf("%d reads of what waits, want %d", n, tc.asks)
+			}
+		})
+	}
+}
+
 // Against an API with no such route, exec says nothing and asks once.
 func TestExecIsQuietAgainstAnOlderAPI(t *testing.T) {
 	sessionHome(t)
@@ -1315,11 +1410,16 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"`approval_pending` (403) means the call needs your person's approval.\n  Nothing is broken and nothing was sent yet: OneCLI kept the call",
 		"Give your person the `url`, as a bare URL on its own line, and say\n     in one line what the call does.",
 		"Run `onecli approvals wait <approval_id>`.",
-		"Or send the very same\n     call again: that connection waits up to 180 seconds and gets the\n     answer. Do one or the other, not both.",
+		"Or send the very same\n     call again: that connection waits, for up to 3 minutes, and gets the\n     answer. Do one or the other, not both.",
 		"a changed call is a new approval. To change it, cancel the old one\n     first with `onecli approvals cancel <approval_id>`, or send the new\n     call with the header `X-OneCLI-Replaces: <approval_id>`.",
 		"13 (`APPROVAL_UNKNOWN`): it was sent and no\n  answer came back, so it may have run: check before sending it again.",
 		"Lost the id? `onecli approvals` lists the calls of your session that\n  wait",
-		"Many writes at once: still send them in parallel, with the\n  `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own\n  id. Then wait on each.",
+		"Many writes at once: still send them in parallel, with the\n  `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own\n  id. Once all of them are sent, wait on each.",
+		// What cannot be kept, as the served skill lists it. A WebSocket is
+		// not one of them: it is refused.
+		"A few calls cannot be kept: a body over 1 MiB, git, a call to a model\n  provider, a call whose answer carries a secret, and Postgres.",
+		"A WebSocket never\n  waits: one that needs approval is refused.",
+		"`too_many_pending_approvals` (429) means 50 calls of your session\n  already wait for approval, so this one was not kept and not sent.",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("the repo skill is missing %q", want)
@@ -1328,7 +1428,7 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	h := newHarness(t)
 	h.ok("exec", "--help")
 	for _, want := range []string{"says on stderr each kept call of this session\nthat waits", "'onecli approvals wait <id>'",
-		"says on stderr each\ncall the gateway holds", "config set browser off", config.BrowserVar + "=off"} {
+		"says on stderr each call the\ngateway holds", "a command that called nothing costs no call", "config set browser off", config.BrowserVar + "=off"} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)
 		}

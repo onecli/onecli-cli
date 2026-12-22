@@ -43,6 +43,9 @@ type execOptions struct {
 	// approval, for the notice on its stderr (see holdWatch). Each way of running
 	// sets its own. nil watches nothing.
 	held heldAsk
+	// seen is what this process's forwarder saw of the command's calls.
+	// nil where the command reaches the gateway without one.
+	seen *callsSeen
 }
 
 func newExecCmd(f *Factory) *cobra.Command {
@@ -81,12 +84,17 @@ A call that needs your person's approval is answered at once with 403
 approval_pending: OneCLI kept it, and sends it when they approve. So when
 the command ended, onecli says on stderr each kept call of this session
 that waits, with the 'onecli approvals wait <id>' that gets its answer,
-and the page where they answer. A call that cannot be kept (git, a large
-body, a model provider, a database, a WebSocket) is held on its open
-connection instead: while the command runs, onecli says on stderr each
-call the gateway holds. On your person's own computer it opens the page in
-the browser too. 'onecli config set browser off' (or ONECLI_BROWSER=off)
-stops the opening: the link is still printed.
+and the page where they answer. It asks OneCLI what waits only when a
+call may: a command that called nothing costs no call.
+
+A call that cannot be kept (a body over 1 MiB, git, a model provider, an
+answer that carries a secret, Postgres) is held on its open connection
+instead: while the command runs, onecli says on stderr each call the
+gateway holds.
+
+On your person's own computer onecli opens the page in the browser too.
+'onecli config set browser off' (or ONECLI_BROWSER=off) stops the opening:
+the link is still printed.
 
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
@@ -369,6 +377,7 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
 	srv.Password = password
+	o.watchCalls(srv)
 	go func() { _ = srv.Serve(ln) }()
 
 	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
@@ -410,6 +419,13 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 	// one: watching alone does not keep the run's session alive.
 	o.held = func(ctx context.Context) (sessionapi.Waiting, error) { return client.WaitingCalls(ctx, "") }
 	return o.start(binary, args, env)
+}
+
+// watchCalls makes srv, the forwarder the command's calls go through,
+// tell what it sees of them (callsSeen).
+func (o *execOptions) watchCalls(srv *localproxy.Server) {
+	o.seen = &callsSeen{}
+	o.seen.through(srv)
 }
 
 // signInHeldAsk reads the held calls of a sign-in's session with the
@@ -550,7 +566,7 @@ func (o *execOptions) start(binary string, args, env []string) error {
 	}
 	err := cmd.Start()
 	if err == nil {
-		ended := o.f.watchHolds(o.held, cmd.Stderr, o.Vault)
+		ended := o.f.watchHolds(o.held, cmd.Stderr, o.Vault, o.seen)
 		err = cmd.Wait()
 		ended()
 	}
@@ -617,6 +633,7 @@ func (o *execOptions) runAddressForm(binary string, args []string, srv *localpro
 	password := rand.Text()
 	srv.Password = password
 	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, ServiceID: o.ServiceID}
+	o.watchCalls(srv)
 	calls, handle := srv.Local.(*sessionCalls)
 	if handle {
 		// A nested exec --service-id reaches this forwarder through the

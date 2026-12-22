@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -512,6 +513,64 @@ func TestThrottledIsHeardOnlyForTheGatewaysOwnBlock(t *testing.T) {
 			}
 			if !slices.Equal(waits, tt.want) {
 				t.Fatalf("heard %v, want %v", waits, tt.want)
+			}
+		})
+	}
+}
+
+// Through the proxy the forwarder reads the head of a plain request's
+// answer, and hears the decision the gateway names there. A tunnel that
+// opens is heard as one: what is answered inside it is not read. A tunnel
+// the gateway refuses is neither.
+func TestDecisionsAndTunnelsAreHeard(t *testing.T) {
+	const pending = "HTTP/1.1 403 Forbidden\r\nx-onecli-decision: needs_approval\r\nContent-Length: 0\r\n\r\n"
+	for name, tt := range map[string]struct {
+		head    string
+		plain   bool
+		decided []string
+		tunnels int32
+	}{
+		"a plain call that needs approval": {head: pending, plain: true, decided: []string{DecisionNeedsApproval}},
+		"a plain call the gateway blocks": {head: "HTTP/1.1 403 Forbidden\r\nx-onecli-decision: blocked\r\nContent-Length: 0\r\n\r\n",
+			plain: true, decided: []string{"blocked"}},
+		"a plain call the service answers": {head: "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", plain: true},
+		"a tunnel that opens":              {head: "HTTP/1.1 200 Connection Established\r\n\r\n", tunnels: 1},
+		"a tunnel the gateway refuses":     {head: pending},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = gw.Close() })
+			go func() {
+				conn, err := gw.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = conn.Read(make([]byte, 4096))
+				_, _ = io.WriteString(conn, tt.head)
+			}()
+			var mu sync.Mutex
+			var decided []string
+			var tunnels atomic.Int32
+			addr := start(t, &Server{
+				Upstream:  static(Upstream{Address: gw.Addr().String(), Auth: "x"}),
+				Decided:   func(decision string) { mu.Lock(); decided = append(decided, decision); mu.Unlock() },
+				Tunnelled: func() { tunnels.Add(1) },
+			})
+			request := "CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\n\r\n"
+			if tt.plain {
+				request = fmt.Sprintf(plainGet, "")
+			}
+			if got := send(t, addr, request); got != tt.head {
+				t.Fatalf("the command saw %q", got)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(decided, tt.decided) || tunnels.Load() != tt.tunnels {
+				t.Fatalf("heard %q and %d tunnels, want %q and %d", decided, tunnels.Load(), tt.decided, tt.tunnels)
 			}
 		})
 	}

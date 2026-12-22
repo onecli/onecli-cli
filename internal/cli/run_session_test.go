@@ -278,9 +278,8 @@ func TestTheAuthKeyStartsTheSessions(t *testing.T) {
 			}
 			// Every call that starts, changes or ends a session is the
 			// starter's. (A read of the vaults is the API key's, when
-			// there is one, and exec's read of what waits for approval is
-			// the session's own.)
-			for _, call := range exceptTheLastAsk(t, h.api.allCalls(), 1) {
+			// there is one.)
+			for _, call := range h.api.allCalls() {
 				if strings.HasPrefix(call.Path, "/v2/agent-sessions") && call.Auth != "Bearer "+tc.starter {
 					t.Fatalf("%s %s carried another key", call.Method, call.Path)
 				}
