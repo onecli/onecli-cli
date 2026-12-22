@@ -392,7 +392,7 @@ func (h *signupHere) replaceKey(ctx context.Context) error {
 	if err := h.store.ReplaceSignupKey(h.rec.TokenID, h.key, key, tokenID); err != nil {
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "your person chose another kind for this computer, and its new key could not be stored (" + err.Error() + ")",
-			action: "make the credentials folder (~/.onecli/credentials) writable by you, then ask your person to claim again with 'onecli signup --new'"}
+			action: "make the credentials folder (" + credentialsFolderShown() + ") writable by you, then ask your person to claim again with 'onecli signup --new'"}
 	}
 	if dir, err := config.CredentialsDir(); err == nil {
 		_ = sessionstore.NewStore(dir).Forget(ctx, sessionstore.Key{API: h.rec.API, TokenID: h.rec.TokenID, Vault: h.rec.VaultID})

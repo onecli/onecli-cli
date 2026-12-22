@@ -437,7 +437,7 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
 | The one shell file that gets the line reading agent.env (default: `~/.profile`, `~/.zprofile` for zsh, and `~/.bash_profile` or `~/.bash_login` when one exists) | `ONECLI_PROFILE` | |
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
-| Another folder for the sign-in `onecli login` stores (default `~/.onecli/credentials`), as an absolute path. For an app that signs in apart from your own sign-in on the same computer: it sets the variable on every command it runs, and is then another device of yours. `onecli run --enforce` is refused with it set: its sandbox hides the default folders only | `ONECLI_CREDENTIALS_DIR` | |
+| Another folder for the sign-in `onecli login` stores (default `~/.onecli/credentials`), as an absolute path. For an app that signs in apart from your own sign-in on the same computer: it sets the variable on every command it runs, and is then another device of yours. The config file stays shared, so it names its API in `ONECLI_API_HOST` too. `onecli run --enforce` is refused with it set: its sandbox hides the default folders only | `ONECLI_CREDENTIALS_DIR` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
 | `onecli exec` opens the page where a held call is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |

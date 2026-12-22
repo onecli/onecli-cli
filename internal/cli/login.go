@@ -15,6 +15,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/auth"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -135,7 +136,9 @@ whole sign-in of a run: nothing stored is used with it.
 
 An app that signs in apart from your own sign-in on this computer names its
 own folder in ONECLI_CREDENTIALS_DIR, on every command it runs. It is then
-another device of yours: signing one out leaves the other signed in.
+another device of yours: signing one out leaves the other signed in. The
+settings in ~/.onecli/config.json stay shared, so it names its API too,
+in ONECLI_API_HOST.
 
 With --use-only, the device key only starts agent sessions: this device
 manages nothing.
@@ -416,6 +419,19 @@ func storedWithNoAPI() string {
 		turnOffInDashboard([]string{deviceKeyName}) + "."
 }
 
+// credentialsFolderShown names the folder this run's sign-in is kept in,
+// for the next step of an error that could not write there: the folder
+// ONECLI_CREDENTIALS_DIR names, else the default one as a person writes it.
+func credentialsFolderShown() string {
+	if dir, err := config.NamedCredentialsDir(); err == nil && dir != "" {
+		return output.Clean(dir)
+	}
+	if config.IsDev() {
+		return "~/.onecli/credentials-dev"
+	}
+	return "~/.onecli/credentials"
+}
+
 // signInNotStored is the end of a sign-in whose key was good and could
 // not be written (cause). The sign-in before may be gone from the files
 // by then, so nothing would ever turn its device key off: it is retired
@@ -436,7 +452,7 @@ func (f *Factory) signInNotStored(ctx context.Context, s signIn, old auth.SignIn
 	}
 	e := &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: cause,
 		msg:    "the sign-in could not be stored (" + cause.Error() + "), so this device is signed out",
-		action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli login' again"}
+		action: "make the credentials folder (" + credentialsFolderShown() + ") writable by you, then run 'onecli login' again"}
 	if len(left) > 0 {
 		slices.Sort(left)
 		left = slices.Compact(left)

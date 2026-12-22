@@ -171,7 +171,8 @@ you asked for is listed for them to connect.
            devices. It stores a device key (device-key) that manages as
            them too, unless you add --use-only
 
-The key goes in ~/.onecli/credentials (mode 0600) and is never printed.
+The key goes in ~/.onecli/credentials (mode 0600), or in the folder
+ONECLI_CREDENTIALS_DIR names, and is never printed.
 It only starts agent sessions until the claim. Your person may choose
 the other kind on the claim page: then the next command collects the
 key of that kind by itself, and the old one stops working.
@@ -457,7 +458,7 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	if err != nil {
 		return nil, &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
-			action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli signup' again"}
+			action: "make the credentials folder (" + credentialsFolderShown() + ") writable by you, then run 'onecli signup' again"}
 	}
 	if vaultErr != nil {
 		f.Printer().Warn("the vault saved for an earlier sign-in could not be removed (" + vaultErr.Error() +
