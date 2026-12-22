@@ -5,9 +5,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
+
+// checkMode fails the test unless path has exactly mode, or on Windows,
+// which keeps no mode, unless its access list lets in nobody but its owner.
+func checkMode(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if err := ownerfs.CheckOwnerOnly(path); err != nil {
+			t.Error(err)
+		}
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != mode {
+		t.Errorf("%s: mode %04o, want %04o", filepath.Base(path), got, mode)
+	}
+}
 
 const (
 	testAPIKey    = "oc_key_abc123def456_APISECRET"
@@ -61,10 +83,7 @@ func TestStoreSaveAndLoad(t *testing.T) {
 			}
 			// Every file is for its owner alone, the id included.
 			for _, name := range files(t, dir) {
-				info, err := os.Stat(filepath.Join(dir, name))
-				if err != nil || info.Mode().Perm() != 0o600 {
-					t.Errorf("%s: mode %v, %v", name, info.Mode().Perm(), err)
-				}
+				checkMode(t, filepath.Join(dir, name), 0o600)
 			}
 			got, host, err := store.Read()
 			if err != nil || got != tt.in || host != testAPI {
@@ -215,10 +234,7 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(SignIn{APIKey: testAPIKey}, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
-	}
+	checkMode(t, path, 0o600)
 	if got := strings.Join(files(t, dir), " "); got != "api-host api-key" {
 		t.Fatalf("files left: %q", got)
 	}
@@ -230,10 +246,7 @@ func TestStoreMakesTheFolderPrivate(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	checkMode(t, dir, 0o700)
 }
 
 // A folder that was there with a looser mode is tightened.
@@ -245,9 +258,7 @@ func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	checkMode(t, dir, 0o700)
 }
 
 // A sign-in printed by mistake shows no key.
