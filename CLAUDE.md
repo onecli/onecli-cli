@@ -49,6 +49,7 @@ internal/cli/        # the command tree, one file per command family
                      #   naming a vault, choosing one, asking first, the JSON a command prints
   signin_session.go  #   the agent session a sign-in's commands share
   run_session.go     #   the session `run` uses: the one held here, or its own
+  ca_refresh.go      #   the daily background refresh of the gateway certificates sessions here hold
   update.go          #   onecli update, the background check it starts, and the notice after a command
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key), one file per resource

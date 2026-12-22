@@ -282,8 +282,9 @@ func Browser() BrowserMode {
 }
 
 // UpdateDir returns the absolute path to the folder the update check, the
-// skill sync and the notice of a held call keep their state in. One binary
-// serves every ONECLI_ENV, so there is one folder.
+// skill sync, the refresh of the gateway's certificates and the notice of a
+// held call keep their state in. One binary serves every ONECLI_ENV, so
+// there is one folder.
 func UpdateDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

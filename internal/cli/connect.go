@@ -305,15 +305,14 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("could not fetch the gateway's certificate from %s: %w", client.BaseURL(), err)
 	}
-	caPath, err := writeCA(dir, pem)
-	if err != nil {
+	if err := writeCA(ctx, dir, pem); err != nil {
 		return err
 	}
 	session, err := start(ctx)
 	if err != nil {
 		return err
 	}
-	res, err := saveSession(dir, caPath, client.BaseURL(), o.Gateway, session, o.NoProfile)
+	res, err := saveSession(ctx, dir, pem, client.BaseURL(), o.Gateway, session, o.NoProfile)
 	if err != nil {
 		return err
 	}

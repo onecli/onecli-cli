@@ -302,7 +302,8 @@ func TestARunSyncsTheSkillItselfBeforeItBecomesTheAgent(t *testing.T) {
 	h.skills()
 	f := h.factory()
 	f.Exec = func(_ string, _, _ []string) error {
-		if !exists(skill.Path(home, otherAgents.Dir)) || len(h.detached) != 0 {
+		syncs := slices.ContainsFunc(h.detached, func(args []string) bool { return args[0] == skillSyncArg })
+		if !exists(skill.Path(home, otherAgents.Dir)) || syncs {
 			t.Fatalf("at process replacement: skill there %v, started %v", exists(skill.Path(home, otherAgents.Dir)), h.detached)
 		}
 		return nil
