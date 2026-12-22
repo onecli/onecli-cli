@@ -533,3 +533,63 @@ func TestTheLockIsWaitedForOnlyUntilTheContextEnds(t *testing.T) {
 		t.Fatalf("after the start was over the check recorded %v", got.SeenServices)
 	}
 }
+
+func TestReplaceCAOnlyForTheSessionWithTheToken(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	k, other := Key{API: "a", TokenID: "t", Vault: "vlt_1"}, Key{API: "a", TokenID: "t", Vault: "vlt_2"}
+	sess := must(st.Get(t.Context(), k, Options{Alias: "team"}, starter(&n, session("vlt_1", time.Hour))))
+	must(st.Get(t.Context(), other, Options{}, starter(&n, session("vlt_2", time.Hour))))
+
+	if err := st.ReplaceCA(t.Context(), k, "oc_agent_another", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.Lookup(k); got.CAPEM != testPEM {
+		t.Fatal("a session whose token changed meanwhile was given the certificates")
+	}
+	if err := st.ReplaceCA(t.Context(), k, sess.Token, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := st.VaultOf("a", "t", "team"); !ok || got.CAPEM != "new" || got.Token != sess.Token {
+		t.Fatalf("the certificates were not replaced, or the session was changed: %v, %v", got, ok)
+	}
+	if got, _ := st.Lookup(other); got.CAPEM != testPEM {
+		t.Fatal("another vault's session was given the certificates")
+	}
+
+	before := must(os.Stat(st.path()))
+	if err := st.ReplaceCA(t.Context(), k, sess.Token, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, must(os.Stat(st.path()))) {
+		t.Fatal("the same certificates were written again")
+	}
+}
+
+func TestReplaceCALosesNoOtherChange(t *testing.T) {
+	st := NewStore(t.TempDir())
+	var n atomic.Int32
+	const vaults = 10
+	keys := make([]Key, vaults)
+	for i := range keys {
+		vault := fmt.Sprintf("vlt_%d", i)
+		keys[i] = Key{API: "a", TokenID: "t", Vault: vault}
+		must(st.Get(t.Context(), keys[i], Options{}, starter(&n, session(vault, time.Hour))))
+	}
+	var wg sync.WaitGroup
+	for _, k := range keys {
+		token := session("", 0).Token
+		wg.Go(func() { _ = NewStore(st.dir).ReplaceCA(t.Context(), k, token, "new") })
+		wg.Go(func() {
+			_ = NewStore(st.dir).Follow(t.Context(), k, token, func(Session) (time.Time, []string) {
+				return time.Now(), []string{"svc_1"}
+			})
+		})
+	}
+	wg.Wait()
+	for _, k := range keys {
+		if got, ok := st.Lookup(k); !ok || got.CAPEM != "new" || len(got.SeenServices) != 1 {
+			t.Errorf("%s lost a change: %v, services %v", k.Vault, ok, got.SeenServices)
+		}
+	}
+}

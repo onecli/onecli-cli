@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -81,9 +82,54 @@ func noTokenReason(dir string) string {
 // fails before anything is traded, rather than write a bundle that holds
 // the gateway's certificate alone.
 func writeCA(dir string, pem []byte) (string, error) {
-	if err := sessionenv.EnsurePrivateDir(dir); err != nil {
+	release, err := lockCA(dir)
+	if err != nil {
 		return "", err
 	}
+	defer release()
+	return writeCALocked(dir, pem)
+}
+
+// replaceCA is writeCA for the background refresh. It writes only while
+// agent.env in dir still holds token and the certificate there is still
+// held: a connect or a disconnect since they were read wins.
+func replaceCA(dir, token, held, fresh string) error {
+	release, err := lockCA(dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if sessionenv.HeldToken(dir) != token || readCA(dir) != held {
+		return nil
+	}
+	_, err = writeCALocked(dir, []byte(fresh))
+	return err
+}
+
+// readCA is the certificate file in dir, or "" when it cannot be read.
+func readCA(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, sessionenv.CAFileName))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// lockCA takes the lock on the certificate files in dir, which it makes
+// sure only this user can write, so a connect and a refresh take turns.
+func lockCA(dir string) (release func(), err error) {
+	if err := sessionenv.EnsurePrivateDir(dir); err != nil {
+		return nil, err
+	}
+	release, err = filelock.Acquire(filepath.Join(dir, "gateway-ca.lock"))
+	if err != nil {
+		return nil, fmt.Errorf("locking the gateway's certificate: %w", err)
+	}
+	return release, nil
+}
+
+// writeCALocked is writeCA for a caller that holds the lock of lockCA.
+func writeCALocked(dir string, pem []byte) (string, error) {
 	if _, err := sessionenv.WriteCABundle(dir, string(pem)); err != nil {
 		return "", err
 	}

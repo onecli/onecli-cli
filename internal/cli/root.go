@@ -43,14 +43,19 @@ func Main(version string, args []string) int {
 		runForwarder(version, flag, pid)
 		return 0
 	}
-	// Hidden too: the background update check (see startUpdateCheck) and
-	// the background skill sync (see syncSkill).
+	// Hidden too: the background update check (see startUpdateCheck), the
+	// background skill sync (see syncSkill) and the background refresh of
+	// the gateway's certificates (see startCARefresh).
 	if len(args) == 1 && args[0] == updateCheckArg {
 		runUpdateCheck(version)
 		return 0
 	}
 	if len(args) == 2 && args[0] == skillSyncArg {
 		runSkillSync(version, args[1])
+		return 0
+	}
+	if len(args) == 2 && args[0] == caRefreshArg {
+		runCARefresh(args[1])
 		return 0
 	}
 
@@ -178,6 +183,7 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 	}
 	f.remindOfSignup(cmd)
 	f.startUpdateCheck(cmd)
+	f.startCARefresh(cmd)
 	return nil
 }
 

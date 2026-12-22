@@ -74,7 +74,8 @@ type Session struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	Gateway   Gateway   `json:"gateway"`
-	// CAPEM is the gateway's certificate, fetched once when started.
+	// CAPEM is the gateway's certificates, fetched when started and
+	// replaced when the gateway's change (see ReplaceCA).
 	CAPEM string `json:"caPem"`
 	// ServicesSyncedAt is when the session was last given what its vault
 	// gained: when it started, or when a command last checked.
@@ -260,6 +261,20 @@ func (s *Store) Follow(ctx context.Context, k Key, token string, check func(Sess
 		if seen != nil {
 			f.Sessions[i].SeenServices = seen
 		}
+		return true
+	})
+}
+
+// ReplaceCA puts pem in place of the gateway's certificates of k's stored
+// session, when it still holds token. It is fetched before the call, so the
+// lock is never held across one.
+func (s *Store) ReplaceCA(ctx context.Context, k Key, token, pem string) error {
+	return s.change(ctx, func(f *file) bool {
+		i := slices.IndexFunc(f.Sessions, func(o Session) bool { return o.Key == k && o.Token == token })
+		if i < 0 || f.Sessions[i].CAPEM == pem {
+			return false
+		}
+		f.Sessions[i].CAPEM = pem
 		return true
 	})
 }

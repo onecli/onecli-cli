@@ -489,6 +489,15 @@ To stop it, run `onecli config set skill off`. `ONECLI_SKILL=auto|off` wins
 over the setting, and any other value turns it off. Files already written
 stay.
 
+## The gateway's certificates
+
+A session trusts the gateway's certificates, which change now and then.
+onecli reads them again about once a day, in the background, for the session
+of `agent.env` and those your sign-in started, so a session that lasts keeps
+working. A failed try leaves what is there and is made again after an hour.
+It runs in CI too. An API reached over plain `http://` on another host is
+left out.
+
 ## Updates
 
 onecli checks for a new release once a day, in the background, and
