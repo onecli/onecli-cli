@@ -199,9 +199,9 @@ var runsLater = []string{
 // definition: two copies of a security policy is how the docker.sock rule
 // stayed broken while a text assertion passed.
 func profileFor(home, dir string, forwarderPort uint16) string {
-	hooks, hooksKept := locate(gitHooks(dir), sampleHook)
-	later, laterKept := locate(slices.Concat(inHome(home, runsLater), moved(dir)), nil)
-	hidden, hiddenKept := locate(inHome(home, HiddenFolders()), nil)
+	hooks, hooksKept := locate(home, gitHooks(dir), sampleHook)
+	later, laterKept := locate(home, slices.Concat(inHome(home, runsLater), moved(dir)), nil)
+	hidden, hiddenKept := locate(home, inHome(home, HiddenFolders()), nil)
 	return strings.NewReplacer(
 		"{{GIT_HOOKS}}", denyRule("file-write*", "subpath", hooks)+"\n"+
 			denyRule("file-write-unlink file-write-create", "literal", hooksKept),
@@ -326,7 +326,7 @@ func isFolder(path string) bool {
 // one of the folders, such as a ~/.ssh/config that leads to a dotfiles repo, is
 // one more path, and so is one in a folder that leads to. It leaves out the
 // symlinks that match except, when there is one.
-func locate(paths []string, except *regexp.Regexp) (real, kept []string) {
+func locate(home string, paths []string, except *regexp.Regexp) (real, kept []string) {
 	for todo := slices.Clone(paths); len(todo) > 0; todo = todo[1:] {
 		links, end := follow(todo[0])
 		kept = append(kept, links...)
@@ -337,14 +337,29 @@ func locate(paths []string, except *regexp.Regexp) (real, kept []string) {
 			}
 		}
 		// A link to /dev/null stands for an empty file, and every command writes
-		// to that. A folder seen before is where a loop of links ends.
-		if strings.HasPrefix(end, "/dev/") || slices.Contains(real, end) {
+		// to that. A folder seen before is where a loop of links ends. A link can
+		// lead up to the home too, and no program runs with all of that denied.
+		if strings.HasPrefix(end, "/dev/") || slices.Contains(real, end) || holds(end, home) {
 			continue
 		}
 		real = append(real, end)
 		todo = append(todo, linksIn(end, except)...)
 	}
 	return real, kept
+}
+
+// holds reports whether path is folder or something in it. It compares the
+// folders and not their names, which can differ in letter case.
+func holds(folder, path string) bool {
+	want, _ := os.Stat(folder)
+	for _, path = follow(path); ; path = filepath.Dir(path) {
+		if got, _ := os.Stat(path); os.SameFile(want, got) {
+			return true
+		}
+		if path == filepath.Dir(path) {
+			return false
+		}
+	}
 }
 
 // sampleHook is what the profile lets an agent write in a hooks folder. It could
@@ -386,12 +401,13 @@ func denyRule(operations, match string, paths []string) string {
 	return rule + ")"
 }
 
-// maxLinks is how many symlinks follow goes through, so a loop of them ends.
-// The kernel stops at as many.
+// maxLinks is how many symlinks the kernel goes through before it gives up on
+// a path.
 const maxLinks = 32
 
 // follow walks path as the kernel does. It returns the symlinks on the way,
-// each at its own real path, and the real path at the end.
+// each at its own real path, and the real path at the end. For a path the
+// kernel gives up on, such as a loop, that is the symlink it stopped at.
 //
 // filepath.EvalSymlinks fails where nothing exists yet. A hidden folder can be
 // made after the profile is written, also at the end of a link.
@@ -402,8 +418,11 @@ func follow(path string) (links []string, real string) {
 	for rest := strings.Split(path, "/"); len(rest) > 0; {
 		real, rest = filepath.Join(real, rest[0]), rest[1:]
 		target, err := os.Readlink(real)
-		if err != nil || len(links) == maxLinks {
+		if err != nil {
 			continue
+		}
+		if len(links) == maxLinks {
+			break
 		}
 		links = append(links, real)
 		rest = append(strings.Split(target, "/"), rest...)
@@ -461,7 +480,7 @@ func materialize(forwarderPort uint16) (string, error) {
 	// The agent cannot make a folder the profile keeps in place, and its tools
 	// need some that may be missing, such as ~/.config.
 	start, _ := os.Getwd()
-	_, kept := locate(slices.Concat(inHome(home, runsLater), moved(start)), nil)
+	_, kept := locate(home, slices.Concat(inHome(home, runsLater), moved(start)), nil)
 	for _, folder := range kept {
 		_ = os.MkdirAll(folder, 0o700)
 	}

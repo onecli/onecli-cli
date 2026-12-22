@@ -288,6 +288,42 @@ func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
 	}
 }
 
+// No program runs with the whole home denied, so a link that leads up to it is
+// kept in place and not followed, in any letter case. One that the kernel gives
+// up on leads nowhere, and not to where the parts after it would.
+func TestProfileNeverDeniesTheHome(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{
+		".ssh/home":     home,
+		".ssh/capitals": strings.ToUpper(home),
+		".ssh/root":     "/",
+		".ssh/loop":     "loop/../../elsewhere",
+		".aws":          "..",
+		".zshrc":        ".",
+	} {
+		if err := os.Symlink(to, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := profileFor(home, home, 1)
+	for _, folder := range []string{home, strings.ToUpper(home), filepath.Dir(home), "/", "/elsewhere"} {
+		if strings.Contains(got, `(subpath "`+folder+`")`) {
+			t.Errorf("profile denies all of %s", folder)
+		}
+	}
+	for _, want := range []string{`(subpath "` + home + `/.ssh")`, `(literal "` + home + `/.aws")`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile missing %q", want)
+		}
+	}
+}
+
 // git reads a hook from the folder of the repository, wherever in it the agent
 // starts, and .git is a file in a worktree and in a submodule.
 func TestGitHooks(t *testing.T) {
