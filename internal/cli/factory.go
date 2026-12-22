@@ -272,6 +272,9 @@ func (f *Factory) notSignedIn() *cliError {
 			"), and a stored sign-in is never used in its place", "run the command again")
 	}
 	st := f.storedSignIn()
+	if errors.Is(st.err, config.ErrCredentialsDir) {
+		return credentialsDirFail(st.err)
+	}
 	if st.err != nil {
 		return fail("the stored sign-in could not be read ("+st.err.Error()+"), so no key was sent",
 			"make the files of the credentials folder readable by you, or sign in again: 'onecli login'")

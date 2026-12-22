@@ -301,19 +301,27 @@ func UpdateDir() (string, error) {
 	return filepath.Join(home, updateDir), nil
 }
 
+// ErrCredentialsDir is returned when no sign-in can be kept in what
+// ONECLI_CREDENTIALS_DIR names.
+var ErrCredentialsDir = errors.New(CredentialsDirVar + " names no folder that can be used")
+
 // CredentialsDirNamed reports whether ONECLI_CREDENTIALS_DIR names the
 // folder of this run's sign-in: an app's own, apart from the person's.
 func CredentialsDirNamed() bool { return os.Getenv(CredentialsDirVar) != "" }
 
 // CredentialsDir returns the absolute path to the credentials directory:
 // the folder ONECLI_CREDENTIALS_DIR names, else the one in the home folder.
-// Creates the directory if it doesn't exist.
+// Creates the directory if it doesn't exist. A named folder that cannot be
+// used is an ErrCredentialsDir.
 func CredentialsDir() (string, error) {
 	dir, err := credentialsPath()
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if CredentialsDirNamed() {
+			return "", fmt.Errorf("%w: %w", ErrCredentialsDir, err)
+		}
 		return "", fmt.Errorf("creating credentials directory: %w", err)
 	}
 	return dir, nil
@@ -326,7 +334,7 @@ func credentialsPath() (string, error) {
 		// A relative path would move the sign-in with the folder a command
 		// runs in: one command would store a key the next cannot find.
 		if !filepath.IsAbs(named) {
-			return "", fmt.Errorf("%s must be an absolute path", CredentialsDirVar)
+			return "", fmt.Errorf("%w: it must be an absolute path", ErrCredentialsDir)
 		}
 		return filepath.Clean(named), nil
 	}

@@ -265,8 +265,9 @@ func (o *signupOptions) run(ctx context.Context) error {
 	h, mine := f.signupHere()
 	if !mine {
 		// A run that was handed a key and lost it is not a machine with no
-		// sign-in: nothing is made for it.
-		if config.EnvKeysLost() != "" {
+		// sign-in: nothing is made for it. Nor is anything made for a named
+		// folder that could not keep it.
+		if config.EnvKeysLost() != "" || errors.Is(f.storedSignIn().err, config.ErrCredentialsDir) {
 			return f.notSignedIn()
 		}
 		if msg := f.signedInAnotherWay(); msg != "" {

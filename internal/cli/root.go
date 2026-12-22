@@ -9,7 +9,6 @@ import (
 	"syscall"
 
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
-	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
@@ -182,39 +181,9 @@ func (f *Factory) prepare(cmd *cobra.Command, defaultMode output.Mode) error {
 	if err := cmd.ValidateFlagGroups(); err != nil {
 		return usageErr(cmd, err.Error())
 	}
-	if err := f.checkCredentialsDir(cmd); err != nil {
-		return err
-	}
 	f.remindOfSignup(cmd)
 	f.startUpdateCheck(cmd)
 	f.startCARefresh(cmd)
-	return nil
-}
-
-// checkCredentialsDir refuses a command whose ONECLI_CREDENTIALS_DIR names
-// no folder it can use. Found later, that folder reads as one with no
-// sign-in in it, and the next step would be to sign in, which cannot store
-// a key there either. The commands that use no sign-in go on: help among
-// them, which explains the variable, and an agent's own with the session it
-// holds. The agent gets the variable from the app that started it, and may
-// run where the folder cannot be made.
-func (f *Factory) checkCredentialsDir(cmd *cobra.Command) error {
-	if !config.CredentialsDirNamed() {
-		return nil
-	}
-	switch topCommand(cmd).GroupID {
-	case "", groupOther: // "" is onecli alone, and a shell's completion request
-		return nil
-	case groupAgent:
-		vault, _ := cmd.Flags().GetString("vault") // "" for a command with no such flag
-		if way, err := f.sessionWayFor(vault); err == nil && way != waySignIn {
-			return nil
-		}
-	}
-	if _, err := config.CredentialsDir(); err != nil {
-		return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, cause: err, msg: err.Error(),
-			action: "set " + config.CredentialsDirVar + " to the absolute path of a folder you can write to, or unset it to use your own sign-in"}
-	}
 	return nil
 }
 
