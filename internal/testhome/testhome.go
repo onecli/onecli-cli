@@ -89,16 +89,27 @@ func Move() (*Guard, error) {
 	return g, nil
 }
 
-// Set makes home the home folder for the rest of the test. Go and the tools
-// a test starts read it from HOME on macOS and Linux, and on Windows from
-// USERPROFILE, with the settings folders from APPDATA and LOCALAPPDATA. A
+// Env is the variables that make home the home folder, as NAME=value, for
+// a program a test starts. Go and other tools read it from HOME on macOS
+// and Linux, and on Windows from USERPROFILE, with the settings folders
+// from APPDATA and LOCALAPPDATA.
+func Env(home string) []string {
+	return []string{
+		"HOME=" + home,
+		"USERPROFILE=" + home,
+		"APPDATA=" + filepath.Join(home, "AppData", "Roaming"),
+		"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"),
+	}
+}
+
+// Set makes home the home folder for the rest of the test (see Env). A
 // test that set HOME alone would write to the real home on Windows.
 func Set(t testing.TB, home string) {
 	t.Helper()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	for _, kv := range Env(home) {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
 }
 
 // Real is the home folder the tests were started in. Nothing may write
