@@ -237,9 +237,9 @@ const (
 	// approvalRetryGap is the wait before the next read after one that
 	// failed.
 	approvalRetryGap = 5 * time.Second
-	// approvalAskSlack is the time a read may take on top of the wait it
-	// asked for.
-	approvalAskSlack = 10 * time.Second
+	// approvalAnswerTime is how long before the wait's end the API is asked
+	// to answer a read it holds, so its answer is back in time.
+	approvalAnswerTime = 5 * time.Second
 )
 
 // approvalWaitOptions are `onecli approvals wait <id>`.
@@ -341,17 +341,19 @@ func (o *approvalWaitOptions) run(ctx context.Context, id string) error {
 // waits, so this asks seldom and still returns the moment a person
 // answers. A read that failed for now (no answer, a 5xx, a 408, a 429) is
 // made again while time is left. With no answer at all it returns the
-// last failure.
+// last failure. Every read and pause takes no longer than the time that
+// is left, so the wait ends when --timeout says.
 func (o *approvalWaitOptions) await(ctx context.Context, a sessionAccess, id string) (sessionapi.Approval, error) {
 	// Time waited is the time each read took and the pauses. The pauses
 	// are counted, not measured, so a test's sleep ends too.
 	var waited time.Duration
 	var last *sessionapi.Approval
-	for {
+	var failure error
+	for waited < o.Timeout {
 		left := o.Timeout - waited
 		asked := time.Now()
-		inTime, cancel := context.WithTimeout(ctx, left+approvalAskSlack)
-		call, err := a.client.Approval(inTime, a.token, id, left)
+		inTime, cancel := context.WithTimeout(ctx, left)
+		call, err := a.client.Approval(inTime, a.token, id, left-approvalAnswerTime)
 		cancel()
 		took := time.Since(asked)
 		waited += took
@@ -370,23 +372,23 @@ func (o *approvalWaitOptions) await(ctx context.Context, a sessionAccess, id str
 		case errors.Is(err, sessionapi.ErrRunEnded) || refused != nil && refusedForGood(refused):
 			return sessionapi.Approval{}, approvalFail(err)
 		case refused != nil:
-			pause = max(approvalRetryGap, time.Duration(refused.RetryAfter)*time.Second)
+			failure, pause = err, max(approvalRetryGap, time.Duration(refused.RetryAfter)*time.Second)
 		default:
-			pause = approvalRetryGap
+			failure, pause = err, approvalRetryGap
 		}
-		if waited+pause >= o.Timeout {
-			if last == nil {
-				return sessionapi.Approval{}, approvalFail(err)
-			}
-			return *last, nil
-		}
-		if pause > 0 {
+		// The last pause is cut to the time left: the wait ends when
+		// --timeout says, and not before.
+		if pause = min(pause, o.Timeout-waited); pause > 0 {
 			if err := o.f.sleep(ctx, pause); err != nil {
 				return sessionapi.Approval{}, err
 			}
 			waited += pause
 		}
 	}
+	if last == nil {
+		return sessionapi.Approval{}, approvalFail(failure)
+	}
+	return *last, nil
 }
 
 // tellWaiting says once, on stderr, where the call's person answers it.

@@ -272,29 +272,51 @@ func TestApprovalsWaitReadsUntilTheOutcome(t *testing.T) {
 }
 
 // A call that still waits when the time is over ends the wait with its own
-// exit code and the command to run again. Each read asks for the time
-// that is left, never more than the API takes.
+// exit code and the command to run again. Each read asks the API to hold
+// it for the time that is left less the time its answer takes to come
+// back, never more than the API takes.
 func TestApprovalsWaitTimesOut(t *testing.T) {
 	h := approvalHarness(t)
 	approvalAnswers(h, inState("waiting", nil))
-	e := h.fails(exitcode.CodeApprovalPending, exitcode.ApprovalPending, "approvals", "wait", testApprovalID, "--timeout", "3s")
-	if e.Error != "the call still has no outcome after 3s: it is waiting" ||
+	e := h.fails(exitcode.CodeApprovalPending, exitcode.ApprovalPending, "approvals", "wait", testApprovalID, "--timeout", "8s")
+	if e.Error != "the call still has no outcome after 8s: it is waiting" ||
 		!strings.Contains(e.Action, "'onecli approvals wait "+testApprovalID+"'") || !strings.Contains(e.Action, testApproveLink) {
 		t.Fatalf("error %q, action %q", e.Error, e.Action)
 	}
 	calls := h.api.callsTo("GET " + approvalRoute)
-	if len(calls) < 2 || len(calls) > 4 || calls[0].Query != "wait=3" {
+	if len(calls) < 2 || len(calls) > 8 || calls[0].Query != "wait=3" {
 		t.Fatalf("calls = %+v", calls)
 	}
-	var slept time.Duration
-	for _, d := range h.slept {
-		slept += d
-	}
-	if slept >= 3*time.Second {
-		t.Fatalf("slept %v of a 3s wait", h.slept)
+	if slept := sum(h.slept); slept > 8*time.Second {
+		t.Fatalf("slept %v of an 8s wait", h.slept)
 	}
 	if h.stdout.Len() != 0 {
 		t.Fatalf("stdout %q", h.stdout)
+	}
+}
+
+// A wait shorter than the gap between two reads lasts as long as --timeout
+// says: it reads once and waits out the time that is left.
+func TestApprovalsWaitLastsUntilTheTimeout(t *testing.T) {
+	h := approvalHarness(t)
+	approvalAnswers(h, inState("waiting", nil))
+	h.fails(exitcode.CodeApprovalPending, exitcode.ApprovalPending, "approvals", "wait", testApprovalID, "--timeout", "500ms")
+	if n := len(h.api.callsTo("GET " + approvalRoute)); n != 1 {
+		t.Fatalf("%d reads, want 1", n)
+	}
+	if slept := sum(h.slept); slept <= 0 || slept > 500*time.Millisecond {
+		t.Fatalf("slept %v of a 500ms wait", h.slept)
+	}
+}
+
+// A read the API never answers ends with the wait, not after it.
+func TestApprovalsWaitEndsAReadWithTheTimeout(t *testing.T) {
+	h := approvalHarness(t)
+	h.api.on("GET "+approvalRoute, session(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	started := time.Now()
+	h.fails(exitcode.CodeError, exitcode.Error, "approvals", "wait", testApprovalID, "--timeout", "1s")
+	if took := time.Since(started); took >= 4*time.Second {
+		t.Fatalf("a 1s wait took %v", took)
 	}
 }
 
@@ -442,6 +464,15 @@ func TestApprovalsInsideARun(t *testing.T) {
 	h.api.on("DELETE "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	h.ok("approvals", "cancel", testApprovalID)
 	h.mustNotContain(testRunToken)
+}
+
+// sum is the pauses of a harness added up.
+func sum(pauses []time.Duration) time.Duration {
+	var total time.Duration
+	for _, d := range pauses {
+		total += d
+	}
+	return total
 }
 
 func TestShellWord(t *testing.T) {
