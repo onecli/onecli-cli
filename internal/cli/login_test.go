@@ -698,7 +698,16 @@ func TestLoginRefusesAnOddDeviceName(t *testing.T) {
 			t.Fatalf("error = %+v", e)
 		}
 	}
-	h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--auth-key", "-", "--device-name", "ci")
+	// With a pasted key no device is named. The key is one the server takes,
+	// so the refusal is the flag's: without it this sign-in would succeed.
+	h.in = testVaultAuthKey + "\n"
+	e := h.fails(exitcode.CodeValidation, exitcode.Error, "login", "--auth-key", "-", "--device-name", "ci")
+	if !strings.Contains(e.Error, "--device-name cannot be used with --auth-key") {
+		t.Fatalf("error = %+v", e)
+	}
+	if stored(t, "auth-key") != "" {
+		t.Fatal("the refused key was stored")
+	}
 	if len(h.api.allCalls()) != 0 {
 		t.Fatalf("a refused sign-in called the API: %+v", h.api.allCalls())
 	}
