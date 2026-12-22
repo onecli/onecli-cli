@@ -61,6 +61,8 @@ import (
 // $HOME expansion, so an unexpanded placeholder would load cleanly and
 // match nothing: the same silent-no-op shape as the docker.sock bug.
 //
+// {{HIDDEN}} is one read-deny for each of HiddenFolders.
+//
 // {{PORT}} is the loopback forwarder's port, and scoping the allow to it
 // is load-bearing, not tidiness. Seatbelt's `(remote ip "localhost:*")`
 // does NOT mean 127.0.0.1: it means any address local to this machine,
@@ -152,17 +154,11 @@ const seatbeltProfileTemplate = `(version 1)
 
 ; Credential staging: the payload an exfil attempt is after. Egress is
 ; already governed, but denying the read removes the reward for finding a
-; channel we missed.
-(deny file-read* (subpath "{{HOME}}/.ssh"))
-(deny file-read* (subpath "{{HOME}}/.aws"))
-
-; The person's OneCLI key and the sessions their sign-in started (with
-; their tokens). The agent holds neither: the forwarders outside this
-; sandbox read them before it starts, and the agent's own onecli speaks
-; through the run's forwarder. Both folders, since ONECLI_ENV=dev picks
-; the second.
-(deny file-read* (subpath "{{HOME}}/.onecli/credentials"))
-(deny file-read* (subpath "{{HOME}}/.onecli/credentials-dev"))
+; channel we missed. The agent needs none of these (HiddenFolders): the
+; forwarders outside this sandbox read the person's OneCLI key and the
+; sessions their sign-in started before it starts, and the agent's own
+; onecli speaks through the run's forwarder.
+{{HIDDEN}}
 `
 
 // profileFor renders the profile for a home directory. Exported through
@@ -177,7 +173,12 @@ func profileFor(home string, forwarderPort uint16) string {
 	if real, err := filepath.EvalSymlinks(home); err == nil {
 		home = real
 	}
-	out := strings.ReplaceAll(seatbeltProfileTemplate, "{{HOME}}", home)
+	var hidden []string
+	for _, folder := range HiddenFolders() {
+		hidden = append(hidden, `(deny file-read* (subpath "{{HOME}}/`+folder+`"))`)
+	}
+	out := strings.ReplaceAll(seatbeltProfileTemplate, "{{HIDDEN}}", strings.Join(hidden, "\n"))
+	out = strings.ReplaceAll(out, "{{HOME}}", home)
 	return strings.ReplaceAll(out, "{{PORT}}", strconv.Itoa(int(forwarderPort)))
 }
 
