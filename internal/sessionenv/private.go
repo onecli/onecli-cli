@@ -1,7 +1,7 @@
 package sessionenv
 
 import (
-	"errors"
+	"crypto/rand"
 	"fmt"
 	"os"
 
@@ -12,10 +12,8 @@ import (
 // (never written through an existing file or link), then renames it in.
 // With mode 0600 the file is for its owner alone, on Windows too.
 func WriteFileFresh(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".new"
-	if err := ownerfs.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clearing %s: %w", tmp, err)
-	}
+	// A new name each time: two commands may write the same file at once.
+	tmp := path + "." + rand.Text()
 	f, err := ownerfs.CreateNew(tmp, mode)
 	if err != nil {
 		return fmt.Errorf("creating %s: %w", tmp, err)

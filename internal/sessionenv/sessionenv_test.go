@@ -10,29 +10,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
 )
-
-// checkMode fails the test unless path has exactly mode, or on Windows,
-// which keeps no mode, unless its access list lets in nobody but its owner.
-func checkMode(t *testing.T, path string, mode os.FileMode) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		if err := ownerfs.CheckOwnerOnly(path); err != nil {
-			t.Error(err)
-		}
-		return
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != mode {
-		t.Errorf("%s: mode %04o, want %04o", filepath.Base(path), got, mode)
-	}
-}
 
 // onSystem is the path p as this system has one: under C: on Windows.
 func onSystem(p string) string {
@@ -101,7 +83,7 @@ func TestWriteIsMode0600AndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkMode(t, path, 0o600)
+	ownerfstest.CheckMode(t, path, 0o600)
 	vals, err := Read(path)
 	if err != nil {
 		t.Fatal(err)
@@ -136,21 +118,24 @@ func TestWriteRefusesAndLeavesNothing(t *testing.T) {
 	}
 }
 
-func TestWriteDoesNotFollowALinkAtTheTempName(t *testing.T) {
+// Commands that start at the same moment write the same files.
+func TestWriteFileFreshAtOnce(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(t.TempDir(), "stolen")
-	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	path := filepath.Join(dir, "file")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := WriteFileFresh(path, []byte("whole"), 0o600); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	if err := os.Symlink(target, filepath.Join(dir, FileName+".new")); err != nil {
-		t.Skip("symlinks not available")
+	wg.Wait()
+	if data, err := os.ReadFile(path); err != nil || string(data) != "whole" {
+		t.Errorf("content = %q, %v", data, err)
 	}
-	if _, err := Write(dir, good()); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(target)
-	if string(data) != "x" {
-		t.Fatalf("the link target was written through: %q", data)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Errorf("the folder holds %v (%v), want the file alone", entries, err)
 	}
 }
 
@@ -331,7 +316,7 @@ func TestWriteMakesANewDirPrivate(t *testing.T) {
 	if _, err := Write(dir, good()); err != nil {
 		t.Fatal(err)
 	}
-	checkMode(t, dir, 0o700)
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 func TestWriteRefusesAGroupOrWorldWritableDir(t *testing.T) {
@@ -408,8 +393,8 @@ func TestRemoveProfileLineKeepsALinkAndTheMode(t *testing.T) {
 	if st, err := os.Stat(target); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o640) {
 		t.Fatalf("the file's mode changed, want the original 0640 (%v)", err)
 	}
-	if _, err := os.Stat(profile + ".new"); !os.IsNotExist(err) {
-		t.Fatal("a file was left next to the profile")
+	if left, err := filepath.Glob(profile + ".*"); err != nil || len(left) != 0 {
+		t.Fatalf("%v (%v) was left next to the profile", left, err)
 	}
 }
 
@@ -505,7 +490,7 @@ func TestWriteCABundleHoldsTheRootsAndTheGatewayCertificate(t *testing.T) {
 	if string(data) != rootPEM+gatewayPEM {
 		t.Fatalf("bundle = %q, want roots then the gateway certificate", data)
 	}
-	checkMode(t, dir, 0o700)
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 func TestWriteCABundleFailsLoudWithNoSystemRoots(t *testing.T) {
@@ -658,8 +643,8 @@ fi
 	}
 }
 
-// The rewrites go after the settings an environment already passes git,
-// and an environment that has them gets none.
+// The rewrites go after the settings an environment already passes git. An
+// environment whose rewrites were changed since is left as it is.
 func TestGitConfigPairs(t *testing.T) {
 	rewrites := func(at int) [][2]string {
 		n := func(i int) string { return strconv.Itoa(at + i) }
@@ -688,7 +673,7 @@ func TestGitConfigPairs(t *testing.T) {
 		{"a leading zero", map[string]string{"GIT_CONFIG_COUNT": "08"}, rewrites(0)},
 		{"too many", map[string]string{"GIT_CONFIG_COUNT": "1000"}, rewrites(0)},
 		{"not a number", map[string]string{"GIT_CONFIG_COUNT": "x"}, rewrites(0)},
-		{"there already", map[string]string{"ONECLI_GIT_CONFIG_AT": "0", "GIT_CONFIG_COUNT": "4"}, nil},
+		{"changed since", map[string]string{"ONECLI_GIT_CONFIG_AT": "0", "GIT_CONFIG_COUNT": "4"}, nil},
 	} {
 		got := GitConfigPairs(func(key string) string { return tc.env[key] })
 		if !slices.Equal(got, tc.want) {

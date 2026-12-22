@@ -891,8 +891,8 @@ func TestLoginThatCannotBeStoredSignsTheDevicesOut(t *testing.T) {
 // one is not where this sign-in goes, so making it writable would change
 // nothing.
 func TestLoginThatCannotBeStoredNamesItsOwnFolder(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root writes to any folder")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder its owner cannot write to")
 	}
 	h := ownerHarness(t)
 	named := filepath.Join(t.TempDir(), "my-app", "onecli")

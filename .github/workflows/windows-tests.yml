@@ -45,7 +45,7 @@ jobs:
       # command ends with onecli.
       - name: Security checks
         if: ${{ !cancelled() }}
-        run: go test -count=1 -v -run "TestCmdFileArgumentsDoNotRun|TestChildEndsWithItsParent|TestASecondUserCannotReadAToken|TestWithoutKeysIgnoresCase|TestAFolderOthersCanWriteIsRefused" ./internal/cli ./internal/ownerfs ./internal/config
+        run: go test -count=1 -v -run "TestCmdFile|TestChildEndsWithItsParent|TestASecondUserCannotReadAToken|TestWithoutKeysIgnoresCase|TestAFolderOthersCanWriteIsRefused" ./internal/cli ./internal/ownerfs ./internal/config
         env:
           ONECLI_TEST_SECOND_USER: "1"
 

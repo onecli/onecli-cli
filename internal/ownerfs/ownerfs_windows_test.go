@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
 )
 
 // setList gives path the access list sddl, apart from the folder above it.
@@ -79,7 +81,7 @@ func TestANewFolderTakesNothingFromTheOneAbove(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, path := range []string{above, dir, inside} {
-			if err := CheckOwnerOnly(path); err != nil {
+			if err := ownerfstest.CheckOwnerOnly(path); err != nil {
 				t.Error(err)
 			}
 		}
@@ -134,7 +136,7 @@ func TestAFolderOthersCanReadPasses(t *testing.T) {
 	if err := EnsureDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	if CheckOwnerOnly(dir) == nil {
+	if ownerfstest.CheckOwnerOnly(dir) == nil {
 		t.Fatal("a folder others can read counted as closed to them")
 	}
 }
@@ -151,7 +153,7 @@ func TestAFolderWithNoListIsRefused(t *testing.T) {
 	if err := TightenDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckOwnerOnly(dir); err != nil {
+	if err := ownerfstest.CheckOwnerOnly(dir); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -164,7 +166,7 @@ func TestAListThatCannotBeReadIsRefused(t *testing.T) {
 	}
 	// The owner may enter, list and delete it, but not read its list.
 	setList(t, dir, "D:(A;;0x1100a1;;;OW)")
-	for name, check := range map[string]func(string) error{"EnsureDir": EnsureDir, "TightenDir": TightenDir, "CheckOwnerOnly": CheckOwnerOnly} {
+	for name, check := range map[string]func(string) error{"EnsureDir": EnsureDir, "TightenDir": TightenDir} {
 		if err := check(dir); err == nil || !strings.Contains(err.Error(), "cannot read who has access to "+dir) {
 			t.Errorf("%s: %v, want a refusal that says why", name, err)
 		}
@@ -193,14 +195,14 @@ func TestTightenDirClosesAnOpenFolder(t *testing.T) {
 	if err := os.WriteFile(inside, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if CheckOwnerOnly(inside) == nil {
+	if ownerfstest.CheckOwnerOnly(inside) == nil {
 		t.Fatal("the file was not open to begin with, so this proves nothing")
 	}
 	if err := TightenDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{dir, inside} {
-		if err := CheckOwnerOnly(path); err != nil {
+		if err := ownerfstest.CheckOwnerOnly(path); err != nil {
 			t.Error(err)
 		}
 	}
@@ -218,7 +220,7 @@ func TestANewFileTakesNothingFromItsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range []*os.File{first, second} {
-		if err := CheckOwnerOnly(f.Name()); err != nil {
+		if err := ownerfstest.CheckOwnerOnly(f.Name()); err != nil {
 			t.Error(err)
 		}
 		if _, err := f.WriteString("x"); err != nil {
@@ -233,6 +235,28 @@ func TestANewFileTakesNothingFromItsFolder(t *testing.T) {
 		t.Fatal("a file that was there was opened again")
 	} else if !os.IsExist(err) {
 		t.Fatalf("err = %v, want one that says it exists", err)
+	}
+}
+
+// A temporary folder is closed from the start where the system's own is
+// open to all.
+func TestMkdirTempTakesNothingFromASharedFolder(t *testing.T) {
+	shared := openDir(t)
+	t.Setenv("TMP", shared)
+	t.Setenv("TEMP", shared)
+	first, err := MkdirTemp("onecli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := MkdirTemp("onecli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second || filepath.Dir(first) != shared {
+		t.Fatalf("made %s and %s, want two in %s", first, second, shared)
+	}
+	if err := ownerfstest.CheckOwnerOnly(first); err != nil {
+		t.Error(err)
 	}
 }
 

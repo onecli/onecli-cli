@@ -1,6 +1,8 @@
 package sessionenv
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +14,7 @@ import (
 const CurlHomeVar = "CURL_HOME"
 
 const (
-	// curlDirName is the folder of curl's config file, next to the bundle.
+	// curlDirName is the folder of curl's config files, next to the bundle.
 	curlDirName = "curl"
 	curlrcName  = ".curlrc"
 	// curlrcHeader starts a config file written here, and tells it from
@@ -23,8 +25,8 @@ const (
 // CurlConfigPairs are the variables that make Windows' own curl trust the
 // bundle at bundlePath, for a command whose environment getenv reads. That
 // curl ignores CURL_CA_BUNDLE and SSL_CERT_FILE and reads only its config
-// file, so one is written in a folder next to the bundle and CURL_HOME
-// names it. The bundle's folder must be private (see EnsurePrivateDir).
+// file, so one is written next to the bundle and CURL_HOME names its
+// folder. The bundle's folder must be private (see EnsurePrivateDir).
 //
 // None, and nothing is written, on any other system, where curl follows
 // the variables, and when bundlePath is "": a command that does not trust
@@ -40,10 +42,13 @@ func CurlConfigPairs(bundlePath string, getenv func(string) string) ([][2]string
 	return [][2]string{{CurlHomeVar, dir}}, nil
 }
 
-// writeCurlConfig writes the config file and returns its folder.
+// writeCurlConfig writes the config file and returns its folder. The folder
+// is named after the text, so commands that start with different configs of
+// the user's own never change each other's file.
 func writeCurlConfig(bundlePath string, getenv func(string) string) (string, error) {
-	dir := filepath.Join(filepath.Dir(bundlePath), curlDirName)
 	text := curlrcText(userCurlConfig(getenv), plainPath(bundlePath))
+	sum := sha256.Sum256([]byte(text))
+	dir := filepath.Join(filepath.Dir(bundlePath), curlDirName, hex.EncodeToString(sum[:8]))
 	if err := EnsurePrivateDir(dir); err != nil {
 		return "", err
 	}
@@ -83,29 +88,41 @@ var (
 func curlQuote(s string) string { return `"` + curlEscapes.Replace(s) + `"` }
 
 // userCurlConfig is the config file curl would read by itself, or "": the
-// places curl on Windows looks in, in its order. One written here, which a
-// command started inside another finds, stands for the user's file it
-// names. curl also looks next to its own program, which is not known here.
+// places curl on Windows looks in, in its order (findfile in curl's
+// tool_findfile.c). One written here, which a command started inside
+// another finds, stands for the user's file it names. curl also looks next
+// to its own program, which is not known here.
 func userCurlConfig(getenv func(string) string) string {
-	both := []string{curlrcName, "_curlrc"}
+	dotted := []string{curlrcName, "_curlrc"}
+	noDotTried := false
 	for _, place := range []struct {
 		env, sub string
-		names    []string
+		noDot    bool // the file is named curlrc there
 	}{
-		{CurlHomeVar, "", both},
-		{"XDG_CONFIG_HOME", "", []string{"curlrc"}},
-		{"HOME", "", both},
-		{"USERPROFILE", "", both},
-		{"APPDATA", "", both},
-		{"USERPROFILE", "Application Data", both},
-		{CurlHomeVar, ".config", []string{"curlrc"}},
-		{"HOME", ".config", []string{"curlrc"}},
+		{CurlHomeVar, "", false},
+		{"XDG_CONFIG_HOME", "", true},
+		{"HOME", "", false},
+		{"USERPROFILE", "", false},
+		{"APPDATA", "", false},
+		{"USERPROFILE", "Application Data", false},
+		{CurlHomeVar, ".config", true},
+		{"HOME", ".config", true},
 	} {
 		root := getenv(place.env)
 		if root == "" {
 			continue
 		}
-		for _, name := range place.names {
+		names := dotted
+		if place.noDot {
+			// curl tries only the first of these that is set, and after it
+			// no _curlrc either.
+			if noDotTried {
+				continue
+			}
+			noDotTried = true
+			names, dotted = []string{"curlrc"}, dotted[:1]
+		}
+		for _, name := range names {
 			path, err := filepath.Abs(filepath.Join(root, place.sub, name))
 			if err != nil || !isFile(path) {
 				continue

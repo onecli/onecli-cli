@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"os"
 	"testing"
 
@@ -13,17 +12,5 @@ import (
 // real one. It fails the run when the real home changed (see
 // testhome.Marks).
 func TestMain(m *testing.M) {
-	home, err := testhome.Move()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	code := m.Run()
-	if err := home.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
+	os.Exit(testhome.Run(func(*testhome.Guard) int { return m.Run() }))
 }

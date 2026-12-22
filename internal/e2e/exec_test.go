@@ -182,7 +182,8 @@ func TestExecCurl(t *testing.T) {
 
 func execCurl(t *testing.T, onecli, home, credential string, sh shell) {
 	g := newGateway(t)
-	m := newMachine(t, onecli, home, "ONECLI_API_HOST="+newAPI(t, g), credential)
+	server := newAPI(t, g)
+	m := newMachine(t, onecli, home, "ONECLI_API_HOST="+server.url, credential)
 	curl := func(args ...string) (int, string, string) {
 		t.Helper()
 		full := append([]string{onecli, "exec", "--", curlName(), "-s", "-S", "-i", "--max-time", "30"}, args...)
@@ -226,6 +227,22 @@ func execCurl(t *testing.T, onecli, home, credential string, sh shell) {
 			t.Error("the call was sent to a server with an unknown CA")
 		}
 	}
+
+	// A sign-in starts one session for all of them, which says what it runs
+	// on. A session's token starts none.
+	started := server.sessions()
+	if !strings.HasSuffix(credential, fakeKey) {
+		if len(started) != 0 {
+			t.Errorf("sessions started with a session's token: %+v", started)
+		}
+		return
+	}
+	if len(started) != 1 {
+		t.Fatalf("%d sessions started, want 1", len(started))
+	}
+	if want, known := map[string]string{"darwin": "macos", "windows": "windows"}[runtime.GOOS]; known && started[0].Runtime != want {
+		t.Errorf("the session runs on %q, want %q", started[0].Runtime, want)
+	}
 }
 
 // Characters a Windows command line treats in a special way reach the
@@ -234,7 +251,7 @@ func TestExecKeepsOddArguments(t *testing.T) {
 	need(t, "go")
 	need(t, curlName())
 	g := newGateway(t)
-	m := newMachine(t, buildOnecli(t), "dana", "ONECLI_API_HOST="+newAPI(t, g), "ONECLI_API_KEY="+fakeKey)
+	m := newMachine(t, buildOnecli(t), "dana", "ONECLI_API_HOST="+newAPI(t, g).url, "ONECLI_API_KEY="+fakeKey)
 	for _, odd := range []string{`say "hi"`, `ends with \`, `a \"b\" c\\`, `%PATH% & | ^ ! < >`, `it's $HOME`} {
 		before := len(g.seen())
 		code, stdout, stderr := m.run(m.onecli, "exec", "--", curlName(), "-s", "-S", "--max-time", "30",

@@ -4,6 +4,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,16 +26,15 @@ func TestMainArgsHelper(t *testing.T) {
 		_ = os.WriteFile(os.Getenv("ONECLI_TEST_OUT"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 		time.Sleep(time.Minute)
 	case "parent":
-		cmd, err := childCommand(os.Args[0], []string{os.Args[0], "-test.run=TestMainArgsHelper"})
+		child := os.Getenv("ONECLI_TEST_CHILD")
+		cmd, err := childCommand(child, []string{child, "-test.run=TestMainArgsHelper"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		cmd.Env = append(os.Environ(), "ONECLI_TEST_HELPER=sleep")
-		started, _ := superviseChild(cmd)
-		if err := cmd.Start(); err != nil {
+		if _, err := startChild(cmd); err != nil {
 			t.Fatal(err)
 		}
-		started()
 		_ = cmd.Wait()
 	}
 }
@@ -106,11 +106,51 @@ func cmdFileArguments(t *testing.T, line string, same bool) {
 	}
 }
 
-// When onecli is killed, the command it runs ends too.
+// Windows starts tool.cmd for a name with a dot or a space after it too, so
+// text in an argument must not run for those either.
+func TestCmdFileNamesWindowsReadsAsTheSame(t *testing.T) {
+	dir := t.TempDir()
+	shim, marker := filepath.Join(dir, "tool.cmd"), filepath.Join(dir, "ran")
+	if err := os.WriteFile(shim, []byte("@echo off\r\nif \"%~2\"==\"last\" exit /b 7\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, end := range []string{"", ".", " ", ". ."} {
+		binary, err := exec.LookPath(shim + end)
+		if err != nil {
+			t.Fatalf("%q: %v", end, err)
+		}
+		cmd, err := childCommand(binary, []string{"tool", `"&echo x>` + marker + `&rem "`, "last"})
+		if err != nil {
+			t.Fatalf("%q: %v", end, err)
+		}
+		out, err := cmd.CombinedOutput()
+		if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 7 {
+			t.Errorf("%q: %v, want the file's own exit code 7\n%s", end, err, out)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("%q: text in an argument ran as a command", end)
+		}
+	}
+}
+
+// When onecli is killed, the command it runs ends too, and so does the
+// program a .cmd file starts.
 func TestChildEndsWithItsParent(t *testing.T) {
+	t.Run("a program", func(t *testing.T) { childEndsWithItsParent(t, os.Args[0]) })
+	t.Run("behind a .cmd file", func(t *testing.T) {
+		shim := filepath.Join(t.TempDir(), "tool.cmd")
+		if err := os.WriteFile(shim, []byte("@\""+os.Args[0]+"\" %*\r\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		childEndsWithItsParent(t, shim)
+	})
+}
+
+func childEndsWithItsParent(t *testing.T, binary string) {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "pid")
 	parent := exec.Command(os.Args[0], "-test.run=TestMainArgsHelper")
-	parent.Env = append(os.Environ(), "ONECLI_TEST_HELPER=parent", "ONECLI_TEST_OUT="+out)
+	parent.Env = append(os.Environ(), "ONECLI_TEST_HELPER=parent", "ONECLI_TEST_CHILD="+binary, "ONECLI_TEST_OUT="+out)
 	if err := parent.Start(); err != nil {
 		t.Fatal(err)
 	}

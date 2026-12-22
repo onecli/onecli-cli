@@ -57,18 +57,9 @@ func TightenDir(dir string) error {
 	return nil
 }
 
-// CheckOwnerOnly returns an error unless path is there and nobody but its
-// owner has any access to it.
-func CheckOwnerOnly(path string) error {
-	st, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if st.Mode().Perm()&0o077 != 0 {
-		return fmt.Errorf("%s is open to group or others (mode %04o)", path, st.Mode().Perm())
-	}
-	return nil
-}
+// MkdirTemp makes a folder with a new name that starts with prefix in the
+// system's temporary folder, for its owner alone.
+func MkdirTemp(prefix string) (string, error) { return os.MkdirTemp("", prefix) }
 
 // CreateNew makes the file path for writing, and fails when anything is
 // there, a link too. With a mode that gives group and others nothing it is

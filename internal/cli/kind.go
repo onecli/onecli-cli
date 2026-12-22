@@ -47,11 +47,14 @@ func (f *Factory) agentKind(flag string) string {
 	return detectKind(f.Getenv)
 }
 
-// detectRuntime says what this runs on: macos on a Mac, docker inside a
-// container, else linux. Windows never gets here: checkPlatform stops it.
+// detectRuntime says what this runs on: macos on a Mac, windows on
+// Windows, docker inside a container, else linux.
 func (f *Factory) detectRuntime() string {
-	if f.GOOS == "darwin" {
+	switch f.GOOS {
+	case "darwin":
 		return "macos"
+	case "windows":
+		return "windows"
 	}
 	if _, err := os.Stat("/.dockerenv"); err == nil {
 		return "docker"

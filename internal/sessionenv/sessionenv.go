@@ -267,28 +267,24 @@ var GitRewrites = [][2]string{
 	{"url.https://gist.github.com/.insteadOf", "ssh://git@gist.github.com/"},
 }
 
-// gitSchannelSettings make git trust the bundle GIT_SSL_CAINFO names when
-// it uses Windows' own TLS (http.sslBackend schannel). That git ignores the
-// bundle unless told to use it, and refuses the gateway's certificates
-// since they name no list of revoked ones. Every other check stays, and
-// git with OpenSSL ignores both settings.
-var gitSchannelSettings = [][2]string{
-	{"http.schannelUseSSLCAInfo", "true"},
-	{"http.schannelCheckRevoke", "false"},
-}
+// gitSchannelSetting makes git trust the bundle GIT_SSL_CAINFO names when
+// it uses Windows' own TLS (http.sslBackend schannel): that git ignores the
+// bundle unless told to use it. Its checks stay as they are. The gateway's
+// certificates name no list of revoked ones, which Git for Windows lets
+// pass by default. git with OpenSSL ignores the setting.
+var gitSchannelSetting = [2]string{"http.schannelUseSSLCAInfo", "true"}
 
 // gitSettings are the settings git gets on the system goos: GitRewrites,
-// and on Windows gitSchannelSettings for a command that trusts the bundle.
+// and on Windows gitSchannelSetting for a command that trusts the bundle.
 func gitSettings(goos string, trustsBundle bool) [][2]string {
 	if goos == "windows" && trustsBundle {
-		return slices.Concat(GitRewrites, gitSchannelSettings)
+		return append(slices.Clone(GitRewrites), gitSchannelSetting)
 	}
 	return GitRewrites
 }
 
 // GitConfigAtVar says where GitRewrites start among git's settings from the
 // environment (GIT_CONFIG_COUNT, _KEY_n and _VALUE_n, git 2.31 and later).
-// An environment that has it has the rewrites already.
 const GitConfigAtVar = "ONECLI_GIT_CONFIG_AT"
 
 // gitCountRE is a GIT_CONFIG_COUNT the rewrites go after. Any other count
@@ -298,21 +294,28 @@ var gitCountRE = regexp.MustCompile(`^[1-9][0-9]{0,2}$`)
 // GitConfigPairs are the variables that add GitRewrites to git's settings
 // from an environment whose values getenv reads, in the order agent.env
 // sets them. An environment may already pass settings this way, such as a
-// container's safe.directory, so the rewrites go after them. None when the
-// environment has the rewrites already.
+// container's safe.directory, so the rewrites go after them.
 //
-// On Windows, git's settings for the bundle go after the rewrites when the
+// On Windows, git's setting for the bundle goes after the rewrites when the
 // environment has GIT_SSL_CAINFO: set that first.
+//
+// An environment that has the rewrites already gets them again in the same
+// place, with the setting for the bundle as this command needs it. None
+// when they are not as they were added (see GitConfigUndo).
 func GitConfigPairs(getenv func(string) string) [][2]string {
 	return gitConfigPairs(getenv, gitSettings(runtime.GOOS, getenv("GIT_SSL_CAINFO") != ""))
 }
 
 func gitConfigPairs(getenv func(string) string, settings [][2]string) [][2]string {
+	count := getenv("GIT_CONFIG_COUNT")
 	if getenv(GitConfigAtVar) != "" {
-		return nil
+		var ok bool
+		if _, count, ok = GitConfigUndo(getenv); !ok {
+			return nil
+		}
 	}
 	at := 0
-	if count := getenv("GIT_CONFIG_COUNT"); gitCountRE.MatchString(count) {
+	if gitCountRE.MatchString(count) {
 		at, _ = strconv.Atoi(count)
 	}
 	out := [][2]string{{GitConfigAtVar, strconv.Itoa(at)}}

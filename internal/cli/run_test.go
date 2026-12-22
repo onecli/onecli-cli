@@ -176,7 +176,7 @@ func TestSuppressUndiciProxyWarning(t *testing.T) {
 		}
 	})
 
-	t.Run("appends to existing NODE_OPTIONS in place", func(t *testing.T) {
+	t.Run("appends to existing NODE_OPTIONS", func(t *testing.T) {
 		out := suppressUndiciProxyWarning([]string{"NODE_USE_ENV_PROXY=1", "NODE_OPTIONS=--max-old-space-size=4096"})
 		v, _ := envValue(out, "NODE_OPTIONS")
 		if v != "--max-old-space-size=4096 "+undiciWarningFlag {
@@ -200,6 +200,16 @@ func TestSuppressUndiciProxyWarning(t *testing.T) {
 		v, _ := envValue(out, "NODE_OPTIONS")
 		if v != undiciWarningFlag {
 			t.Errorf("NODE_OPTIONS = %q, want unchanged (no double-add)", v)
+		}
+	})
+
+	t.Run("keeps options set under a name in another case, on Windows", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("node_options is another variable here")
+		}
+		out := suppressUndiciProxyWarning([]string{"NODE_USE_ENV_PROXY=1", "node_options=--require mine.js"})
+		if v := envLookup(out, "NODE_OPTIONS"); v != "--require mine.js "+undiciWarningFlag || len(out) != 2 {
+			t.Errorf("env = %q, want the user's options and the flag, once", out)
 		}
 	})
 

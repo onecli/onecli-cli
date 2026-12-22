@@ -12,8 +12,6 @@ func childCommand(binary string, args []string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-// superviseChild has nothing to do here: the terminal and the shell end a
-// command and its parent together.
-func superviseChild(*exec.Cmd) (started func(), ended func()) {
-	return func() {}, func() {}
-}
+// startChild starts cmd. There is nothing to let go of when it has ended:
+// the terminal and the shell end a command and its parent together.
+func startChild(cmd *exec.Cmd) (ended func(), err error) { return func() {}, cmd.Start() }

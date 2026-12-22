@@ -398,8 +398,8 @@ func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
 				{"GIT_CONFIG_VALUE_4", "ssh://git@gist.github.com/"},
 				{"GIT_CONFIG_COUNT", "5"},
 			}
-			if runtime.GOOS == "windows" { // two more, for git with Windows' own TLS
-				want[len(want)-1][1] = "7"
+			if runtime.GOOS == "windows" { // one more, for git with Windows' own TLS
+				want[len(want)-1][1] = "6"
 			}
 			for _, kv := range want {
 				var got []string

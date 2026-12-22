@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -14,27 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
 )
-
-// checkMode fails the test unless path has exactly mode, or on Windows,
-// which keeps no mode, unless its access list lets in nobody but its owner.
-func checkMode(t *testing.T, path string, mode os.FileMode) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		if err := ownerfs.CheckOwnerOnly(path); err != nil {
-			t.Error(err)
-		}
-		return
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != mode {
-		t.Errorf("%s: mode %04o, want %04o", filepath.Base(path), got, mode)
-	}
-}
 
 const testPEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 
@@ -69,7 +49,7 @@ func TestGetReusesAFreshSession(t *testing.T) {
 	if n.Load() != 1 {
 		t.Fatalf("started %d times, want 1", n.Load())
 	}
-	checkMode(t, filepath.Join(st.dir, FileName), 0o600)
+	ownerfstest.CheckMode(t, filepath.Join(st.dir, FileName), 0o600)
 }
 
 func TestGetStartsWhenNearExpiryOrExpired(t *testing.T) {
@@ -423,9 +403,6 @@ func TestASessionWithNoTokenIsNotUsed(t *testing.T) {
 // The credentials folder is made for its owner alone: the sessions file
 // in it holds tokens.
 func TestTheFolderIsMadePrivate(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file modes are not Unix modes on Windows")
-	}
 	dir := filepath.Join(t.TempDir(), "credentials")
 	st := NewStore(dir)
 	var n atomic.Int32
@@ -433,7 +410,7 @@ func TestTheFolderIsMadePrivate(t *testing.T) {
 	if _, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	checkMode(t, dir, 0o700)
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 // Forget removes a vault's session whatever its token, with what was

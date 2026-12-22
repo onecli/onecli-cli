@@ -407,7 +407,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		}
 		if handle := enforcedRunHandle(cfg.Env[runSessionVar], port); handle != "" {
 			// The agent's sandbox reaches this forwarder only.
-			env = append(stripKey(env, runSessionVar), runSessionVar+"="+handle)
+			env = setVar(env, runSessionVar, handle)
 		}
 		settingsPath, err := writeEnforceSettings(port)
 		if err != nil {
@@ -551,40 +551,17 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 // stable code (Node 22+). Scoped to a single code so real warnings still show.
 const undiciWarningFlag = "--disable-warning=UNDICI-EHPA"
 
-// suppressUndiciProxyWarning appends undiciWarningFlag to NODE_OPTIONS, but only
-// when the gateway has enabled Node's env-proxy support (NODE_USE_ENV_PROXY):
-// the setting that triggers the warning. It edits an existing NODE_OPTIONS in
-// place (preserving the user's flags) or appends a new one, and is a no-op if
-// the flag is already present. POSIX getenv returns the first match, so editing
-// in place rather than appending a second NODE_OPTIONS matters.
+// suppressUndiciProxyWarning adds undiciWarningFlag to NODE_OPTIONS, after
+// the user's own options, but only when the gateway has enabled Node's
+// env-proxy support (NODE_USE_ENV_PROXY): the setting that triggers the
+// warning.
 func suppressUndiciProxyWarning(env []string) []string {
-	hasProxyFlag := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "NODE_USE_ENV_PROXY=") {
-			hasProxyFlag = true
-			break
-		}
-	}
-	if !hasProxyFlag {
+	const key = "NODE_OPTIONS"
+	options := envLookup(env, key)
+	if envLookup(env, "NODE_USE_ENV_PROXY") == "" || strings.Contains(options, undiciWarningFlag) {
 		return env
 	}
-	const key = "NODE_OPTIONS="
-	for i, kv := range env {
-		if !strings.HasPrefix(kv, key) {
-			continue
-		}
-		existing := kv[len(key):]
-		if strings.Contains(existing, undiciWarningFlag) {
-			return env
-		}
-		if existing == "" {
-			env[i] = key + undiciWarningFlag
-		} else {
-			env[i] = key + existing + " " + undiciWarningFlag
-		}
-		return env
-	}
-	return append(env, key+undiciWarningFlag)
+	return setVar(env, key, strings.TrimSpace(options+" "+undiciWarningFlag))
 }
 
 // proxyEnvKeys are the proxy URL env vars (both casings) the gateway sets.
@@ -941,7 +918,7 @@ func withCodexCA(env []string, caPath string) []string {
 	if caPath == "" {
 		return env
 	}
-	return append(stripKey(env, codexCAVar), codexCAVar+"="+caPath)
+	return setVar(env, codexCAVar, caPath)
 }
 
 type proxyURLStatus int

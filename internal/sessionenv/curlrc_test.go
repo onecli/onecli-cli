@@ -69,17 +69,52 @@ func TestUserCurlConfigFollowsCurlsOrder(t *testing.T) {
 	if got := userCurlConfig(getenvOf(env)); got != "" {
 		t.Fatalf("found %q with nothing set", got)
 	}
-	for _, name := range []string{"CURL_HOME", "XDG_CONFIG_HOME", "HOME", "USERPROFILE", "APPDATA"} {
+	for _, name := range []string{"CURL_HOME", "HOME", "USERPROFILE", "APPDATA"} {
 		env[name] = filepath.Join(root, name)
 	}
+	put := func(name string) string {
+		return plainPath(writeTestFile(t, filepath.Join(root, filepath.FromSlash(name)), "silent\n"))
+	}
 	for _, name := range []string{
-		"HOME/.config/curlrc", "CURL_HOME/.config/curlrc", "USERPROFILE/Application Data/.curlrc",
+		"CURL_HOME/.config/curlrc", "USERPROFILE/Application Data/.curlrc",
 		"APPDATA/.curlrc", "USERPROFILE/_curlrc", "USERPROFILE/.curlrc", "HOME/.curlrc",
-		"XDG_CONFIG_HOME/curlrc", "CURL_HOME/_curlrc", "CURL_HOME/.curlrc",
+		"CURL_HOME/_curlrc", "CURL_HOME/.curlrc",
 	} {
-		want := writeTestFile(t, filepath.Join(root, filepath.FromSlash(name)), "silent\n")
-		if got := userCurlConfig(getenvOf(env)); got != plainPath(want) {
+		want := put(name)
+		if got := userCurlConfig(getenvOf(env)); got != want {
 			t.Errorf("found %q, want %q", got, want)
+		}
+	}
+}
+
+// curl looks for a file named curlrc, with no dot, in one folder only. Once
+// it has, it looks for no _curlrc.
+func TestUserCurlConfigSkipsWhatCurlSkips(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"config/.config/curlrc", "under/_curlrc", "xdg/curlrc"} {
+		writeTestFile(t, filepath.Join(root, filepath.FromSlash(name)), "silent\n")
+	}
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"in .config", map[string]string{"HOME": "config"}, "config/.config/curlrc"},
+		{"in .config, with CURL_HOME set", map[string]string{"HOME": "config", CurlHomeVar: "empty"}, ""},
+		{"in .config, with XDG_CONFIG_HOME set", map[string]string{"HOME": "config", "XDG_CONFIG_HOME": "empty"}, ""},
+		{"with an underscore", map[string]string{"HOME": "under"}, "under/_curlrc"},
+		{"with an underscore, with XDG_CONFIG_HOME set", map[string]string{"HOME": "under", "XDG_CONFIG_HOME": "empty"}, ""},
+		{"in XDG_CONFIG_HOME", map[string]string{"HOME": "under", "XDG_CONFIG_HOME": "xdg"}, "xdg/curlrc"},
+	} {
+		env, want := map[string]string{}, ""
+		for key, folder := range tc.env {
+			env[key] = filepath.Join(root, folder)
+		}
+		if tc.want != "" {
+			want = plainPath(filepath.Join(root, filepath.FromSlash(tc.want)))
+		}
+		if got := userCurlConfig(getenvOf(env)); got != want {
+			t.Errorf("%s: found %q, want %q", tc.name, got, want)
 		}
 	}
 }
@@ -117,6 +152,29 @@ func TestWriteCurlConfigInsideAnother(t *testing.T) {
 	}
 	if got := userCurlConfig(getenvOf(env)); got != "" {
 		t.Errorf("found %q, which is gone", got)
+	}
+}
+
+// Commands started with different files of the user's own keep one each.
+func TestWriteCurlConfigKeepsOneForEachUserFile(t *testing.T) {
+	root := t.TempDir()
+	bundle := writeTestFile(t, filepath.Join(root, "ours", CABundleFileName), rootPEM)
+	written := map[string]string{}
+	for _, name := range []string{"one", "two"} {
+		user := writeTestFile(t, filepath.Join(root, name, curlrcName), "silent\n")
+		dir, err := writeCurlConfig(bundle, getenvOf(map[string]string{CurlHomeVar: filepath.Dir(user)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		written[dir] = curlrcText(plainPath(user), plainPath(bundle))
+	}
+	if len(written) != 2 {
+		t.Fatalf("written in %v, want two folders", written)
+	}
+	for dir, want := range written {
+		if data, err := os.ReadFile(filepath.Join(dir, curlrcName)); err != nil || string(data) != want {
+			t.Errorf("config =\n%s (%v)\nwant\n%s", data, err, want)
+		}
 	}
 }
 

@@ -40,9 +40,11 @@ func TestDetectKind(t *testing.T) {
 	}
 }
 
-func TestDetectRuntimeNamesAMac(t *testing.T) {
-	f := &Factory{GOOS: "darwin"}
-	if got := f.detectRuntime(); got != "macos" {
-		t.Fatalf("darwin: got %q, want macos", got)
+func TestDetectRuntimeNamesTheSystem(t *testing.T) {
+	for goos, want := range map[string]string{"darwin": "macos", "windows": "windows"} {
+		f := &Factory{GOOS: goos}
+		if got := f.detectRuntime(); got != want {
+			t.Errorf("%s: got %q, want %q", goos, got, want)
+		}
 	}
 }

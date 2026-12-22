@@ -85,9 +85,16 @@ func TightenDir(dir string) error {
 	return checkAccess(dir, 0)
 }
 
-// CheckOwnerOnly returns an error unless path is there and no account but
-// this user, Windows itself and its administrators has any access to it.
-func CheckOwnerOnly(path string) error { return checkAccess(path, 0) }
+// MkdirTemp makes a folder with a new name that starts with prefix in the
+// system's temporary folder, for this user alone even where that folder is
+// shared.
+func MkdirTemp(prefix string) (string, error) {
+	dir := filepath.Join(os.TempDir(), prefix+rand.Text())
+	if err := EnsureDir(dir); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
 
 // CreateNew makes the file path for writing, and fails when anything is
 // there, a link too. With a mode that gives group and others nothing it is

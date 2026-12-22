@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"fmt"
 	"os"
 	"testing"
 
@@ -12,17 +11,5 @@ import (
 // the real one changed (see testhome.Marks). Each onecli it starts gets a
 // home of its own besides.
 func TestMain(m *testing.M) {
-	home, err := testhome.Move()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	code := m.Run()
-	if err := home.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
+	os.Exit(testhome.Run(func(*testhome.Guard) int { return m.Run() }))
 }

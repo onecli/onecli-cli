@@ -29,20 +29,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	home, err := testhome.Move()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	realHome, tempHome = home.Real(), home.Temp()
-	code := m.Run()
-	if err := home.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
+	os.Exit(testhome.Run(func(home *testhome.Guard) int {
+		realHome, tempHome = home.Real(), home.Temp()
+		return m.Run()
+	}))
 }
 
 // The guard itself: the home, the cache folder and the config folder a

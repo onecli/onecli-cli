@@ -12,15 +12,18 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
-	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 )
 
 // Fake credentials: only the stand-ins of this file know them.
@@ -171,41 +174,75 @@ func (g *gateway) answer(conn *tls.Conn, host string) {
 	_ = conn.Close() // says the TLS ends, which Windows' curl wants
 }
 
-// newAPI stands in for the OneCLI API: what exec asks it with a session's
-// token, and with a key that starts a session.
-func newAPI(t *testing.T, g *gateway) string {
-	t.Helper()
-	mux := http.NewServeMux()
-	with := func(credential, route string, answer func() any) {
-		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if r.Header.Get("Authorization") != "Bearer "+credential {
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = io.WriteString(w, `{"error":{"code":"unauthenticated","message":"Not signed in.","details":[]}}`)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(answer())
-		})
-	}
-	type object = map[string]any
-	vault := object{"id": "vlt_1", "name": "Team"}
-	session := object{"id": "ses_1", "name": "e2e", "vault": vault, "vaultId": "vlt_1", "status": "live", "expiresAt": nil,
-		"gateway": object{"address": g.address(), "scheme": "http"}}
+// onecliAPI stands in for the OneCLI API: what exec asks it with a
+// session's token, and with a key that starts a session.
+type onecliAPI struct {
+	url string
 
-	mux.HandleFunc("GET /v1/gateway/ca", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(g.ca.pem) })
-	with(fakeToken, "GET /v2/agent-sessions/me", func() any { return session })
-	with(fakeToken, "GET /v2/agent-sessions/me/approvals", func() any {
-		return object{"data": []any{}, "nextCursor": nil, "approveUrl": ""}
+	mu      sync.Mutex
+	started []api.NewSession
+}
+
+// sessions are the agent sessions it was asked to start.
+func (a *onecliAPI) sessions() []api.NewSession {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.started)
+}
+
+// page is one page of a list, the only one.
+type page[T any] struct {
+	Data       []T     `json:"data"`
+	NextCursor *string `json:"nextCursor"`
+}
+
+// serveJSON answers route with what answer returns, to a caller with
+// credential.
+func serveJSON[T any](mux *http.ServeMux, credential, route string, answer func(*http.Request) T) {
+	mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer "+credential {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"code":"unauthenticated","message":"Not signed in.","details":[]}}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(answer(r))
 	})
-	with(fakeKey, "GET /v2/vaults", func() any { return object{"data": []any{vault}, "nextCursor": nil} })
-	with(fakeKey, "GET /v2/vaults/{id}", func() any { return vault })
-	with(fakeKey, "POST /v2/agent-sessions", func() any {
-		started := maps.Clone(session)
-		started["token"] = fakeToken
-		started["expiresAt"] = time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
-		return started
+}
+
+func newAPI(t *testing.T, g *gateway) *onecliAPI {
+	t.Helper()
+	a := &onecliAPI{}
+	vault := api.Vault{ID: "vlt_1", Name: "Team"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/gateway/ca", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(g.ca.pem) })
+	serveJSON(mux, fakeToken, "GET /v2/agent-sessions/me", func(*http.Request) sessionapi.Self {
+		return sessionapi.Self{ID: "ses_1", Name: "e2e", Vault: sessionapi.IDName{ID: vault.ID, Name: vault.Name},
+			Gateway: sessionapi.Gateway{Address: g.address(), Scheme: "http"}}
+	})
+	serveJSON(mux, fakeToken, "GET /v2/agent-sessions/me/approvals", func(*http.Request) sessionapi.Held {
+		return sessionapi.Held{Calls: []sessionapi.HeldCall{}}
+	})
+	serveJSON(mux, fakeKey, "GET /v2/vaults", func(*http.Request) page[api.Vault] { return page[api.Vault]{Data: []api.Vault{vault}} })
+	serveJSON(mux, fakeKey, "GET /v2/vaults/{id}", func(*http.Request) api.Vault { return vault })
+	serveJSON(mux, fakeKey, "POST /v2/agent-sessions", func(r *http.Request) api.StartedSession {
+		var in api.NewSession
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Errorf("the call that starts a session: %v", err)
+		}
+		a.mu.Lock()
+		a.started = append(a.started, in)
+		a.mu.Unlock()
+		return api.StartedSession{
+			AgentSession: api.AgentSession{ID: "ses_1", Name: "e2e", VaultID: vault.ID, Status: "live",
+				Vault:     &api.SessionVault{ID: vault.ID, Name: vault.Name},
+				ExpiresAt: new(time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339))},
+			Token:   fakeToken,
+			Gateway: api.Gateway{Address: g.address(), Scheme: "http"},
+		}
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv.URL
+	a.url = srv.URL
+	return a
 }
