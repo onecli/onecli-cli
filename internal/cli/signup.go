@@ -171,7 +171,8 @@ you asked for is listed for them to connect.
            devices. It stores a device key (device-key) that manages as
            them too, unless you add --use-only
 
-The key goes in ~/.onecli/credentials (mode 0600) and is never printed.
+The key goes in ~/.onecli/credentials (mode 0600), or in the folder
+ONECLI_CREDENTIALS_DIR names, and is never printed.
 It only starts agent sessions until the claim. Your person may choose
 the other kind on the claim page: then the next command collects the
 key of that kind by itself, and the old one stops working.
@@ -264,8 +265,9 @@ func (o *signupOptions) run(ctx context.Context) error {
 	h, mine := f.signupHere()
 	if !mine {
 		// A run that was handed a key and lost it is not a machine with no
-		// sign-in: nothing is made for it.
-		if config.EnvKeysLost() != "" {
+		// sign-in: nothing is made for it. Nor is anything made for a named
+		// folder that could not keep it.
+		if config.EnvKeysLost() != "" || errors.Is(f.storedSignIn().err, config.ErrCredentialsDir) {
 			return f.notSignedIn()
 		}
 		if msg := f.signedInAnotherWay(); msg != "" {
@@ -447,8 +449,14 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	// account's. It has one vault, which a command finds by itself. The
 	// default is removed in the step that stores the sign-in: later, it
 	// could be one a command saved for a sign-in stored after this one.
+	// A sign-up kept in a folder of its own replaced no sign-in of the
+	// person's: their default stays, and is not used here.
 	var vaultErr error
-	err := store.StoreSignup(was.in, in, host, rec, func() { vaultErr = config.UnsetConfigValue("vault") })
+	err := store.StoreSignup(was.in, in, host, rec, func() {
+		if !config.CredentialsDirNamed() {
+			vaultErr = config.UnsetConfigValue("vault")
+		}
+	})
 	if errors.Is(err, auth.ErrSignInChanged) {
 		return nil, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict, cause: err,
 			msg:    "another sign-in was stored on this machine while this sign-up ran, so the new account was not kept",
@@ -457,7 +465,7 @@ func (o *signupOptions) store(ctx context.Context, store *auth.Store, host strin
 	if err != nil {
 		return nil, &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "the sign-up could not be stored (" + err.Error() + "), so the account was not kept",
-			action: "make the credentials folder (~/.onecli/credentials) writable by you, then run 'onecli signup' again"}
+			action: "make the credentials folder (" + store.Dir() + ") writable by you, then run 'onecli signup' again"}
 	}
 	if vaultErr != nil {
 		f.Printer().Warn("the vault saved for an earlier sign-in could not be removed (" + vaultErr.Error() +

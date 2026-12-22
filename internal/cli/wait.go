@@ -70,6 +70,9 @@ on, so your next 'onecli exec' uses it.`,
 			}
 			h, ok := f.signupHere()
 			if !ok {
+				if f.storedSignIn().err != nil {
+					return f.notSignedIn()
+				}
 				return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
 					msg: "this machine has no sign-up to wait for", action: "start one: 'onecli signup'"}
 			}

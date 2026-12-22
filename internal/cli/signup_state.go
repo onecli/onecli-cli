@@ -392,7 +392,7 @@ func (h *signupHere) replaceKey(ctx context.Context) error {
 	if err := h.store.ReplaceSignupKey(h.rec.TokenID, h.key, key, tokenID); err != nil {
 		return &cliError{code: exitcode.CodeError, exit: exitcode.Error, cause: err,
 			msg:    "your person chose another kind for this computer, and its new key could not be stored (" + err.Error() + ")",
-			action: "make the credentials folder (~/.onecli/credentials) writable by you, then ask your person to claim again with 'onecli signup --new'"}
+			action: "make the credentials folder (" + h.store.Dir() + ") writable by you, then ask your person to claim again with 'onecli signup --new'"}
 	}
 	if dir, err := config.CredentialsDir(); err == nil {
 		_ = sessionstore.NewStore(dir).Forget(ctx, sessionstore.Key{API: h.rec.API, TokenID: h.rec.TokenID, Vault: h.rec.VaultID})
@@ -460,7 +460,9 @@ func kindWords(key string) string {
 //   - the stored device id becomes that device's, so a later sign-in
 //     keeps it one device,
 //   - the claimed vault becomes the vault the sign-in's commands use: the
-//     person may have several, and none of them is the old one,
+//     person may have several, and none of them is the old one. A sign-up
+//     kept in a folder of its own saves none, since the default is the
+//     person's own: it is told to name the vault,
 //   - the shared session of the unclaimed vault is forgotten, with what
 //     was remembered for it. That vault was deleted with its account, and
 //     a command would go on extending a session nobody can use.
@@ -475,13 +477,22 @@ func (h *signupHere) learnClaim(ctx context.Context, s api.Signup) error {
 		return err
 	}
 	var vaultErr error
+	named := config.CredentialsDirNamed()
 	err := h.store.UpdateSignup(h.rec.TokenID, func(r *auth.Signup) {
-		if vaultErr = config.SetConfigValue("vault", s.VaultID); vaultErr == nil {
+		if !named {
+			vaultErr = config.SetConfigValue("vault", s.VaultID)
+		}
+		if vaultErr == nil {
 			r.Claimed, r.VaultID = true, s.VaultID
 		}
 	})
 	if err = errors.Join(vaultErr, err); err != nil {
 		return err
+	}
+	// A machine is on one vault, which its commands find by themselves.
+	if named && h.computer() == api.ComputerPerson {
+		h.f.Printer().Stderr("onecli: set " + vaultEnvVar + "=" + output.Clean(s.VaultID) + " to go on using the claimed vault: " +
+			"a sign-in in the folder " + config.CredentialsDirVar + " names has no default vault")
 	}
 	h.rec.Claimed, h.rec.VaultID = true, s.VaultID
 	return nil

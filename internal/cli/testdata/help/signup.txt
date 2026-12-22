@@ -13,7 +13,8 @@ you asked for is listed for them to connect.
            devices. It stores a device key (device-key) that manages as
            them too, unless you add --use-only
 
-The key goes in ~/.onecli/credentials (mode 0600) and is never printed.
+The key goes in ~/.onecli/credentials (mode 0600), or in the folder
+ONECLI_CREDENTIALS_DIR names, and is never printed.
 It only starts agent sessions until the claim. Your person may choose
 the other kind on the claim page: then the next command collects the
 key of that kind by itself, and the old one stops working.

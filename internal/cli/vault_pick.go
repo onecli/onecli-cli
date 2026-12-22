@@ -115,10 +115,13 @@ func (f *Factory) onlyVault(ctx context.Context, client *api.Client) (api.Vault,
 		for _, v := range vaults {
 			names = append(names, output.Clean(v.Name)+" ("+v.ID+")")
 		}
+		save := "'onecli vaults use <vault>' (add --here for this folder only)"
+		if config.CredentialsDirNamed() {
+			save = "'onecli vaults use <vault> --here' (for this folder only)"
+		}
 		return api.Vault{}, false, &cliError{code: exitcode.CodeConflict, exit: exitcode.Conflict,
-			msg: "this sign-in reaches several vaults: " + strings.Join(names, ", "),
-			action: "name one: --vault <vault>, or ONECLI_VAULT=<vault>, or save it: " +
-				"'onecli vaults use <vault>' (add --here for this folder only)"}
+			msg:    "this sign-in reaches several vaults: " + strings.Join(names, ", "),
+			action: "name one: --vault <vault>, or ONECLI_VAULT=<vault>, or save it: " + save}
 	}
 	v, err := f.pickVault(vaults)
 	return v, err == nil, err

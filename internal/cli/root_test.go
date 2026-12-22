@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
@@ -135,6 +136,19 @@ func TestHelpIsTextEverywhere(t *testing.T) {
 	e := h.fails(exitcode.CodeUsage, exitcode.Error, "help", "nope")
 	if !strings.Contains(e.Action, "onecli help output") {
 		t.Fatalf("action = %q", e.Action)
+	}
+}
+
+// An app that keeps a sign-in of its own reads 'onecli help environment'
+// to learn whether this CLI knows ONECLI_CREDENTIALS_DIR, before it relies
+// on it: a CLI that does not would leave the variable unread and use the
+// person's own sign-in. So the page names the variable, piped as at a
+// terminal, for as long as the CLI reads it.
+func TestHelpEnvironmentNamesTheCredentialsFolder(t *testing.T) {
+	h := newHarness(t)
+	h.ok("help", "environment")
+	if !strings.Contains(h.stdout.String(), config.CredentialsDirVar) {
+		t.Fatalf("help environment does not name %s:\n%s", config.CredentialsDirVar, h.stdout)
 	}
 }
 

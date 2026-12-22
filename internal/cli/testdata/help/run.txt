@@ -41,6 +41,11 @@ type after '!', and what your own Claude Code settings leave open.
 Under --enforce, Claude cannot edit its own settings, hooks, skills,
 commands or agents: a hook in one would run outside the sandbox.
 
+The sandbox hides the folders onecli keeps keys in by default, and no
+other. With ONECLI_CREDENTIALS_DIR set, this run's key is in another
+folder, so --enforce is refused. A key an app keeps in a folder of its own
+can be read by an agent you start with --enforce, like your other files.
+
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while
 the run lives, other programs on this computer can use the session through

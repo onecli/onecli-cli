@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
@@ -111,6 +112,11 @@ type after '!', and what your own Claude Code settings leave open.
 Under --enforce, Claude cannot edit its own settings, hooks, skills,
 commands or agents: a hook in one would run outside the sandbox.
 
+The sandbox hides the folders onecli keeps keys in by default, and no
+other. With ONECLI_CREDENTIALS_DIR set, this run's key is in another
+folder, so --enforce is refused. A key an app keeps in a folder of its own
+can be read by an agent you start with --enforce, like your other files.
+
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while
 the run lives, other programs on this computer can use the session through
@@ -157,6 +163,9 @@ func (c *runOptions) run(ctx context.Context) error {
 	}
 	if err := checkGatewayFlag(c.Gateway); err != nil {
 		return err
+	}
+	if c.Enforce && config.CredentialsDirNamed() {
+		return errEnforceNamedFolder()
 	}
 
 	// Resolve the binary path early: fail fast before the API round-trip.
@@ -429,6 +438,21 @@ func (c *runOptions) run(ctx context.Context) error {
 		return fmt.Errorf("could not start %s: %w", c.Args[0], err)
 	}
 	return nil
+}
+
+// errEnforceNamedFolder is the refusal of --enforce for a run whose sign-in
+// is kept in the folder ONECLI_CREDENTIALS_DIR names. The sandbox hides the
+// folders keys are kept in by default and knows no other, so the agent
+// could read this run's key.
+//
+// A rule for the named folder is not the answer yet: every enforced run
+// writes the same profile file, so one that differed from run to run could
+// be replaced by another launch's before it is loaded.
+func errEnforceNamedFolder() error {
+	return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+		msg: "--enforce cannot be used with " + config.CredentialsDirVar +
+			": its sandbox hides the folders your keys are kept in by default, and would leave this one readable",
+		action: "unset " + config.CredentialsDirVar + " to run with your own sign-in, or run without --enforce"}
 }
 
 // writeGatewayCACert writes the combined CA bundle (system roots + gateway

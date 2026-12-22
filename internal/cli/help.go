@@ -251,6 +251,12 @@ Error codes, the "code" of a JSON error:
   ONECLI_HOME                the folder for agent.env (default ~/.config/onecli)
   ONECLI_PROFILE             the shell profile that reads agent.env
   ONECLI_ENV                 dev: keep keys and settings apart (~/.onecli/*-dev)
+  ONECLI_CREDENTIALS_DIR     another folder for the sign-in 'onecli login'
+                             stores (default ~/.onecli/credentials), as an
+                             absolute path, used for nothing else. For an
+                             app that signs in apart from your own sign-in:
+                             set on every command. Your default vault is not
+                             used with it (see 'onecli login --help')
   ONECLI_UPDATE              auto (default), notify or off: updates on their own
   ONECLI_SKILL               auto (default) or off: the OneCLI skill, kept in
                              the skills folder of each coding agent found here

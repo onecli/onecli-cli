@@ -77,8 +77,12 @@ func NewStore(dir string) *Store {
 	return &Store{dir: dir, writeFile: filelock.WriteFile}
 }
 
+// Dir is the credentials folder the store is over.
+func (s *Store) Dir() string { return s.dir }
+
 // Default returns the store over this machine's credentials folder,
-// ~/.onecli/credentials (credentials-dev with ONECLI_ENV=dev).
+// ~/.onecli/credentials (credentials-dev with ONECLI_ENV=dev), or the
+// folder ONECLI_CREDENTIALS_DIR names.
 func Default() (*Store, error) {
 	dir, err := config.CredentialsDir()
 	if err != nil {
