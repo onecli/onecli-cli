@@ -58,12 +58,10 @@ import (
 // launch-on-boot and run-on-next-shell surfaces closes the escape while
 // leaving normal work untouched.
 //
-// {{HOME}} is materialized by profileFor: Seatbelt performs no
-// $HOME expansion, so an unexpanded placeholder would load cleanly and
-// match nothing: the same silent-no-op shape as the docker.sock bug.
-// {{ONECLI}} is ~/.onecli, which can be a symlink of its own.
-//
-// {{HIDE}} is the rules for HiddenFolders, rendered by hideRules.
+// {{RUNS_LATER}} is the rules for runsLater, and {{HIDDEN}} those for
+// HiddenFolders. profileFor renders both with full paths: Seatbelt performs
+// no $HOME expansion, so an unexpanded one would load cleanly and match
+// nothing: the same silent-no-op shape as the docker.sock bug.
 //
 // {{PORT}} is the loopback forwarder's port, and scoping the allow to it
 // is load-bearing, not tidiness. Seatbelt's `(remote ip "localhost:*")`
@@ -93,19 +91,19 @@ const seatbeltProfileTemplate = `(version 1)
 (deny lsopen)
 (deny appleevent-send)
 
+; Mounts. The kernel dials for an NFS or SMB mount, past the deny above, and a
+; disk image mounted over ~/.config/git puts a file in it that no rule below
+; sees written. The disk daemon mounts for whoever asks it, so only hdiutil's
+; helper may, to create an image. What that mounts itself is denied.
+(deny file-mount)
+(deny file-read* file-write* (regex #"^/dev/nsmb"))
+(deny mach-lookup (require-all
+  (global-name "com.apple.DiskArbitration.diskarbitrationd")
+  (require-not (process-path "/System/Library/PrivateFrameworks/DiskImages.framework/Versions/A/Resources/diskimages-helper"))))
+
 ; Deferred egress: launchd runs these OUTSIDE the sandbox, at login/boot.
-(deny file-write* (subpath "{{HOME}}/Library/LaunchAgents"))
 (deny file-write* (subpath "/Library/LaunchAgents"))
 (deny file-write* (subpath "/Library/LaunchDaemons"))
-
-; Deferred egress: the user's next interactive shell is unsandboxed.
-(deny file-write*
-  (literal "{{HOME}}/.zshrc")
-  (literal "{{HOME}}/.zshenv")
-  (literal "{{HOME}}/.zprofile")
-  (literal "{{HOME}}/.bashrc")
-  (literal "{{HOME}}/.bash_profile")
-  (literal "{{HOME}}/.profile"))
 
 ; Deferred egress: a dropped binary on $PATH runs unsandboxed later.
 (deny file-write* (subpath "/usr/local/bin"))
@@ -134,25 +132,20 @@ const seatbeltProfileTemplate = `(version 1)
 ; The per-repo path stays open, and closing it needs a mechanism this
 ; profile doesn't have: most likely inspecting core.hooksPath at commit
 ; time rather than a filesystem rule.
-(deny file-write* (regex #"/\.git/hooks/"))
-(allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))
-(deny file-write* (literal "{{HOME}}/.gitconfig"))
-(deny file-write* (regex #"/\.config/git/config$"))
-
-; Self-protection: the sandbox profile and the Claude enforce settings
-; are what make the NEXT run enforced. A sandboxed process that rewrites
-; them disables enforcement on itself, so they are denied by name.
 ;
-; Scoped to those two artifacts rather than all of ~/.onecli: the
-; directory also holds config.json and credentials, which onecli's own
-; commands legitimately write. Denying the whole subpath broke
-; 'onecli config set' and 'onecli auth login' from inside an enforced
-; session, with a raw "operation not permitted": a real regression that
-; the audit's own probes missed because they only tested writes to a
-; made-up path under the directory, never the paths the product uses.
-; config.json stays readable: the agent's own onecli needs it.
-(deny file-write* (literal "{{ONECLI}}/enforce-wrap.sb"))
-(deny file-write* (literal "{{ONECLI}}/enforce-sandbox-settings.json"))
+; The same limit holds for moving a .git folder, adding a hook and moving
+; it back. That is denied below for the repo the agent starts in. It cannot
+; be for every repo: Seatbelt has one operation for renaming a folder and
+; for removing it, so the deny would break 'rm -rf' of any clone.
+(deny file-write* (regex #"/\.git/hooks/"))
+
+; Deferred egress: what runs, or is read for a command, outside this sandbox
+; later (runsLater). A write-deny matches a path too, so each is named where
+; it really is, and unlink, which is also a rename's source, is denied for
+; the symlinks and folders that lead there. 'mv ~/Library L', a new file in
+; L/LaunchAgents and 'mv L Library' put a LaunchAgent in place until it was.
+{{RUNS_LATER}}
+(allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))
 
 ; Credential staging: the payload an exfil attempt is after. Egress is
 ; already governed, but denying the read removes the reward for finding a
@@ -164,59 +157,116 @@ const seatbeltProfileTemplate = `(version 1)
 ; A read-deny matches a path, so it holds only while the folder stays at
 ; that path. 'mv ~/.onecli/credentials x && cat x/device-key' read the key
 ; until these rules also denied:
-;   - unlink, which is also a rename's source, of each hidden folder, what
-;     is in it, and every folder above it;
+;   - unlink of each hidden folder and every folder above it;
 ;   - a clone of a folder above one: clonefile copies a whole folder in one
 ;     call, and Seatbelt checks the folder it names, not what is inside.
+; Every other write in a hidden folder is denied as well: ~/.ssh/config and
+; ~/.aws/config can name a command that the next ssh or aws runs.
 ;
 ; The folders above are literals, not subpaths, so what else is in them can
 ; still be replaced: onecli writes ~/.onecli/agent.env by a fresh file and a
-; rename. Inside a hidden folder such a replace is refused. onecli loses
-; nothing by it: with the read denied, it cannot open its credentials here.
-{{HIDE}}
+; rename.
+{{HIDDEN}}
 `
 
-// profileFor renders the profile for a home directory. Exported through
-// Profile()/Materialize() so the audit and the enforced run share one
-// definition: two copies of a security policy is how the docker.sock
-// rule stayed broken while a text assertion passed.
+// runsLater are the files and folders in the home that something outside the
+// sandbox runs, or reads for a command to run, later: launchd at login, the
+// person's next shell, their next git command, and the next enforced run,
+// which the last two set up.
 //
-// Seatbelt matches the real path of a file, so a home or a ~/.onecli reached
-// through a symlink is written as the folder it points to: with the link's
-// own path every rule on it would load cleanly and match nothing.
-func profileFor(home string, forwarderPort uint16) string {
-	_, realHome := follow(home)
-	_, onecliDir := follow(filepath.Join(home, ".onecli"))
+// Those two are named, and not all of ~/.onecli: it also holds config.json,
+// which 'onecli config set' writes from inside an enforced session. A deny of
+// the whole folder broke that with a raw "operation not permitted", and the
+// audit's own probes missed it because they only wrote to a made-up path.
+var runsLater = []string{
+	"Library/LaunchAgents",
+	".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout",
+	".bash_profile", ".bash_login", ".profile", ".bashrc", ".bash_logout",
+	".gitconfig", ".config/git",
+	".onecli/enforce-wrap.sb", ".onecli/enforce-sandbox-settings.json",
+}
+
+// profileFor renders the profile for a home directory and the directory the
+// agent starts in. Exported through Profile()/Materialize() so the audit and
+// the enforced run share one definition: two copies of a security policy is
+// how the docker.sock rule stayed broken while a text assertion passed.
+func profileFor(home, dir string, forwarderPort uint16) string {
+	runLater := inHome(home, runsLater)
+	if hooks := gitHooks(dir); hooks != "" {
+		runLater = append(runLater, hooks)
+	}
+	later, laterKept := locate(runLater)
+	hidden, hiddenKept := locate(inHome(home, HiddenFolders()))
 	return strings.NewReplacer(
-		"{{HOME}}", profileEscaper.Replace(realHome),
-		"{{ONECLI}}", profileEscaper.Replace(onecliDir),
-		"{{HIDE}}", hideRules(home),
+		"{{RUNS_LATER}}", denyRule("file-write*", "subpath", later)+"\n"+
+			denyRule("file-write-unlink", "literal", laterKept),
+		"{{HIDDEN}}", denyRule("file-read* file-write*", "subpath", hidden)+"\n"+
+			denyRule("file-write-unlink file-clone", "literal", hiddenKept),
 		"{{PORT}}", strconv.Itoa(int(forwarderPort)),
 	).Replace(seatbeltProfileTemplate)
 }
 
-// hideRules renders the rules that keep HiddenFolders unreadable and in
-// place. The symlinks that lead to one stay in place too, so none can be
-// pointed elsewhere for the next run to follow.
-func hideRules(home string) string {
-	var hidden, fixed []string
-	for _, folder := range HiddenFolders() {
-		// Two spellings, for a home such as link/..: ssh opens the first, and
-		// onecli the second, where Join has dropped the link.
-		for _, path := range []string{home + "/" + folder, filepath.Join(home, folder)} {
-			links, real := follow(path)
-			hidden = append(hidden, real)
-			fixed = append(fixed, links...)
-			for _, place := range append(links, real) {
-				// Up to the root, which nothing can rename or clone.
-				for dir := filepath.Dir(place); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-					fixed = append(fixed, dir)
-				}
+// inHome is the paths of the named files and folders in the home. Each has
+// two spellings, for a home such as link/..: ssh opens the first, and onecli
+// the second, where Join has dropped the link.
+func inHome(home string, names []string) []string {
+	var paths []string
+	for _, name := range names {
+		paths = append(paths, home+"/"+name, filepath.Join(home, name))
+	}
+	return paths
+}
+
+// gitHooks is the hooks folder of the git repository dir is in, or "" outside
+// one. In a worktree or a submodule, .git is a file that names the git folder,
+// and a worktree's git folder names the one it shares, which has the hooks.
+func gitHooks(dir string) string {
+	// The shell may have come here through a link, and git looks above the
+	// folder that leads to.
+	_, dir = follow(dir)
+	git := filepath.Join(dir, ".git")
+	for _, err := os.Stat(git); err != nil; _, err = os.Stat(git) {
+		if dir == filepath.Dir(dir) {
+			return ""
+		}
+		dir = filepath.Dir(dir)
+		git = filepath.Join(dir, ".git")
+	}
+	if file, err := os.ReadFile(git); err == nil {
+		git = from(dir, strings.TrimPrefix(string(file), "gitdir: "))
+	}
+	if file, err := os.ReadFile(filepath.Join(git, "commondir")); err == nil {
+		git = from(git, string(file))
+	}
+	return git + "/hooks"
+}
+
+// from is the path a git file in dir names.
+func from(dir, path string) string {
+	path = strings.TrimRight(path, "\r\n")
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return dir + "/" + path
+}
+
+// locate returns where each path really is, and what has to stay in place for
+// it to be there: the symlinks on the way, so none can be pointed elsewhere,
+// and every folder above. Seatbelt matches the real path of a file, so a rule
+// on the path of a symlink would load cleanly and match nothing.
+func locate(paths []string) (real, kept []string) {
+	for _, path := range paths {
+		links, end := follow(path)
+		real = append(real, end)
+		kept = append(kept, links...)
+		for _, place := range append(links, end) {
+			// Up to the root, which nothing can rename or clone.
+			for dir := filepath.Dir(place); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+				kept = append(kept, dir)
 			}
 		}
 	}
-	return denyRule("file-read* file-write-unlink", "subpath", hidden) + "\n" +
-		denyRule("file-write-unlink file-clone", "literal", fixed)
+	return real, kept
 }
 
 // denyRule renders one deny of the operations on the paths, each named once.
@@ -278,7 +328,7 @@ func available() error {
 func launcherPath() string { return sandboxExecPath }
 
 // profile returns the rendered profile for the current user. Empty home
-// is not silently tolerated: an unrendered {{HOME}} would load cleanly
+// is not silently tolerated: rules on paths with no home would load cleanly
 // and match nothing, which is the silent-no-op failure this package
 // exists to avoid.
 func profile(forwarderPort uint16) string {
@@ -286,7 +336,8 @@ func profile(forwarderPort uint16) string {
 	if err != nil {
 		return ""
 	}
-	return profileFor(home, forwarderPort)
+	dir, _ := os.Getwd() // "" when it is gone, and that is in no repository
+	return profileFor(home, dir, forwarderPort)
 }
 
 // materialize writes the Seatbelt profile under ~/.onecli and returns its
@@ -300,7 +351,14 @@ func materialize(forwarderPort uint16) (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating profile dir: %w", err)
 	}
-	rendered := profileFor(home, forwarderPort)
+	// A folder that is missing, such as ~/.config, could be made elsewhere with
+	// a git config in it and moved into place. One that cannot be made here
+	// cannot be made by the agent either: it runs as the same person.
+	_, kept := locate(inHome(home, runsLater))
+	for _, folder := range kept {
+		_ = os.MkdirAll(folder, 0o700)
+	}
+	rendered := profile(forwarderPort)
 	path := filepath.Join(dir, "enforce-wrap.sb")
 	if existing, err := os.ReadFile(path); err == nil && string(existing) == rendered {
 		return path, nil

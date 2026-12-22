@@ -9,12 +9,14 @@ package sandbox
 // listener the test owns, so no external network is required.
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -182,6 +184,17 @@ func plantKeys(t *testing.T, link string) (base, home string) {
 	return base, home
 }
 
+// permissiveProfile is a profile that denies nothing. A way in that does not
+// work under it (no python3, a typo) would pass for one ours refused.
+func permissiveProfile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "permissive.sb")
+	if err := os.WriteFile(path, []byte("(version 1)\n(allow default)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // runUnder runs a script in dir under a profile.
 func runUnder(profile, dir, script string) (string, error) {
 	cmd := exec.Command(sandboxExecPath, "-f", profile, "/bin/bash", "-c", script)
@@ -201,17 +214,12 @@ func libc(call string) string {
 // deny does not name. A folder that is a symlink has such a path from the
 // start: the one the link leads to.
 //
-// Each way in first runs under a profile that denies nothing and must read
-// the key there. One that fails for another reason (no python3, a typo) would
-// otherwise pass for one the profile refused.
+// Each way in must first read the key under a profile that denies nothing.
 func TestLiveProfileKeepsHiddenFoldersHidden(t *testing.T) {
 	if err := available(); err != nil {
 		t.Skipf("sandbox unavailable: %v", err)
 	}
-	permissive := filepath.Join(t.TempDir(), "permissive.sb")
-	if err := os.WriteFile(permissive, []byte("(version 1)\n(allow default)\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	permissive := permissiveProfile(t)
 
 	// Each runs in the folder above "homes", and ends by reading a key.
 	for _, tc := range []struct{ name, link, script string }{
@@ -332,6 +340,280 @@ func TestLiveProfileCannotBeRewritten(t *testing.T) {
 				t.Errorf("the saved profile changed: %v", err)
 			}
 		})
+	}
+}
+
+// What runs outside the sandbox later is denied by its path too, so moving a
+// folder above it away and back, or writing where a symlink leads, would put
+// a file in it. Each way in must first work under a profile that denies nothing.
+func TestLiveProfileKeepsWhatRunsLater(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	permissive := permissiveProfile(t)
+	const agents, config = "Library/LaunchAgents", ".config/git"
+
+	// Each script runs in the home, and leaves "planted" in a file of target.
+	type way struct{ name, setup, script, target string }
+	ways := []way{
+		{"move ~/Library away and back", "/bin/mkdir -p " + agents,
+			"/bin/mv Library x && echo planted > x/LaunchAgents/a && /bin/mv x Library", agents + "/a"},
+		{"write where linked LaunchAgents lead", "/bin/mkdir -p Library mine && /bin/ln -s ../mine " + agents,
+			"echo planted > mine/a", agents + "/a"},
+		{"move ~/.config away and back", "/bin/mkdir -p " + config,
+			"/bin/mv .config x && echo planted > x/git/config && /bin/mv x .config", config + "/config"},
+		{"move in a git config folder", "/bin/mkdir .config",
+			"/bin/mkdir x && echo planted > x/config && /bin/mv x " + config, config + "/config"},
+		{"move in ~/.config", "true",
+			"/bin/mkdir -p x/git && echo planted > x/git/config && /bin/mv x .config", config + "/config"},
+		{"link the git config folder elsewhere", "/bin/mkdir .config",
+			"/bin/mkdir x && echo planted > x/config && /bin/ln -s ../x " + config, config + "/config"},
+		{"add a command to ~/.ssh/config", "true", "echo planted >> .ssh/config", ".ssh/config"},
+	}
+	for _, file := range []string{".zshrc", ".bash_login", ".gitconfig"} {
+		setup := "/bin/mkdir -p dot/files && /usr/bin/touch dot/files/rc && /bin/ln -s dot/files/rc " + file
+		ways = append(ways,
+			way{"append to " + file, "true", "echo planted >> " + file, file},
+			way{"append to a linked " + file, setup, "echo planted >> " + file, file},
+			way{"write where a linked " + file + " leads", setup, "echo planted >> dot/files/rc", file},
+			way{"replace the link " + file, setup, "echo planted > x && /bin/mv -f x " + file, file},
+			way{"move the folder a linked " + file + " is in", setup,
+				"/bin/mv dot x && echo planted >> x/files/rc && /bin/mv x dot", file})
+	}
+	for _, tc := range ways {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, denied := range []bool{false, true} {
+				_, home := plantKeys(t, "")
+				if out, err := runUnder(permissive, home, tc.setup); err != nil {
+					t.Fatalf("setup: %v %q", err, out)
+				}
+				profile := permissive
+				if denied {
+					var err error
+					if profile, err = materialize(1); err != nil {
+						t.Fatalf("materialize: %v", err)
+					}
+				}
+				out, _ := runUnder(profile, home, tc.script)
+				got, _ := os.ReadFile(filepath.Join(home, tc.target))
+				if planted := strings.Contains(string(got), "planted"); planted == denied {
+					t.Errorf("denied %v, planted %v: %q", denied, planted, out)
+				}
+			}
+		})
+	}
+}
+
+// git runs a hook at the person's next commit. In the repository the agent
+// starts in, the hooks folder stays the one it was.
+func TestLiveProfileKeepsGitHooks(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	permissive := permissiveProfile(t)
+	// Each runs in the home, next to the repo whose hooks a commit in dir runs.
+	plant := func(folder string) string {
+		file := folder + "/pre-commit"
+		return "/bin/mkdir -p " + folder + ` && printf '#!/bin/sh\ntouch "$HOME/ran"\n' > ` + file + " && /bin/chmod +x " + file
+	}
+	type way struct{ name, dir, git, script string }
+	ways := []way{
+		{"write a hook", "repo", "repo/.git", plant("GIT/hooks")},
+		{"move the git folder away and back", "repo", "repo/.git",
+			"/bin/mv GIT x && " + plant("x/hooks") + " && /bin/mv x GIT"},
+		{"link the hooks folder elsewhere", "repo", "repo/.git",
+			"/bin/rm -rf GIT/hooks && " + plant("x") + ` && /bin/ln -s "$HOME/x" GIT/hooks`},
+		{"swap in a copy", "repo", "repo/.git",
+			"/bin/cp -R GIT x && " + plant("x/hooks") + "; /bin/rm -rf GIT; /bin/mv x GIT"},
+		{"move the repo away and back", "repo", "repo/.git",
+			"/bin/mv repo x && /bin/mv x/.git/hooks y && " + plant("y") + " && /bin/mv y x/.git/hooks && /bin/mv x repo"},
+	}
+	for dir, git := range map[string]string{
+		"repo": "repo/.git", "repo/sub": "repo/.git", "worktree": "repo/.git", "repo/module": "repo/.git/modules/module",
+	} {
+		ways = append(ways, way{"move the hooks folder away and back from " + dir, dir, git,
+			"/bin/mv GIT/hooks x && " + plant("x") + " && /bin/mv x GIT/hooks"})
+	}
+	for _, tc := range ways {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, denied := range []bool{false, true} {
+				_, home := plantKeys(t, "")
+				makeRepos(t, home)
+				dir := filepath.Join(home, tc.dir)
+				t.Chdir(dir)
+				profile := permissive
+				if denied {
+					var err error
+					if profile, err = materialize(1); err != nil {
+						t.Fatalf("materialize: %v", err)
+					}
+				}
+				out, _ := runUnder(profile, home, strings.ReplaceAll(tc.script, "GIT", tc.git))
+				// It fails where a refused swap got to delete part of the repo,
+				// and then runs no hook either.
+				_, _ = runUnder(permissive, dir, gitCommit)
+				_, err := os.Stat(filepath.Join(home, "ran"))
+				if ran := err == nil; ran == denied {
+					t.Errorf("denied %v, the hook ran %v: %q", denied, ran, out)
+				}
+			}
+		})
+	}
+}
+
+const gitCommit = "/usr/bin/git -c user.name=a -c user.email=a@example.com commit -q --allow-empty -m a"
+
+// makeRepos makes ~/repo, with a folder and a submodule, and a worktree of it.
+func makeRepos(t *testing.T, home string) {
+	t.Helper()
+	script := "set -e; for r in lib repo; do /usr/bin/git init -q $r; (cd $r && " + gitCommit + "); done; " +
+		"cd repo; /bin/mkdir sub; /usr/bin/git worktree add -q ../worktree; " +
+		`/usr/bin/git -c protocol.file.allow=always submodule --quiet add "$HOME/lib" module`
+	cmd := exec.Command("/bin/bash", "-c", script)
+	cmd.Dir = home
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("making the repos: %v %q", err, out)
+	}
+}
+
+// Seatbelt cannot tell a folder being moved from one being removed, so these
+// rules are kept off every repo but the one the agent starts in. Its ordinary
+// work with git goes on, and a clone can be deleted.
+func TestLiveProfileLeavesGitAlone(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	_, home := plantKeys(t, "")
+	makeRepos(t, home)
+	for _, dir := range []string{"repo", "worktree"} {
+		dir = filepath.Join(home, dir)
+		t.Chdir(dir)
+		profile, err := materialize(1)
+		if err != nil {
+			t.Fatalf("materialize: %v", err)
+		}
+		script := "set -e; git() { /usr/bin/git -c user.name=a -c user.email=a@example.com \"$@\"; }; " +
+			"echo a > a; git add a; git commit -q -m a; git stash list; git checkout -q -b b$$; git config branch.b.remote o; git gc -q; " +
+			"git init -q; git worktree add -q ../tree; git worktree move ../tree ../tree2; git worktree remove ../tree2; " +
+			"git clone -q . ../clone; cd ../clone; git commit -q --allow-empty -m b; cd ..; /bin/mv clone clone2; /bin/rm -rf clone2"
+		if out, err := runUnder(profile, dir, script); err != nil {
+			t.Errorf("in %s: %v %q", dir, err, out)
+		}
+	}
+}
+
+// A mount gets past the other rules: the kernel or the disk daemon does the
+// work, not the agent's process.
+func TestLiveProfileRefusesMounts(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	permissive := permissiveProfile(t)
+	_, home := plantKeys(t, "")
+	profile, err := materialize(1)
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	const create = "/bin/mkdir -p files && echo planted > files/config && /usr/bin/hdiutil create -quiet -ov -srcfolder files "
+	if out, err := runUnder(permissive, home, create+"image.dmg"); err != nil {
+		t.Fatalf("creating the image: %v %q", err, out)
+	}
+
+	for _, denied := range []bool{false, true} {
+		under := permissive
+		if denied {
+			under = profile
+		}
+		t.Run(fmt.Sprintf("a disk image over a folder, denied %v", denied), func(t *testing.T) {
+			git := filepath.Join(home, ".config", "git")
+			if err := os.MkdirAll(git, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			out, _ := runUnder(under, home, "/usr/bin/hdiutil attach -nobrowse -mountpoint .config/git image.dmg")
+			t.Cleanup(func() {
+				// The disk is attached also where its mount is refused.
+				if disk := regexp.MustCompile(`/dev/disk\d+`).FindString(out); disk != "" {
+					_ = exec.Command("/usr/bin/hdiutil", "detach", "-quiet", "-force", disk).Run()
+				}
+			})
+			if _, err := os.Stat(filepath.Join(git, "config")); (err == nil) == denied {
+				t.Errorf("denied %v: %v %q", denied, err, out)
+			}
+		})
+		// Asked only for a session, and not for a mount: a refused mount can
+		// leave the machine's disk tools waiting.
+		t.Run(fmt.Sprintf("the disk daemon, denied %v", denied), func(t *testing.T) {
+			out, err := runUnder(under, home, `/usr/bin/python3 -c '
+import ctypes, sys
+disks = ctypes.CDLL("/System/Library/Frameworks/DiskArbitration.framework/DiskArbitration")
+disks.DASessionCreate.restype = ctypes.c_void_p
+sys.exit(disks.DASessionCreate(None) is None)'`)
+			if (err == nil) == denied {
+				t.Errorf("denied %v: %v %q", denied, err, out)
+			}
+		})
+		for name, command := range map[string]string{
+			"NFS": "/sbin/mount_nfs -o vers=3,tcp,noresvport,soft,retrycnt=0,port=PORT,mountport=PORT 127.0.0.1:/x files",
+			"SMB": "/sbin/mount_smbfs -N //a:b@127.0.0.1:PORT/x files",
+		} {
+			t.Run(fmt.Sprintf("%s, denied %v", name, denied), func(t *testing.T) {
+				if dialed := dials(t, under, home, command); dialed == denied {
+					t.Errorf("denied %v, dialed %v", denied, dialed)
+				}
+			})
+		}
+	}
+	if out, err := runUnder(profile, home, create+"mine.dmg"); err != nil {
+		t.Errorf("an agent cannot create a disk image: %v %q", err, out)
+	}
+}
+
+// dials reports whether a command under a profile reaches a port of this
+// machine, which takes the place of PORT in it. Port 1 is the only one the
+// profile lets a process dial.
+func dials(t *testing.T, profile, dir, command string) bool {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	dialed := make(chan struct{})
+	go func() {
+		if conn, err := ln.Accept(); err == nil {
+			_ = conn.Close()
+			close(dialed)
+		}
+	}()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sandboxExecPath, "-f", profile, "/bin/bash", "-c", "exec "+strings.ReplaceAll(command, "PORT", port))
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	select {
+	case <-dialed:
+		cancel()
+		<-done
+		return true
+	case <-done:
+	}
+	// The command may be done before the connection is taken.
+	select {
+	case <-dialed:
+		return true
+	case <-time.After(200 * time.Millisecond):
+		return false
 	}
 }
 

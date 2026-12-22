@@ -21,7 +21,7 @@ func TestProfileShape(t *testing.T) {
 	// The distinction is not academic: the
 	// docker.sock rule below passed a text assertion for its entire life
 	// while matching nothing at runtime.
-	profile := profileFor("/Users/probe", 4242)
+	profile := profileFor("/Users/probe", "", 4242)
 	for _, want := range []string{
 		"(deny network-outbound)",
 		// Scoped to the forwarder's PORT, not "localhost:*". Seatbelt's
@@ -42,19 +42,39 @@ func TestProfileShape(t *testing.T) {
 		// Deferred egress: surfaces where a sandboxed write is executed
 		// LATER by an unsandboxed process. All were reachable until these
 		// rules existed, so the profile was never network-only in effect.
-		`(deny file-write* (subpath "/Users/probe/Library/LaunchAgents"))`,
-		`(literal "/Users/probe/.zshrc")`,
 		`(deny file-write* (subpath "/usr/local/bin"))`,
 		// Scoped to the enforcement artifacts, NOT all of ~/.onecli: the
-		// directory also holds config.json and credentials that onecli's
-		// own commands write, and a broad deny bricked `onecli config set`
-		// inside an enforced session.
-		`(deny file-write* (literal "/Users/probe/.onecli/enforce-wrap.sb"))`,
-		`(deny file-write* (literal "/Users/probe/.onecli/enforce-sandbox-settings.json"))`,
+		// directory also holds config.json that onecli's own commands write,
+		// and a broad deny bricked `onecli config set` inside an enforced
+		// session.
+		`(deny file-write*
+  (subpath "/Users/probe/.bash_login")
+  (subpath "/Users/probe/.bash_logout")
+  (subpath "/Users/probe/.bash_profile")
+  (subpath "/Users/probe/.bashrc")
+  (subpath "/Users/probe/.config/git")
+  (subpath "/Users/probe/.gitconfig")
+  (subpath "/Users/probe/.onecli/enforce-sandbox-settings.json")
+  (subpath "/Users/probe/.onecli/enforce-wrap.sb")
+  (subpath "/Users/probe/.profile")
+  (subpath "/Users/probe/.zlogin")
+  (subpath "/Users/probe/.zlogout")
+  (subpath "/Users/probe/.zprofile")
+  (subpath "/Users/probe/.zshenv")
+  (subpath "/Users/probe/.zshrc")
+  (subpath "/Users/probe/Library/LaunchAgents"))`,
+		// Moving a folder above one away, and back with a file in it, would
+		// write it all the same.
+		`(deny file-write-unlink
+  (literal "/Users")
+  (literal "/Users/probe")
+  (literal "/Users/probe/.config")
+  (literal "/Users/probe/.onecli")
+  (literal "/Users/probe/Library"))`,
 		// SSH and AWS keys, the person's OneCLI key and their sign-in's
-		// session tokens: not readable, and not movable to a path where they
-		// would be.
-		`(deny file-read* file-write-unlink
+		// session tokens: not readable, not movable to a path where they
+		// would be, and no command added that the next ssh or aws runs.
+		`(deny file-read* file-write*
   (subpath "/Users/probe/.aws")
   (subpath "/Users/probe/.onecli/credentials")
   (subpath "/Users/probe/.onecli/credentials-dev")
@@ -114,14 +134,18 @@ func TestProfileHasNoBackticks(t *testing.T) {
 // it `git clone` fails), and reordering would silently disable it while
 // still loading cleanly.
 func TestSampleCarveOutFollowsDeny(t *testing.T) {
-	profile := profileFor("/Users/probe", 4242)
+	profile := profileFor("/Users/probe", "", 4242)
 	deny := strings.Index(profile, `(deny file-write* (regex #"/\.git/hooks/"))`)
 	allow := strings.Index(profile, `(allow file-write* (regex #"/\.git/hooks/[^/]*\.sample$"))`)
-	if deny < 0 || allow < 0 {
-		t.Fatalf("git hook rules not found (deny=%d allow=%d)", deny, allow)
+	hidden := strings.Index(profile, "(deny file-read* file-write*\n")
+	if deny < 0 || allow < 0 || hidden < 0 {
+		t.Fatalf("rules not found (deny=%d allow=%d hidden=%d)", deny, allow, hidden)
 	}
 	if allow < deny {
 		t.Error("the .sample allow must come AFTER the hooks deny, or git clone breaks")
+	}
+	if hidden < allow {
+		t.Error("the .sample allow must come BEFORE the hidden folders, or it opens a file in one")
 	}
 }
 
@@ -137,7 +161,11 @@ func TestMaterializeWritesRenderedProfile(t *testing.T) {
 		t.Fatalf("reading profile: %v", err)
 	}
 	home, _ := os.UserHomeDir()
-	if string(data) != profileFor(home, 4242) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != profileFor(home, dir, 4242) {
 		t.Error("written profile differs from the rendered template")
 	}
 	// The template must be MATERIALIZED: Seatbelt does no $HOME expansion,
@@ -177,7 +205,7 @@ func TestProfileUsesTheRealPathOfASymlinkedHome(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	got := profileFor(link, 1)
+	got := profileFor(link, "", 1)
 	if !strings.Contains(got, `(subpath "`+target+`/.onecli/credentials")`) || strings.Contains(got, link+"/") {
 		t.Fatalf("the profile names the link, not the folder:\n%s", got)
 	}
@@ -205,12 +233,12 @@ func TestProfileFollowsALinkBeforeDotDot(t *testing.T) {
 	if err := os.Symlink("../links/link/../keys/aws", filepath.Join(base, "home", ".aws")); err != nil {
 		t.Fatal(err)
 	}
-	got := profileFor(link+"/..", 1)
+	got := profileFor(link+"/..", "", 1)
 	for _, want := range []string{
 		`(subpath "` + base + `/home/.ssh")`,
 		`(subpath "` + base + `/home/keys/aws")`,
 		`(subpath "` + base + `/links/.onecli/credentials")`,
-		`(deny file-write* (literal "` + base + `/links/.onecli/enforce-wrap.sb"))`,
+		`(subpath "` + base + `/links/.onecli/enforce-wrap.sb")`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile missing %q", want)
@@ -235,7 +263,7 @@ func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got := profileFor(home, 1)
+	got := profileFor(home, "", 1)
 	for _, want := range []string{
 		`(subpath "` + target + `/credentials-dev")`,
 		`(literal "` + home + `/.onecli")`,
@@ -244,6 +272,57 @@ func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile missing %q", want)
+		}
+	}
+}
+
+// git reads a hook from the folder of the repository, wherever in it the agent
+// starts, and .git is a file in a worktree and in a submodule.
+func TestGitHooks(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		"repo/.git/HEAD":                      "",
+		"repo/a/b/file":                       "",
+		"repo/.git/worktrees/wt/commondir":    "../..\n",
+		"repo/.git/modules/sub/HEAD":          "",
+		"repo/sub/.git":                       "gitdir: ../.git/modules/sub\n",
+		"wt/.git":                             "gitdir: " + base + "/repo/.git/worktrees/wt\n",
+		"bare/.git":                           "gitdir: ./.bare\n",
+		"bare/.bare/worktrees/main/commondir": "../..\n",
+		"bare/main/.git":                      "gitdir: ../.bare/worktrees/main\n",
+		"none/file":                           "",
+	} {
+		path = filepath.Join(base, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("repo/a", filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]string{
+		"link/b":    "repo/.git/hooks",
+		"repo":      "repo/.git/hooks",
+		"repo/a/b":  "repo/.git/hooks",
+		"repo/.git": "repo/.git/hooks",
+		"repo/sub":  "repo/.git/modules/sub/hooks",
+		"wt":        "repo/.git/hooks",
+		"bare":      "bare/.bare/hooks",
+		"bare/main": "bare/.bare/hooks",
+	} {
+		if got := filepath.Clean(gitHooks(filepath.Join(base, dir))); got != filepath.Join(base, want) {
+			t.Errorf("in %s: %s, want %s", dir, got, want)
+		}
+	}
+	for _, dir := range []string{filepath.Join(base, "none"), ""} {
+		if got := gitHooks(dir); got != "" {
+			t.Errorf("in %q, which is in no repository: %s", dir, got)
 		}
 	}
 }
