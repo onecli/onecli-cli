@@ -167,10 +167,12 @@ func TestApprovalsWaitPrintsTheAnswer(t *testing.T) {
 		{"a refusal of OneCLI's own", textAnswer(403, `{"error":"approval_no_longer_valid"}`),
 			`{"error":"approval_no_longer_valid"}`,
 			"onecli: the call was approved and sent. Its answer has status 403\n"},
-		{"a body too large to keep", map[string]any{"status": 200, "headers": map[string]string{},
+		// Larger than 1 MiB, or the organization's kept calls were at their
+		// size limit: the answer does not say which, so the line names both.
+		{"a body that was not kept", map[string]any{"status": 200, "headers": map[string]string{},
 			"body": "", "bodyEncoding": "utf8", "bodyKept": false}, "",
 			"onecli: the call was approved and sent. Its answer has status 200\n" +
-				"onecli: the answer's body was larger than 1 MiB and was not kept: only its status and headers are (--json)\n"},
+				"onecli: the answer's body was not kept: it was larger than 1 MiB, or your organization's kept calls were at their size limit. --json gives what was kept\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := approvalHarness(t)

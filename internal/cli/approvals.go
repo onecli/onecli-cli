@@ -330,7 +330,7 @@ func (o *approvalWaitOptions) run(ctx context.Context, id string) error {
 	}
 	p.Stderr("onecli: the call was approved and sent. Its answer has status " + strconv.Itoa(call.Answer.Status))
 	if !call.Answer.BodyKept {
-		p.Stderr("onecli: the answer's body was larger than 1 MiB and was not kept: only its status and headers are (--json)")
+		p.Stderr("onecli: the answer's body was not kept: it was larger than 1 MiB, or your organization's kept calls were at their size limit. --json gives what was kept")
 	}
 	_, err = f.Streams.Out.Write(body)
 	return err

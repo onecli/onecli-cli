@@ -1500,6 +1500,8 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		// An outcome is told once, and a larger answer has its own way in.
 		"The same call sent again is told the same outcomes as answers, once\n  each: after that it is a new call and a new approval.",
 		"To read a larger one, send the call\n  with the header `X-OneCLI-Keep: false`: it is not kept, it waits on its\n  open connection the same way, and its answer comes back whole.",
+		// An organization's kept calls have a size limit, and nothing fails at it.
+		"Your organization's kept calls also share one size limit. Past it, a\n  call waits on its open connection the same way, and an answer is kept\n  without its body (`approval_answer_too_large`).",
 		"`too_many_pending_approvals` (429) means 50 calls of your session\n  already wait for approval, so this one was not kept and not sent.",
 	} {
 		if !strings.Contains(string(data), want) {

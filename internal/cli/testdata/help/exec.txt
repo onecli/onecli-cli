@@ -38,7 +38,8 @@ exited 0, 'onecli approvals' lists what waits.
 A call that cannot be kept (a body over 1 MiB, git, a model provider, an
 answer that carries a secret, Postgres) is held on its open connection
 instead: while the command runs, onecli says on stderr each call the
-gateway holds.
+gateway holds. A call is held the same way while your organization's kept
+calls are at their size limit.
 
 On your person's own computer onecli opens the page in the browser too.
 'onecli config set browser off' (or ONECLI_BROWSER=off) stops the opening:

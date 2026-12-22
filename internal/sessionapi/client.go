@@ -387,7 +387,9 @@ type Answer struct {
 	Headers      map[string]string `json:"headers"`
 	Body         string            `json:"body"`
 	BodyEncoding string            `json:"bodyEncoding"`
-	// BodyKept is false for an answer too large to keep: Body is then "".
+	// BodyKept is false when the answer's body was not kept: Body is then "".
+	// It was larger than 1 MiB, or the organization's kept calls were at
+	// their size limit, and then Headers is empty too.
 	BodyKept bool `json:"bodyKept"`
 }
 

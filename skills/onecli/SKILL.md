@@ -170,9 +170,10 @@ onecli disconnect                 # end the session when you are done
   and nothing was sent. `approval_result_unknown` (403): approved and
   sent, and no answer came back. It may have run: check before you send
   it again. `approval_answer_too_large` (403): approved and sent, and the
-  service answered with the error's `status`, but its answer was over
-  1 MiB and was not kept. The call ran: if it changed anything, do not
-  send it again. Read what you need with a smaller request, or send the
+  service answered with the error's `status`, but the answer's body was
+  not kept: it was over 1 MiB, or your organization's kept calls were at
+  their size limit. The call ran: if it changed anything, do not send it
+  again. Read what you need with a smaller request, or send the
   read with the header `X-OneCLI-Keep: false`.
   A call you cancelled or replaced is a new call when sent again.
   `approval_cancelled` (403) answers only a call that was cancelled just
@@ -196,6 +197,9 @@ onecli disconnect                 # end the session when you are done
 - A kept answer holds up to 1 MiB. To read a larger one, send the call
   with the header `X-OneCLI-Keep: false`: it is not kept, it waits on its
   open connection the same way, and its answer comes back whole.
+- Your organization's kept calls also share one size limit. Past it, a
+  call waits on its open connection the same way, and an answer is kept
+  without its body (`approval_answer_too_large`).
 - Your person answers on a page of its own: the `url` of
   `approval_pending`, which is the `approve_url` that `onecli status` and
   `onecli approvals` print, and `onecli check` too when it answers
