@@ -17,9 +17,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
+	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
@@ -111,6 +111,11 @@ type after '!', and what your own Claude Code settings leave open.
 Under --enforce, Claude cannot edit its own settings, hooks, skills,
 commands or agents: a hook in one would run outside the sandbox.
 
+The sandbox hides the folders onecli keeps keys in by default, and no
+other. With ONECLI_CREDENTIALS_DIR set, this run's key is in another
+folder, so --enforce is refused. A key an app keeps in a folder of its own
+can be read by an agent you start with --enforce, like your other files.
+
 The sandbox walls the agent in. It does not wall others out: with
 --enforce the agent's way out is a local port with no password, so while
 the run lives, other programs on this computer can use the session through
@@ -157,6 +162,9 @@ func (c *runOptions) run(ctx context.Context) error {
 	}
 	if err := checkGatewayFlag(c.Gateway); err != nil {
 		return err
+	}
+	if c.Enforce && config.CredentialsDirNamed() {
+		return errEnforceNamedFolder()
 	}
 
 	// Resolve the binary path early: fail fast before the API round-trip.
@@ -365,7 +373,7 @@ func (c *runOptions) run(ctx context.Context) error {
 			if f.SignIn().APIKey != "" {
 				stubs, _ = f.ownerClient()
 			}
-			maybeCreateCodexAuthStub(ctx, out, stubs)
+			ensureCodexAuthStub(ctx, out, stubs)
 		}
 		if agentFramework == "jcode" {
 			maybeCreateJcodeAuthStub(out, env)
@@ -429,6 +437,21 @@ func (c *runOptions) run(ctx context.Context) error {
 		return fmt.Errorf("could not start %s: %w", c.Args[0], err)
 	}
 	return nil
+}
+
+// errEnforceNamedFolder is the refusal of --enforce for a run whose sign-in
+// is kept in the folder ONECLI_CREDENTIALS_DIR names. The sandbox hides the
+// folders keys are kept in by default and knows no other, so the agent
+// could read this run's key.
+//
+// A rule for the named folder is not the answer yet: every enforced run
+// writes the same profile file, so one that differed from run to run could
+// be replaced by another launch's before it is loaded.
+func errEnforceNamedFolder() error {
+	return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+		msg: "--enforce cannot be used with " + config.CredentialsDirVar +
+			": its sandbox hides the folders your keys are kept in by default, and would leave this one readable",
+		action: "unset " + config.CredentialsDirVar + " to run with your own sign-in, or run without --enforce"}
 }
 
 // writeGatewayCACert writes the combined CA bundle (system roots + gateway
@@ -816,59 +839,6 @@ func agentSkillDir(cmd string) (agentSpec, bool) {
 		}
 	}
 	return agentSpec{}, false
-}
-
-// codexAuthStub builds the auth.json stub written to ~/.codex/auth.json when the
-// file does not exist. The id_token is a structurally valid JWT with email and
-// plan_type claims so Codex's local validation passes. last_refresh is stamped
-// with the current time so Codex does not treat the onecli-managed tokens as
-// stale and try to self-refresh them; real credentials are injected at the
-// gateway proxy level.
-func codexAuthStub() string {
-	return fmt.Sprintf(`{
-  "auth_mode": "chatgpt",
-  "OPENAI_API_KEY": null,
-  "tokens": {
-    "id_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJvbmVjbGktbWFuYWdlZCIsImVtYWlsIjoib25lY2xpQG9uZWNsaS5zaCIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzM1Njg5NjAwLCJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJmcmVlIiwiY2hhdGdwdF91c2VyX2lkIjoib25lY2xpLW1hbmFnZWQiLCJjaGF0Z3B0X2FjY291bnRfaWQiOiJvbmVjbGktbWFuYWdlZCJ9fQ.b25lY2xpLW1hbmFnZWQtc2lnbmF0dXJl",
-    "access_token": %[1]q,
-    "refresh_token": %[1]q,
-    "account_id": %[1]q
-  },
-  "last_refresh": %[2]q
-}
-`, gatewayManagedToken, time.Now().UTC().Format(time.RFC3339))
-}
-
-// maybeCreateCodexAuthStub creates ~/.codex/auth.json with onecli-managed
-// placeholder values if the file does not already exist. Fetches the latest
-// stub from the API. With no client (nil), or when the call fails, it
-// falls back to the embedded constant.
-func maybeCreateCodexAuthStub(ctx context.Context, out *output.Printer, client *api.Client) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-	authPath := filepath.Join(home, ".codex", "auth.json")
-	if _, err := os.Stat(authPath); err == nil {
-		return
-	}
-
-	content := codexAuthStub()
-	if client != nil {
-		if stub, err := client.GetCredentialStub(ctx, "codex"); err == nil && stub.Content != "" {
-			content = stub.Content
-		}
-	}
-
-	if err := os.MkdirAll(filepath.Dir(authPath), 0o750); err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not create .codex directory: %v", err))
-		return
-	}
-	if err := os.WriteFile(authPath, []byte(content), 0o600); err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not write codex auth stub: %v", err))
-		return
-	}
-	out.Stderr("onecli: created ~/.codex/auth.json stub for gateway auth.")
 }
 
 // maybeInjectNativeProxyConfig writes proxy_url into a TOML config file for

@@ -265,6 +265,14 @@ func waitAction(retryAfter int, fallback string) string {
 	return fallback
 }
 
+// credentialsDirFail is the failure of a command that needs the folder
+// ONECLI_CREDENTIALS_DIR names and cannot use it (config.ErrCredentialsDir).
+// Signing in is not the next step: it could not store a key there either.
+func credentialsDirFail(err error) *cliError {
+	return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error, cause: err, msg: err.Error(),
+		action: "set " + config.CredentialsDirVar + " to the absolute path of a folder you can write to, or unset it to use your own sign-in"}
+}
+
 // report writes err to stderr and returns the exit code to end with.
 func (f *Factory) report(ctx context.Context, err error) int {
 	if err == nil {
@@ -284,6 +292,8 @@ func (f *Factory) report(ctx context.Context, err error) int {
 			ce = sessionAnswerFail(e)
 		} else if e, ok := errors.AsType[*api.APIError](err); ok {
 			ce = answerFail(e.StatusCode, e.Message, e.RetryAfter, actionSignIn)
+		} else if errors.Is(err, config.ErrCredentialsDir) {
+			ce = credentialsDirFail(err)
 		}
 		if ce != nil {
 			// Keep the context the error was wrapped in.

@@ -2,12 +2,14 @@ package cli
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/auth"
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 // The one rule for which credential a command uses, for every mix of
@@ -206,5 +208,74 @@ func TestADeadKeysNextStepIsByWhereItCameFrom(t *testing.T) {
 	e = h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "vaults", "list")
 	if !strings.Contains(e.Action, "onecli login") || strings.Contains(e.Action, config.AuthKeyVar) {
 		t.Fatalf("a refused API key beside %s: action = %q", config.AuthKeyVar, e.Action)
+	}
+}
+
+// A folder ONECLI_CREDENTIALS_DIR names and no sign-in can be kept in is
+// said as that by every command that needs the sign-in, before any call.
+// "Not signed in" would send the person to sign in, which cannot store a
+// key there either.
+func TestABadCredentialsFolderIsSaidByWhatNeedsIt(t *testing.T) {
+	sessionHome(t)
+	file := filepath.Join(t.TempDir(), "file")
+	writeFile(t, file, "")
+	for _, tc := range []struct{ name, dir, want string }{
+		{"a relative path", filepath.Join("some", "folder"), "it must be an absolute path"},
+		{"under a file", filepath.Join(file, "onecli"), file},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			t.Setenv(config.CredentialsDirVar, tc.dir)
+			refused := func(args ...string) {
+				t.Helper()
+				e := h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+				if !strings.Contains(e.Error, config.CredentialsDirVar) || !strings.Contains(e.Error, tc.want) ||
+					!strings.Contains(e.Action, "set "+config.CredentialsDirVar) {
+					t.Errorf("%v: error = %+v", args, e)
+				}
+			}
+			for _, args := range [][]string{
+				{"status"}, {"check", "GET", "https://api.github.com/user"}, {"services"}, {"connect"}, {"exec", "--", "true"}, {"run", "--", "sh"},
+				{"login", "--no-open"}, {"logout"}, {"whoami"}, {"signup", "--computer", "agent"}, {"wait"},
+				{"sessions", "list"}, {"vaults", "list"},
+			} {
+				refused(args...)
+			}
+			for _, args := range [][]string{{"help", "environment"}, {"version"}, {"config", "get", "api-host"}} {
+				h.ok(args...)
+			}
+			// A key in the environment is the whole sign-in, but the session
+			// it starts for a command is kept in the folder.
+			h.authKey = testAuthKey
+			refused("exec", "--", "true")
+			if calls := h.api.allCalls(); len(calls) != 0 {
+				t.Errorf("a refused command called the API: %+v", calls)
+			}
+		})
+	}
+}
+
+// An agent gets the variable from the app that started it, and may run
+// where that folder cannot be made (a container, say). A command that is
+// given a session needs no sign-in, so the folder does not stop it. One
+// that asks for the sign-in with --vault does need it.
+func TestABadCredentialsFolderDoesNotStopAGivenSession(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	file := filepath.Join(t.TempDir(), "file")
+	writeFile(t, file, "")
+	t.Setenv(config.CredentialsDirVar, filepath.Join(file, "onecli"))
+	h.in = testToken + "\n"
+	h.ok("connect", "--token", "-", "--dry-run")
+	t.Setenv(sessionenv.TokenVar, testToken)
+	for _, args := range [][]string{
+		{"connect", "--from-env", "--dry-run"}, {"status"}, {"services"}, {"exec", "--", "true"}, {"run", "--dry-run", "--", "sh"},
+	} {
+		h.ok(args...)
+	}
+	for _, args := range [][]string{{"exec", "--vault", "Team", "--", "true"}, {"run", "--vault", "Team", "--", "sh"}} {
+		if e := h.fails(exitcode.CodeValidation, exitcode.Error, args...); !strings.Contains(e.Error, config.CredentialsDirVar) {
+			t.Errorf("%v: error = %+v", args, e)
+		}
 	}
 }

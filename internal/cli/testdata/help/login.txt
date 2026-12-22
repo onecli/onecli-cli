@@ -9,6 +9,14 @@ It is stored in ~/.onecli/credentials (device-key, mode 0600), with the
 device's id (device). ONECLI_AUTH_KEY or ONECLI_API_KEY, when set, is the
 whole sign-in of a run: nothing stored is used with it.
 
+An app that signs in apart from your own sign-in on this computer names a
+folder of its own in ONECLI_CREDENTIALS_DIR, on every command it runs. It
+is then another device of yours: signing one out leaves the other signed
+in. The folder must hold nothing else: a sign-in and a sign-out remove
+files there. The settings in ~/.onecli/config.json stay yours: the app
+names its API in ONECLI_API_HOST and its vault with --vault or
+ONECLI_VAULT, and never uses or changes your default vault.
+
 With --use-only, the device key only starts agent sessions: this device
 manages nothing.
 
@@ -23,7 +31,9 @@ input. With --api-key -, an API key of yours. A key is never an argument:
 ps and your shell history would show it.
 
 The browser sign-in says which agent signs in (--kind, else guessed from
-the environment), and names this device by its hostname.
+the environment), and names this device by its hostname, or by
+--device-name. A device that signed in before keeps its name: 'onecli
+devices rename' changes it.
 
 Signing in again keeps this device and replaces its device key. It ends
 the agent sessions your sign-in's commands shared on this computer, and
@@ -38,6 +48,7 @@ Examples:
   onecli login --use-only
   onecli login --no-open
   onecli login --no-open --kind codex
+  onecli login --use-only --device-name "my-laptop · my-app"
   printf '%s' "$AUTH_KEY" | onecli login --auth-key -
   printf '%s' "$API_KEY" | onecli login --api-key -
 
@@ -46,6 +57,8 @@ Flags:
                            the key on standard input
       --auth-key string    Store an auth key you already have: give -, and
                            the key on standard input
+      --device-name name   The name a new device gets, at most 64
+                           characters (unset: this computer's hostname)
       --dry-run            Show what would happen, without signing in
       --kind kind          Which kind of agent signs in: claude, codex,
                            cursor, hermes, jcode, opencode, openclaw

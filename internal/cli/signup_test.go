@@ -798,6 +798,39 @@ func TestSignupRemovesTheVaultAnEarlierSignInSaved(t *testing.T) {
 	}
 }
 
+// A sign-up kept in a folder of its own is another sign-in than the
+// person's. Their default vault stays through the sign-up and through its
+// claim, and is not the vault its commands use. The claim says which vault
+// to name instead.
+func TestSignupInANamedFolderLeavesThePersonsVault(t *testing.T) {
+	h, s := signupHarness(t)
+	if err := config.SetConfigValue("vault", "Production"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.CredentialsDirVar, filepath.Join(t.TempDir(), "my-app", "onecli"))
+	signUp(t, h, s)
+	h.ok("exec", "--", "true")
+	if starts := h.api.callsTo("POST /v2/agent-sessions"); len(starts) != 1 || starts[0].Body["vaultId"] != "vlt_u" {
+		t.Fatalf("sessions started: %+v", starts)
+	}
+	s.claim()
+	h.ok("whoami")
+	if !strings.Contains(h.stderr.String(), "set ONECLI_VAULT=vlt_p") {
+		t.Errorf("the claim does not say which vault to name: %s", h.stderr)
+	}
+	if rec := record(t); !rec.Claimed || rec.VaultID != "vlt_p" {
+		t.Errorf("record %#v", rec)
+	}
+	h.ok("whoami")
+	if strings.Contains(h.stderr.String(), "set ONECLI_VAULT") {
+		t.Errorf("the vault to name is said again: %s", h.stderr)
+	}
+	t.Setenv(config.CredentialsDirVar, "")
+	if got := config.DefaultVault(); got != "Production" {
+		t.Fatalf("the person's default vault is now %q", got)
+	}
+}
+
 // The saved vault goes in the step that stores the sign-up, before the
 // sessions of the account before are ended. One a command saves while
 // those are ended is not this sign-up's to remove.
