@@ -9,9 +9,11 @@ stays for 15 minutes and reads the same each time.
 stdout gets the answer's body and nothing else, byte for byte as the
 service sent it, so it pipes. The status goes to stderr. With --json,
 stdout gets one object instead: the call, its state, and the answer's
-status, headers and body (base64 when body_encoding says so). An answer
-may be OneCLI's own refusal, when it refused the approved call as it sent
-it: read the status.
+status, headers and body (base64 when body_encoding says so).
+
+Exit 0 means the answer was printed, whatever its status, as with curl:
+a service's 500 is an answer, and so is OneCLI's own refusal when it
+refused the approved call as it sent it. Read the status.
 
 The exit code says how the wait ended:
 

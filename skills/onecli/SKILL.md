@@ -144,7 +144,7 @@ onecli disconnect                 # end the session when you are done
      in one line what the call does.
   2. Run `onecli approvals wait <approval_id>`. It returns when they
      answered, with the service's answer on stdout. Or send the very same
-     call again: that connection waits up to 180 seconds and gets the
+     call again: that connection waits, for up to 3 minutes, and gets the
      answer. Do one or the other, not both.
   3. Do not send the call again in another form to get past the approval:
      a changed call is a new approval. To change it, cancel the old one
@@ -156,22 +156,38 @@ onecli disconnect                 # end the session when you are done
   three nothing was sent. 13 (`APPROVAL_UNKNOWN`): it was sent and no
   answer came back, so it may have run: check before sending it again.
   14: it still waits when `--timeout` passed: run the same command again,
-  it sends nothing. 3: no such call for your session. An answer stays for
-  15 minutes and reads the same each time. A denied call is your person's
-  answer: do not send it again, and do not look for another way round.
+  it sends nothing. 3: no such call for your session. The answer is kept
+  for 15 minutes after the call settles, and reads the same each time.
+  Once you have collected it, the same call sent again is a new call and a
+  new approval. A denied call is your person's answer: do not send it
+  again on your own, and do not look for another way round. Send it again
+  only when they ask you to: it is then a new approval.
+- The same call sent again gets the same outcomes as answers:
+  `manual_approval_denied` (403) with `reason` `declined` or `expired`,
+  and nothing was sent. `approval_cancelled` (403): you cancelled or
+  replaced it while it waited, and nothing was sent.
+  `approval_result_unknown` (502): approved and sent, and no answer came
+  back. It may have run: check before you send it again.
+  `approval_answer_too_large` (502): approved and sent, and the service
+  answered with the error's `status`, but its answer was over 1 MiB and
+  was not kept. The call ran: do not send it again, read what you need
+  with a smaller request.
 - Lost the id? `onecli approvals` lists the calls of your session that
   wait, with their ids and the approve page (`approve_url`).
 - Many writes at once: still send them in parallel, with the
   `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own
-  id. Then wait on each.
+  id. Once all of them are sent, wait on each.
 - `too_many_pending_approvals` (429) means 50 calls of your session
-  already wait for approval. Nothing was kept and nothing was sent. Give
-  your person the `url`, and send the call again once some are answered.
-- Some calls cannot be kept: one with a body over 1 MiB, git, a call to a
-  model provider, a database connection, a WebSocket. Such a call is
-  held: it waits on its open connection, up to 180 seconds, and gets the
-  service's answer when your person approves. Wait for it. Do not retry
-  and do not open a second call.
+  already wait for approval, so this one was not kept and not sent. Show
+  your person the `url`. Send it again once some of the waiting calls are
+  answered, or cancel the ones you no longer need with
+  `onecli approvals cancel <approval_id>`.
+- A few calls cannot be kept: a body over 1 MiB, git, a call to a model
+  provider, a call whose answer carries a secret, and Postgres. Such a
+  call waits on its open connection instead, for up to 3 minutes, and its
+  answer comes back on it. Keep that connection open and do not open a
+  second one: its approval ends with the connection. A WebSocket never
+  waits: one that needs approval is refused.
 - Your person answers on a page of its own: the `url` of
   `approval_pending`, which is the `approve_url` that `onecli status` and
   `onecli approvals` print, and `onecli check` too when it answers
