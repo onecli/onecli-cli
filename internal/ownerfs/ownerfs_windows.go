@@ -262,8 +262,7 @@ func checkHandle(path string, h windows.Handle, allowed uint32) error {
 // refusal is the error for a folder or a file whose list is wrong as a
 // whole or cannot be judged.
 func refusal(path string, err error) error {
-	var foreign foreignOwnerError
-	if errors.As(err, &foreign) {
+	if foreign, ok := errors.AsType[foreignOwnerError](err); ok {
 		return fmt.Errorf("%s belongs to %s, not to you: pick another directory", path, accountName(foreign.sid))
 	}
 	return fmt.Errorf("cannot trust %s: %w. Pick another directory", path, err)
