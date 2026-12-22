@@ -10,13 +10,12 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
-// On Windows, the commands that need a CA bundle stop before any call to
-// the server and write nothing.
+// On Windows, connect and run stop before any call to the server and write
+// nothing.
 func TestWindowsRefusesToConnect(t *testing.T) {
 	for name, args := range map[string][]string{
 		"connect": {"connect", "--name", "bot"},
 		"vault":   {"connect", "--vault", "Team"},
-		"exec":    {"exec", "--", "true"},
 		"run":     {"run", "true"},
 	} {
 		t.Run(name, func(t *testing.T) {

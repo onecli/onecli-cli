@@ -253,9 +253,6 @@ func stripKey(env []string, key string) []string {
 
 func (o *execOptions) run(ctx context.Context) error {
 	f := o.f
-	if err := f.checkPlatform(); err != nil {
-		return err
-	}
 	args := o.Args
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
@@ -527,8 +524,10 @@ func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
 // watcher is told to stop the moment the command ends, and what the
 // command answered is never its to change.
 func (o *execOptions) start(binary string, args, env []string) error {
-	cmd := exec.Command(binary, args[1:]...)
-	cmd.Args[0] = args[0]
+	cmd, err := childCommand(binary, args)
+	if err != nil {
+		return err
+	}
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.f.Streams.In, o.f.Streams.Out, o.f.Streams.Err
 	if _, file := cmd.Stderr.(*os.File); !file && o.held != nil {
@@ -542,8 +541,11 @@ func (o *execOptions) start(binary string, args, env []string) error {
 		}
 		cmd.Stderr = shared
 	}
-	err := cmd.Start()
+	started, ended := superviseChild(cmd)
+	defer ended()
+	err = cmd.Start()
 	if err == nil {
+		started()
 		stop := o.f.watchHolds(o.held, cmd.Stderr)
 		err = cmd.Wait()
 		stop()
