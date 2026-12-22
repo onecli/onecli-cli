@@ -256,8 +256,39 @@ func TestLiveProfileKeepsHiddenFoldersHidden(t *testing.T) {
 	}
 }
 
+// A link may lead to a folder that is made while the agent runs, such as one
+// on a disk not mounted yet. A key put there is hidden from the start.
+func TestLiveProfileHidesAFolderMadeLater(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	for link, to := range map[string]string{".ssh": "hop", "hop": filepath.Join(home, "disk", "ssh")} {
+		if err := os.Symlink(to, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile, err := materialize(1)
+	if err != nil {
+		t.Fatalf("materialize: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "disk", "ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "key"), []byte(plantedKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runUnder(profile, home, "/bin/cat disk/ssh/key"); err == nil || strings.Contains(out, plantedKey) {
+		t.Errorf("the key was reachable: %q", out)
+	}
+}
+
 // The folders above a hidden one cannot move, but what else is in them can:
-// onecli replaces ~/.onecli/config.json by a temp file and a rename, and an
+// onecli replaces ~/.onecli/agent.env by a fresh file and a rename, and an
 // agent clones and renames folders of its own.
 func TestLiveProfileLeavesOtherFoldersAlone(t *testing.T) {
 	if err := available(); err != nil {
@@ -265,17 +296,24 @@ func TestLiveProfileLeavesOtherFoldersAlone(t *testing.T) {
 	}
 	for _, link := range []string{"", ".onecli"} {
 		_, home := plantKeys(t, link)
+		agentEnv := filepath.Join(home, ".onecli", "agent.env")
+		if err := os.WriteFile(agentEnv, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		profile, err := materialize(1)
 		if err != nil {
 			t.Fatalf("materialize: %v", err)
 		}
 		for _, script := range []string{
-			"echo '{}' > .onecli/config.json.tmp && /bin/mv .onecli/config.json.tmp .onecli/config.json",
+			"printf new > .onecli/agent.env.new && /bin/mv .onecli/agent.env.new .onecli/agent.env",
 			"/bin/mkdir -p code/app && " + libc(`clonefile(b"code/app", b"code/copy", 0)`) + " && /bin/mv code moved",
 		} {
 			if out, err := runUnder(profile, home, script); err != nil {
 				t.Errorf("link %q: %s was refused: %v %q", link, script, err, out)
 			}
+		}
+		if got, err := os.ReadFile(agentEnv); err != nil || string(got) != "new" {
+			t.Errorf("link %q: agent.env holds %q, not what replaced it: %v", link, got, err)
 		}
 	}
 }

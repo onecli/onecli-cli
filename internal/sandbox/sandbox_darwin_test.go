@@ -183,8 +183,38 @@ func TestProfileUsesTheRealPathOfASymlinkedHome(t *testing.T) {
 	}
 }
 
+// link/.. is the folder above where the link leads, which is what a program
+// in the sandbox opens, and not the folder the link is in. That holds for
+// the home and for a link in it, also one to a folder that is not there yet.
+// onecli's own key is in the shortened home, so that one is hidden too.
+func TestProfileFollowsALinkBeforeDotDot(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"home/child", "links"} {
+		if err := os.MkdirAll(filepath.Join(base, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "links", "link")
+	if err := os.Symlink(filepath.Join(base, "home", "child"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../links/link/../keys/aws", filepath.Join(base, "home", ".aws")); err != nil {
+		t.Fatal(err)
+	}
+	got := profileFor(link+"/..", 1)
+	for _, want := range []string{"/home/.ssh", "/home/keys/aws", "/links/.onecli/credentials"} {
+		if !strings.Contains(got, `(subpath "`+base+want+`")`) {
+			t.Errorf("the profile does not name %s:\n%s", want, got)
+		}
+	}
+}
+
 // A hidden folder that does not exist yet is still named where it will be:
-// under the folder a linked ~/.onecli points to, not under the link.
+// under the folder a linked ~/.onecli points to, not under the link. A link
+// that leads back to itself leads nowhere, and must not hang the run.
 func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -194,14 +224,17 @@ func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
 	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(home, ".onecli")); err != nil {
-		t.Fatal(err)
+	for link, to := range map[string]string{".onecli": target, ".aws": ".aws"} {
+		if err := os.Symlink(to, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got := profileFor(home, 1)
 	for _, want := range []string{
 		`(subpath "` + target + `/credentials-dev")`,
 		`(subpath "` + home + `/.onecli/credentials-dev")`,
 		`(literal "` + target + `")`,
+		`(subpath "` + home + `/.aws")`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("profile missing %q", want)

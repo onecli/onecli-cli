@@ -166,8 +166,8 @@ const seatbeltProfileTemplate = `(version 1)
 ;     call, and Seatbelt checks the folder it names, not what is inside.
 ;
 ; The folders above are literals, not subpaths, so what else is in them can
-; still be replaced: onecli writes ~/.onecli/config.json by a temp file and
-; a rename. Inside a hidden folder such a replace is refused. onecli loses
+; still be replaced: onecli writes ~/.onecli/agent.env by a fresh file and a
+; rename. Inside a hidden folder such a replace is refused. onecli loses
 ; nothing by it: with the read denied, it cannot open its credentials here.
 {{HIDE}}
 `
@@ -189,10 +189,13 @@ var hiddenFolders = []string{".ssh", ".aws", ".onecli/credentials", ".onecli/cre
 // symlink is written as the folder it points to: with the link's own
 // path every {{HOME}} rule would load cleanly and match nothing.
 func profileFor(home string, forwarderPort uint16) string {
-	home = realPath(filepath.Clean(home))
+	real := realPath(home, maxLinks)
+	// onecli joins its folders to the home as text, which shortens link/.. to
+	// the folder the link is in, so its key can be in a second place.
+	joined := realPath(filepath.Clean(home), maxLinks)
 	return strings.NewReplacer(
-		"{{HOME}}", profileEscaper.Replace(home),
-		"{{HIDE}}", hideRules(home),
+		"{{HOME}}", profileEscaper.Replace(real),
+		"{{HIDE}}", hideRules(real, joined),
 		"{{PORT}}", strconv.Itoa(int(forwarderPort)),
 	).Replace(seatbeltProfileTemplate)
 }
@@ -201,16 +204,18 @@ func profileFor(home string, forwarderPort uint16) string {
 // place. A folder that is a symlink, or sits under one, is named twice: by
 // the path its files really have, and by the link's own path, so the link
 // cannot be pointed elsewhere for the next run to follow.
-func hideRules(home string) string {
+func hideRules(homes ...string) string {
 	var hidden, above []string
-	for _, folder := range hiddenFolders {
-		named := filepath.Join(home, folder)
-		for _, path := range []string{named, realPath(named)} {
-			hidden = append(hidden, path)
-			// Up to the root, which nothing can rename or clone.
-			for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-				above = append(above, dir)
-			}
+	for _, home := range homes {
+		for _, folder := range hiddenFolders {
+			named := filepath.Join(home, folder)
+			hidden = append(hidden, named, realPath(named, maxLinks))
+		}
+	}
+	for _, path := range hidden {
+		// Up to the root, which nothing can rename or clone.
+		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+			above = append(above, dir)
 		}
 	}
 	return denyRule("file-read* file-write-unlink", "subpath", hidden) + "\n" +
@@ -227,17 +232,33 @@ func denyRule(operations, match string, paths []string) string {
 	return rule + ")"
 }
 
-// realPath follows the symlinks in path for as much of it as exists: a
-// hidden folder may be created after the profile is written.
-func realPath(path string) string {
+// maxLinks is how many symlinks realPath follows to a path that does not
+// exist, so a loop of links ends.
+const maxLinks = 32
+
+// realPath follows the symlinks in path, and goes on where EvalSymlinks
+// stops: at a folder that does not exist yet, or a link to one. A hidden
+// folder may be created after the profile is written.
+func realPath(path string, links int) string {
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		return real
 	}
-	dir := filepath.Dir(path)
-	if dir == path {
+	// Split and not Dir, which cleans: link/.. is the folder above where the
+	// link leads, and cleaning makes it the folder the link is in.
+	dir, base := filepath.Split(strings.TrimRight(path, "/"))
+	if dir == "" {
 		return path
 	}
-	return filepath.Join(realPath(dir), filepath.Base(path))
+	dir = realPath(dir, links)
+	path = filepath.Join(dir, base)
+	target, err := os.Readlink(path)
+	if err != nil || links == 0 {
+		return path
+	}
+	if !filepath.IsAbs(target) {
+		target = dir + "/" + target
+	}
+	return realPath(target, links-1)
 }
 
 // profileEscaper makes a path safe inside a string of the profile. A symlink
