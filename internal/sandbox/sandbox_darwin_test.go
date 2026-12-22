@@ -186,7 +186,8 @@ func TestProfileUsesTheRealPathOfASymlinkedHome(t *testing.T) {
 // link/.. is the folder above where the link leads, which is what a program
 // in the sandbox opens, and not the folder the link is in. That holds for
 // the home and for a link in it, also one to a folder that is not there yet.
-// onecli's own key is in the shortened home, so that one is hidden too.
+// onecli keeps its files in the shortened home, so its key is hidden and its
+// profile is protected there.
 func TestProfileFollowsALinkBeforeDotDot(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -205,9 +206,14 @@ func TestProfileFollowsALinkBeforeDotDot(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := profileFor(link+"/..", 1)
-	for _, want := range []string{"/home/.ssh", "/home/keys/aws", "/links/.onecli/credentials"} {
-		if !strings.Contains(got, `(subpath "`+base+want+`")`) {
-			t.Errorf("the profile does not name %s:\n%s", want, got)
+	for _, want := range []string{
+		`(subpath "` + base + `/home/.ssh")`,
+		`(subpath "` + base + `/home/keys/aws")`,
+		`(subpath "` + base + `/links/.onecli/credentials")`,
+		`(deny file-write* (literal "` + base + `/links/.onecli/enforce-wrap.sb"))`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("profile missing %q", want)
 		}
 	}
 }
@@ -232,7 +238,7 @@ func TestProfileFollowsALinkAboveAMissingFolder(t *testing.T) {
 	got := profileFor(home, 1)
 	for _, want := range []string{
 		`(subpath "` + target + `/credentials-dev")`,
-		`(subpath "` + home + `/.onecli/credentials-dev")`,
+		`(literal "` + home + `/.onecli")`,
 		`(literal "` + target + `")`,
 		`(subpath "` + home + `/.aws")`,
 	} {

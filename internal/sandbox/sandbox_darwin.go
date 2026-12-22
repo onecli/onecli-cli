@@ -61,6 +61,7 @@ import (
 // {{HOME}} is materialized by profileFor: Seatbelt performs no
 // $HOME expansion, so an unexpanded placeholder would load cleanly and
 // match nothing: the same silent-no-op shape as the docker.sock bug.
+// {{ONECLI}} is ~/.onecli, which can be a symlink of its own.
 //
 // {{HIDE}} is the rules for hiddenFolders, rendered by hideRules.
 //
@@ -150,8 +151,8 @@ const seatbeltProfileTemplate = `(version 1)
 ; the audit's own probes missed because they only tested writes to a
 ; made-up path under the directory, never the paths the product uses.
 ; config.json stays readable: the agent's own onecli needs it.
-(deny file-write* (literal "{{HOME}}/.onecli/enforce-wrap.sb"))
-(deny file-write* (literal "{{HOME}}/.onecli/enforce-sandbox-settings.json"))
+(deny file-write* (literal "{{ONECLI}}/enforce-wrap.sb"))
+(deny file-write* (literal "{{ONECLI}}/enforce-sandbox-settings.json"))
 
 ; Credential staging: the payload an exfil attempt is after. Egress is
 ; already governed, but denying the read removes the reward for finding a
@@ -185,41 +186,42 @@ var hiddenFolders = []string{".ssh", ".aws", ".onecli/credentials", ".onecli/cre
 // definition: two copies of a security policy is how the docker.sock
 // rule stayed broken while a text assertion passed.
 //
-// Seatbelt matches the real path of a file, so a home reached through a
-// symlink is written as the folder it points to: with the link's own
-// path every {{HOME}} rule would load cleanly and match nothing.
+// Seatbelt matches the real path of a file, so a home or a ~/.onecli reached
+// through a symlink is written as the folder it points to: with the link's
+// own path every rule on it would load cleanly and match nothing.
 func profileFor(home string, forwarderPort uint16) string {
-	real := realPath(home, maxLinks)
-	// onecli joins its folders to the home as text, which shortens link/.. to
-	// the folder the link is in, so its key can be in a second place.
-	joined := realPath(filepath.Clean(home), maxLinks)
+	_, realHome := follow(home)
+	_, onecliDir := follow(filepath.Join(home, ".onecli"))
 	return strings.NewReplacer(
-		"{{HOME}}", profileEscaper.Replace(real),
-		"{{HIDE}}", hideRules(real, joined),
+		"{{HOME}}", profileEscaper.Replace(realHome),
+		"{{ONECLI}}", profileEscaper.Replace(onecliDir),
+		"{{HIDE}}", hideRules(home),
 		"{{PORT}}", strconv.Itoa(int(forwarderPort)),
 	).Replace(seatbeltProfileTemplate)
 }
 
 // hideRules renders the rules that keep hiddenFolders unreadable and in
-// place. A folder that is a symlink, or sits under one, is named twice: by
-// the path its files really have, and by the link's own path, so the link
-// cannot be pointed elsewhere for the next run to follow.
-func hideRules(homes ...string) string {
-	var hidden, above []string
-	for _, home := range homes {
-		for _, folder := range hiddenFolders {
-			named := filepath.Join(home, folder)
-			hidden = append(hidden, named, realPath(named, maxLinks))
-		}
-	}
-	for _, path := range hidden {
-		// Up to the root, which nothing can rename or clone.
-		for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-			above = append(above, dir)
+// place. The symlinks that lead to one stay in place too, so none can be
+// pointed elsewhere for the next run to follow.
+func hideRules(home string) string {
+	var hidden, fixed []string
+	for _, folder := range hiddenFolders {
+		// Two spellings, for a home such as link/..: ssh opens the first, and
+		// onecli the second, where Join has dropped the link.
+		for _, path := range []string{home + "/" + folder, filepath.Join(home, folder)} {
+			links, real := follow(path)
+			hidden = append(hidden, real)
+			fixed = append(fixed, links...)
+			for _, place := range append(links, real) {
+				// Up to the root, which nothing can rename or clone.
+				for dir := filepath.Dir(place); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+					fixed = append(fixed, dir)
+				}
+			}
 		}
 	}
 	return denyRule("file-read* file-write-unlink", "subpath", hidden) + "\n" +
-		denyRule("file-write-unlink file-clone", "literal", above)
+		denyRule("file-write-unlink file-clone", "literal", fixed)
 }
 
 // denyRule renders one deny of the operations on the paths, each named once.
@@ -232,33 +234,33 @@ func denyRule(operations, match string, paths []string) string {
 	return rule + ")"
 }
 
-// maxLinks is how many symlinks realPath follows to a path that does not
-// exist, so a loop of links ends.
+// maxLinks is how many symlinks follow goes through, so a loop of them ends.
+// The kernel stops at as many.
 const maxLinks = 32
 
-// realPath follows the symlinks in path, and goes on where EvalSymlinks
-// stops: at a folder that does not exist yet, or a link to one. A hidden
-// folder may be created after the profile is written.
-func realPath(path string, links int) string {
-	if real, err := filepath.EvalSymlinks(path); err == nil {
-		return real
+// follow walks path as the kernel does. It returns the symlinks on the way,
+// each at its own real path, and the real path at the end.
+//
+// filepath.EvalSymlinks fails where nothing exists yet. A hidden folder can be
+// made after the profile is written, also at the end of a link.
+func follow(path string) (links []string, real string) {
+	if filepath.IsAbs(path) {
+		real = "/"
 	}
-	// Split and not Dir, which cleans: link/.. is the folder above where the
-	// link leads, and cleaning makes it the folder the link is in.
-	dir, base := filepath.Split(strings.TrimRight(path, "/"))
-	if dir == "" {
-		return path
+	for rest := strings.Split(path, "/"); len(rest) > 0; {
+		real, rest = filepath.Join(real, rest[0]), rest[1:]
+		target, err := os.Readlink(real)
+		if err != nil || len(links) == maxLinks {
+			continue
+		}
+		links = append(links, real)
+		rest = append(strings.Split(target, "/"), rest...)
+		real = filepath.Dir(real)
+		if filepath.IsAbs(target) {
+			real = "/"
+		}
 	}
-	dir = realPath(dir, links)
-	path = filepath.Join(dir, base)
-	target, err := os.Readlink(path)
-	if err != nil || links == 0 {
-		return path
-	}
-	if !filepath.IsAbs(target) {
-		target = dir + "/" + target
-	}
-	return realPath(target, links-1)
+	return links, real
 }
 
 // profileEscaper makes a path safe inside a string of the profile. A symlink

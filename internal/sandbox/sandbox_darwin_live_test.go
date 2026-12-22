@@ -267,7 +267,10 @@ func TestLiveProfileHidesAFolderMadeLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	for link, to := range map[string]string{".ssh": "hop", "hop": filepath.Join(home, "disk", "ssh")} {
+	if err := os.Mkdir(filepath.Join(home, "links"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{".ssh": "links/ssh", "links/ssh": filepath.Join(home, "disk", "ssh")} {
 		if err := os.Symlink(to, filepath.Join(home, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -284,6 +287,51 @@ func TestLiveProfileHidesAFolderMadeLater(t *testing.T) {
 	}
 	if out, err := runUnder(profile, home, "/bin/cat disk/ssh/key"); err == nil || strings.Contains(out, plantedKey) {
 		t.Errorf("the key was reachable: %q", out)
+	}
+	// No link on the way can be pointed elsewhere, for the next key to land in.
+	for _, script := range []string{"/bin/mv links x", "/bin/rm links/ssh", "/bin/rm .ssh"} {
+		if out, err := runUnder(profile, home, script); err == nil {
+			t.Errorf("%s was not refused: %q", script, out)
+		}
+	}
+}
+
+// An agent that could write the saved profile would loosen the next run's.
+// onecli saves it in ~/.onecli, wherever that leads.
+func TestLiveProfileCannotBeRewritten(t *testing.T) {
+	if err := available(); err != nil {
+		t.Skipf("sandbox unavailable: %v", err)
+	}
+	for _, tc := range []struct{ name, link, home string }{
+		{"a plain home", "", ""},
+		{"a linked ~/.onecli", ".onecli", ""},
+		{"a home named as link/..", "", "/link/.."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, home := plantKeys(t, tc.link)
+			if err := os.Symlink(filepath.Join(home, ".ssh"), filepath.Join(base, "link")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.home != "" {
+				t.Setenv("HOME", base+tc.home)
+			}
+			profile, err := materialize(1)
+			if err != nil {
+				t.Fatalf("materialize: %v", err)
+			}
+			want, err := os.ReadFile(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, script := range []string{"echo >> %q", "echo > new && /bin/mv -f new %q", "/bin/rm -f %q"} {
+				if out, err := runUnder(profile, base, fmt.Sprintf(script, profile)); err == nil {
+					t.Errorf("%s was not refused: %q", script, out)
+				}
+			}
+			if got, err := os.ReadFile(profile); err != nil || string(got) != string(want) {
+				t.Errorf("the saved profile changed: %v", err)
+			}
+		})
 	}
 }
 
