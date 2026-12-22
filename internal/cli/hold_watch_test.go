@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,7 +35,7 @@ const (
 // hour where a test must not get there.
 var testHoldTimes = holdTimes{
 	First: 5 * time.Millisecond, Fast: 2 * time.Millisecond, FastFor: time.Hour, Slow: 2 * time.Millisecond,
-	Ask: 5 * time.Second, Burst: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute, Leave: 5 * time.Second,
+	Ask: 5 * time.Second, Burst: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute, Leave: 5 * time.Second, Last: 5 * time.Second,
 }
 
 // shortHoldTimes gives the watchers exec starts in this test short times.
@@ -228,26 +229,112 @@ func TestHoldWatchIsSilentWhenNothingIsHeld(t *testing.T) {
 	}
 }
 
-// A command that ends before the first ask asks nothing, and exec does
-// not wait for the watcher.
-func TestHoldWatchAsksNothingForACommandThatEndsFast(t *testing.T) {
+// endsFast runs the watcher exec starts for a command that ends before
+// the first ask of a running command, and returns the harness it wrote to.
+func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
+	t.Helper()
 	sessionHome(t)
 	shortHoldTimes(t)
 	holdWatchTimes.First = time.Hour
-	api := newHoldAPI(t, holding(heldRefund))
 	h := newHarness(t)
+	personAtAMac(t, h)
 	f := h.factory()
 	began := time.Now()
-	stop := f.watchHolds(api.ask, f.Streams.Err)
-	stop()
+	f.watchHolds(ask, f.Streams.Err, vault)()
 	if took := time.Since(began); took > holdTestWait {
-		t.Fatalf("stopping took %v", took)
+		t.Fatalf("the end of the command took %v", took)
 	}
-	if api.asked() != 0 || h.stderr.Len() != 0 || len(h.opened) != 0 {
+	return h
+}
+
+// The lines of a kept call, as a command's stderr gets them.
+const (
+	keptWaitsLine = "onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds" +
+		". Once they approve, get its answer: onecli approvals wait " + testApprovalID + "\n"
+	keptSendingLine = "onecli: your person approved a call, and OneCLI is sending it: POST api.example.com/v1/refunds" +
+		". Get its answer: onecli approvals wait " + testApprovalID + "\n"
+)
+
+// keptRefund is a call OneCLI kept, as the list names it while it waits.
+var keptRefund = sessionapi.WaitingCall{ID: testApprovalID, Method: "POST", Host: "api.example.com", Path: "/v1/refunds",
+	Kept: true, State: sessionapi.StateWaiting}
+
+// A kept call ends its command at once. So when the command ended the
+// watcher asks once, and says each kept call that waits with the command
+// that collects its answer, and the page, which it opens.
+func TestHoldWatchSaysTheKeptCallsWhenTheCommandEnded(t *testing.T) {
+	api := newHoldAPI(t, holding(keptRefund))
+	h := endsFast(t, api.ask, "")
+	if got := h.stderr.String(); got != keptWaitsLine+heldOpenedLine {
+		t.Fatalf("stderr:\n%s", got)
+	}
+	if api.asked() != 1 || len(h.opened) != 1 || h.opened[0] != testApproveLink {
+		t.Fatalf("%d asks, opened %q", api.asked(), h.opened)
+	}
+}
+
+// A call that was held on a connection of the command ended with it:
+// once the command ended only what OneCLI kept is said.
+func TestHoldWatchSaysNoHeldCallOnceTheCommandEnded(t *testing.T) {
+	api := newHoldAPI(t, holding(heldRefund))
+	h := endsFast(t, api.ask, "")
+	if api.asked() != 1 || h.stderr.Len() != 0 || len(h.opened) != 0 {
 		t.Fatalf("%d asks, stderr %q, opened %q", api.asked(), h.stderr, h.opened)
 	}
 	// With no way to ask there is no watcher at all.
-	f.watchHolds(nil, f.Streams.Err)()
+	f := h.factory()
+	f.watchHolds(nil, f.Streams.Err, "")()
+}
+
+// The command that collects an answer names the vault the command ran
+// with, as one word of a shell.
+func TestHoldWatchNamesTheVaultOfTheCommand(t *testing.T) {
+	api := newHoldAPI(t, holding(keptRefund))
+	h := endsFast(t, api.ask, "My Vault")
+	if want := "onecli approvals wait " + testApprovalID + " --vault 'My Vault'\n"; !strings.Contains(h.stderr.String(), want) {
+		t.Fatalf("stderr lacks %q:\n%s", want, h.stderr)
+	}
+}
+
+// The ask made when the command ended says nothing when it fails, and is
+// given no longer than Last.
+func TestHoldWatchLastAskMayFail(t *testing.T) {
+	api := newHoldAPI(t, refusing(503))
+	if h := endsFast(t, api.ask, ""); api.asked() != 1 || h.stderr.Len() != 0 {
+		t.Fatalf("%d asks, stderr %q", api.asked(), h.stderr)
+	}
+	slow := func(ctx context.Context) (sessionapi.Waiting, error) {
+		<-ctx.Done()
+		return sessionapi.Waiting{}, ctx.Err()
+	}
+	sessionHome(t)
+	shortHoldTimes(t)
+	holdWatchTimes.First, holdWatchTimes.Last = time.Hour, 20*time.Millisecond
+	h := newHarness(t)
+	f := h.factory()
+	began := time.Now()
+	f.watchHolds(slow, f.Streams.Err, "")()
+	if took := time.Since(began); took > holdTestWait/2 || h.stderr.Len() != 0 {
+		t.Fatalf("an API that does not answer kept exec for %v, stderr %q", took, h.stderr)
+	}
+}
+
+// A kept call seen while the command runs is said then, once, and one
+// your person already approved says so. A kept call whose id no command
+// takes is not said: there is nothing to collect it with.
+func TestHoldWatchSaysAKeptCallOnce(t *testing.T) {
+	sending := keptRefund
+	sending.ID, sending.State = "apr_sending", sessionapi.StateSending
+	odd := keptRefund
+	odd.ID = "$(id)"
+	api := newHoldAPI(t, holding(keptRefund, odd), holding(keptRefund, odd, sending))
+	w := newWatched(t, api.ask)
+	w.runUntil(t, api.after(4))
+	w.last()
+	want := keptWaitsLine + heldOpenedLine + strings.Replace(keptSendingLine, testApprovalID, "apr_sending", 1)
+	if got := w.stderr.String(); got != want {
+		t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+	}
 }
 
 // stuckWriter is a stderr whose reader stopped reading: a write to it
@@ -271,7 +358,7 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 	api := newHoldAPI(t, holding(heldRefund))
 	stuck := &stuckWriter{began: make(chan struct{}), free: make(chan struct{})}
 	t.Cleanup(func() { close(stuck.free) })
-	stop := newHarness(t).factory().watchHolds(api.ask, stuck)
+	stop := newHarness(t).factory().watchHolds(api.ask, stuck, "")
 	select {
 	case <-stuck.began:
 	case <-time.After(holdTestWait):
@@ -293,7 +380,7 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 func TestHoldWatchSaysNothingOnceStopped(t *testing.T) {
 	w := newWatched(t, nil)
 	w.stopped.Store(true)
-	w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink})
+	w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink}, false)
 	if w.stderr.Len() != 0 || len(w.browser.opened()) != 0 {
 		t.Fatalf("stderr %q, opened %q", w.stderr, w.browser.opened())
 	}
@@ -312,7 +399,7 @@ func TestHoldWatchStops(t *testing.T) {
 		asks    int
 	}{
 		{"after a 404, an older API", []heldAnswer{refusing(404), holding(heldRefund)}, 1},
-		{"after a 409, a machine's session", []heldAnswer{refusing(409), holding(heldRefund)}, 1},
+		{"after a 409", []heldAnswer{refusing(409), holding(heldRefund)}, 1},
 		{"after a 401, a token that stopped", []heldAnswer{holding(), refusing(401), holding(heldRefund)}, 2},
 		{"after a 403", []heldAnswer{refusing(403), holding(heldRefund)}, 1},
 	} {
@@ -461,15 +548,15 @@ func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
 		for i := range maxHeldSaid + 20 {
 			calls = append(calls, refund("apr_"+strconv.Itoa(i)))
 		}
-		w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
-		w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
+		w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink}, false)
+		w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink}, false)
 		want := "onecli: the gateway holds " + strconv.Itoa(maxHeldSaid) + " calls for your person's approval: POST api.example.com/v1/refunds\n" + heldLinkLine
 		if got := w.stderr.String(); got != want {
 			t.Fatalf("stderr:\n%s", got)
 		}
 	})
 	t.Run("calls that name nothing", func(t *testing.T) {
-		if got := heldLine("", 2); got != "onecli: the gateway holds 2 calls for your person's approval" {
+		if got := (waitingNote{n: 2}).line(""); got != "onecli: the gateway holds 2 calls for your person's approval" {
 			t.Fatalf("line %q", got)
 		}
 	})
@@ -707,7 +794,7 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 		{"only control characters", sessionapi.WaitingCall{Method: "\n", Host: "\r\n", Path: "\x1b"}, head},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := heldLine(heldWhat(tc.call), 1)
+			got := waitingNote{what: heldWhat(tc.call), n: 1}.line("")
 			if got != tc.want {
 				t.Fatalf("line %q\nwant %q", got, tc.want)
 			}
@@ -737,8 +824,8 @@ func TestHoldWatchSaysABoundedNumberOfCalls(t *testing.T) {
 	for i := range 3 * maxHeldSaid {
 		calls = append(calls, sessionapi.WaitingCall{ID: "apr_" + strconv.Itoa(i), Method: "GET", Host: "api.example.com", Path: "/v1/items/" + strconv.Itoa(i)})
 	}
-	w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
-	w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink})
+	w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink}, false)
+	w.tell(sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink}, false)
 	if got := strings.Count(w.stderr.String(), "\n"); got != maxHeldSaid+1 {
 		t.Fatalf("%d lines, want %d calls and the link", got, maxHeldSaid)
 	}
@@ -760,7 +847,7 @@ func TestWatchersAtTheSameMomentOpenOnePage(t *testing.T) {
 		watchers[i] = w
 		wg.Go(func() {
 			<-start
-			w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink})
+			w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink}, false)
 		})
 	}
 	close(start)
@@ -932,15 +1019,15 @@ func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 		now := clock
 		w := newWatched(t, nil)
 		w.now = func() time.Time { return now }
-		w.tell(answer(a))
+		w.tell(answer(a), false)
 		now = clock.Add(10 * time.Second)
-		w.tell(answer(a, b))
+		w.tell(answer(a, b), false)
 		want := line("/v1/a") + heldOpenedLine + line("/v1/b")
 		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 1 {
 			t.Fatalf("a call that joins one still waiting: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
 		}
 		now = clock.Add(20 * time.Second)
-		w.tell(answer(c))
+		w.tell(answer(c), false)
 		want += line("/v1/c") + heldOpenedLine
 		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 2 {
 			t.Fatalf("a call once the earlier ones are gone: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
@@ -952,7 +1039,7 @@ func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 		other.dir, other.browser, other.open = w.dir, w.browser, w.browser.open
 		now = clock.Add(32 * time.Second)
 		other.now = func() time.Time { return now }
-		other.tell(answer(c, d))
+		other.tell(answer(c, d), false)
 		if got, want := other.stderr.String(), line("/v1/c")+heldLinkLine+line("/v1/d"); got != want || len(w.browser.opened()) != 2 {
 			t.Fatalf("another command beside a call that still waits: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
 		}
@@ -963,15 +1050,15 @@ func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 		w := newWatched(t, nil)
 		w.mode = config.BrowserOff
 		w.now = func() time.Time { return now }
-		w.tell(answer(a))
+		w.tell(answer(a), false)
 		now = clock.Add(59 * time.Second)
-		w.tell(answer(c))
+		w.tell(answer(c), false)
 		want := line("/v1/a") + heldLinkLine + line("/v1/c")
 		if got := w.stderr.String(); got != want {
 			t.Fatalf("inside a minute the link is not said again:\n%s\nwant:\n%s", got, want)
 		}
 		now = clock.Add(60 * time.Second)
-		w.tell(answer(d))
+		w.tell(answer(d), false)
 		want += line("/v1/d") + heldLinkLine
 		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 0 {
 			t.Fatalf("a minute on the link is said again:\n%s\nwant:\n%s", got, want)
@@ -980,6 +1067,20 @@ func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
 }
 
 // ---- exec, end to end ----
+
+// exceptTheLastAsk is calls without the reads of what waits for approval,
+// which must be n: the one each exec makes when its command ended, with
+// the session's own token.
+func exceptTheLastAsk(t *testing.T, calls []recorded, n int) []recorded {
+	t.Helper()
+	rest := slices.DeleteFunc(slices.Clone(calls), func(c recorded) bool {
+		return c.Method == http.MethodGet && c.Path == "/v2/agent-sessions/me/approvals" && c.Auth == "Bearer "+testRunToken
+	})
+	if asks := len(calls) - len(rest); asks != n {
+		t.Fatalf("%d reads of what waits for approval, want %d", asks, n)
+	}
+	return rest
+}
 
 // holdingAPI makes the harness's API hold one call, and returns a file it
 // makes once the watcher asked a second time: by then the watcher has
@@ -1117,6 +1218,30 @@ func TestExecPrintsTheLinkWhereItOpensNothing(t *testing.T) {
 	}
 }
 
+// exec says the call OneCLI kept for a command that ended at once, in the
+// words an agent reads next: the id in the command that collects its
+// answer, and the page. The command's stdout and exit code are its own.
+func TestExecSaysAKeptCallWhenItsCommandEnded(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	shortHoldTimes(t)
+	holdWatchTimes.First = time.Hour
+	h := newHarness(t)
+	personAtAMac(t, h)
+	t.Setenv("CI", "true")
+	waitingRows(h, keptRow)
+	if code := h.run("exec", "--no-ca", "--", "sh", "-c", "echo out; exit 22"); code != 22 {
+		t.Fatalf("exit %d, want the command's 22: %s", code, h.stderr)
+	}
+	if h.stdout.String() != "out\n" || h.stderr.String() != keptWaitsLine+heldLinkLine || len(h.opened) != 0 {
+		t.Fatalf("stdout %q\nstderr:\n%s\nopened %q", h.stdout, h.stderr, h.opened)
+	}
+	if asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals"); len(asks) != 1 || asks[0].Auth != "Bearer "+testToken {
+		t.Fatalf("asks = %+v", asks)
+	}
+	h.mustNotContain(testToken)
+}
+
 // Against an API with no such route, exec says nothing and asks once.
 func TestExecIsQuietAgainstAnOlderAPI(t *testing.T) {
 	sessionHome(t)
@@ -1181,11 +1306,20 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"Your person answers a held call on a page of its own: the\n  `approve_url` that `onecli status` prints",
-		"Send a call that may be held with\n  `onecli exec`: when the gateway holds it, onecli says so on stderr with\n  that link, and opens the page in your person's browser when it runs on\n  their computer.",
-		"Before a call you know will be held, still tell them in\n  one line what it does.",
+		"Your person answers on a page of its own: the `url` of\n  `approval_pending`, which is the `approve_url` that `onecli status` and\n  `onecli approvals` print",
+		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run, and opens the\n  page in your person's browser when it runs on their computer.",
+		"Before a\n  call you know will need approval, still tell them in one line what it\n  does.",
 		"A call sent another way opens nothing: show\n  them the link, as a bare URL on its own line",
 		"A message in the chat is never an approval.",
+		// What agents are told about a kept call, point by point.
+		"`approval_pending` (403) means the call needs your person's approval.\n  Nothing is broken and nothing was sent yet: OneCLI kept the call",
+		"Give your person the `url`, as a bare URL on its own line, and say\n     in one line what the call does.",
+		"Run `onecli approvals wait <approval_id>`.",
+		"Or send the very same\n     call again: that connection waits up to 180 seconds and gets the\n     answer. Do one or the other, not both.",
+		"a changed call is a new approval. To change it, cancel the old one\n     first with `onecli approvals cancel <approval_id>`, or send the new\n     call with the header `X-OneCLI-Replaces: <approval_id>`.",
+		"13 (`APPROVAL_UNKNOWN`): it was sent and no\n  answer came back, so it may have run: check before sending it again.",
+		"Lost the id? `onecli approvals` lists the calls of your session that\n  wait",
+		"Many writes at once: still send them in parallel, with the\n  `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own\n  id. Then wait on each.",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("the repo skill is missing %q", want)
@@ -1193,7 +1327,8 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	}
 	h := newHarness(t)
 	h.ok("exec", "--help")
-	for _, want := range []string{"says on stderr each call the gateway holds", "config set browser\noff", config.BrowserVar + "=off"} {
+	for _, want := range []string{"says on stderr each kept call of this session\nthat waits", "'onecli approvals wait <id>'",
+		"says on stderr each\ncall the gateway holds", "config set browser off", config.BrowserVar + "=off"} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)
 		}

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -225,12 +226,19 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 	h, run := startTestRun(t, nil)
 	_, secretPath, _ := strings.Cut(strings.TrimPrefix(run.handle, "http://"), "/")
 	base := "/" + secretPath
-	served := []struct{ method, path string }{
-		{"GET", "/v2/agent-sessions/me"},
-		{"GET", "/v2/agent-sessions/me/services"},
-		{"POST", "/v2/agent-sessions/me/check"},
-		{"GET", "/v2/agent-sessions/me/approvals"},
+	// path is the route's pattern, and at a path it serves when the
+	// pattern is not one itself.
+	const oneApproval = "/v2/agent-sessions/me/approvals/" + approvalIDPattern
+	served := []struct{ method, path, at string }{
+		{"GET", "/v2/agent-sessions/me", ""},
+		{"GET", "/v2/agent-sessions/me/services", ""},
+		{"POST", "/v2/agent-sessions/me/check", ""},
+		{"GET", "/v2/agent-sessions/me/approvals", ""},
+		{"GET", oneApproval, approvalRoute},
+		{"DELETE", oneApproval, approvalRoute},
 	}
+	approvalAnswers(h, inState("waiting", nil))
+	h.api.on("DELETE "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	// The list is these and no other: a route added to it is added here.
 	if len(sessionCallRoutes) != len(served) {
 		t.Fatalf("the forwarder serves %d routes, and %d are named here", len(sessionCallRoutes), len(served))
@@ -241,6 +249,7 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		}
 	}
 	for _, c := range served {
+		c.path = cmp.Or(c.at, c.path)
 		t.Run("served "+c.method+" "+c.path, func(t *testing.T) {
 			// What the caller sends as its own authorization is dropped.
 			status, header, body := run.call(t, c.method, base+c.path, "", map[string]string{
@@ -271,6 +280,14 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		t.Fatalf("query passed on: %q", q)
 	}
 
+	// The read of one call passes how long the API may hold it, and
+	// nothing else.
+	run.call(t, "GET", base+approvalRoute+"?wait=30&vault=other", "", nil)
+	calls = h.api.callsTo("GET " + approvalRoute)
+	if q := calls[len(calls)-1].Query; q != "wait=30" {
+		t.Fatalf("query passed on: %q", q)
+	}
+
 	before := len(h.api.allCalls())
 	refused := []struct {
 		name, method, path, host string
@@ -285,7 +302,9 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		{name: "a path that climbs", method: "GET", path: base + "/v2/agent-sessions/me/..%2F..%2Fvaults", status: 404},
 		{name: "a path under a served one", method: "GET", path: base + "/v2/agent-sessions/me/services/svc_1", status: 404},
 		{name: "answering a held call", method: "POST", path: base + "/v2/agent-sessions/me/approvals", status: 404},
-		{name: "one held call", method: "GET", path: base + "/v2/agent-sessions/me/approvals/apr_1", status: 404},
+		{name: "answering one held call", method: "PATCH", path: base + approvalRoute, status: 404},
+		{name: "an approval id that climbs", method: "GET", path: base + "/v2/agent-sessions/me/approvals/..%2F..%2Fme", status: 404},
+		{name: "a path under one call", method: "GET", path: base + approvalRoute + "/decision", status: 404},
 		{name: "a person's held calls", method: "GET", path: base + "/v2/approvals", status: 404},
 		{name: "a preflight", method: "OPTIONS", path: base + "/v2/agent-sessions/me", status: 404},
 		{name: "no secret", method: "GET", path: "/v2/agent-sessions/me", status: 404},

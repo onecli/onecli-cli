@@ -39,8 +39,8 @@ type execOptions struct {
 	ServiceID string
 	Args      []string
 
-	// held reads the calls the gateway holds for the command's session,
-	// for the notice while it runs (see holdWatch). Each way of running
+	// held reads the calls of the command's session that wait for
+	// approval, for the notice on its stderr (see holdWatch). Each way of running
 	// sets its own. nil watches nothing.
 	held heldAsk
 }
@@ -77,10 +77,16 @@ refuses it), exec sends each call to the gateway's address instead, by
 itself: the command trusts a certificate made for this run only, removed
 when it ends. HTTP/1.1 only, no WebSockets. --dry-run says which way.
 
-While the command runs, onecli says on stderr each call the gateway holds
-for your person's approval, with the page where they answer. On their own
-computer it opens that page in the browser too. 'onecli config set browser
-off' (or ONECLI_BROWSER=off) stops the opening: the link is still printed.
+A call that needs your person's approval is answered at once with 403
+approval_pending: OneCLI kept it, and sends it when they approve. So when
+the command ended, onecli says on stderr each kept call of this session
+that waits, with the 'onecli approvals wait <id>' that gets its answer,
+and the page where they answer. A call that cannot be kept (git, a large
+body, a model provider, a database, a WebSocket) is held on its open
+connection instead: while the command runs, onecli says on stderr each
+call the gateway holds. On your person's own computer it opens the page in
+the browser too. 'onecli config set browser off' (or ONECLI_BROWSER=off)
+stops the opening: the link is still printed.
 
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
@@ -523,9 +529,9 @@ func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
 }
 
 // start runs the command with env and ends with its exit code. While it
-// runs, the calls the gateway holds for it are said on its stderr. The
-// watcher is told to stop the moment the command ends, and what the
-// command answered is never its to change.
+// runs, the calls of its session that wait for approval are said on its
+// stderr, and once more when it ended: a kept call ends its command at
+// once. What the command answered is never the watcher's to change.
 func (o *execOptions) start(binary string, args, env []string) error {
 	cmd := exec.Command(binary, args[1:]...)
 	cmd.Args[0] = args[0]
@@ -544,9 +550,9 @@ func (o *execOptions) start(binary string, args, env []string) error {
 	}
 	err := cmd.Start()
 	if err == nil {
-		stop := o.f.watchHolds(o.held, cmd.Stderr)
+		ended := o.f.watchHolds(o.held, cmd.Stderr, o.Vault)
 		err = cmd.Wait()
-		stop()
+		ended()
 	}
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {

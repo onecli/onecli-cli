@@ -2,10 +2,10 @@ package cli
 
 // The session's own calls of an `onecli run`. The agent a signed-in run
 // starts holds no token: its proxy is the run's forwarder, which adds the
-// session's token. Its own `onecli status`, `services`, `check` and
-// `request` reach the same forwarder at a handle only this run knows
-// (ONECLI_RUN_SESSION), and so does the read of the calls the gateway holds
-// that `exec` makes. The forwarder makes those calls with the
+// session's token. Its own `onecli status`, `services`, `check`,
+// `approvals` and `request` reach the same forwarder at a handle only this
+// run knows (ONECLI_RUN_SESSION), and so does the read of the calls that
+// wait for approval that `exec` makes. The forwarder makes those calls with the
 // session's token, and the read of held calls with the session it holds
 // now and no other (sessionCalls.look). So they speak for exactly the
 // run's session, and the token still never leaves the forwarder.
@@ -96,6 +96,8 @@ var sessionCallRoutes = []struct {
 	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/services$`), []string{"limit", "cursor"}, false},
 	{http.MethodPost, regexp.MustCompile(`^/v2/agent-sessions/me/check$`), nil, false},
 	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/approvals$`), nil, true},
+	{http.MethodGet, regexp.MustCompile(`^/v2/agent-sessions/me/approvals/` + approvalIDPattern + `$`), []string{"wait"}, false},
+	{http.MethodDelete, regexp.MustCompile(`^/v2/agent-sessions/me/approvals/` + approvalIDPattern + `$`), nil, false},
 }
 
 // sessionCalls answers the session's own calls at /<secret>/..., for the
@@ -103,7 +105,9 @@ var sessionCallRoutes = []struct {
 type sessionCalls struct {
 	sess   callSession
 	secret string
-	api    *sessionapi.Client
+	// api may take as long as a read the API holds open: the command that
+	// asked gives up first when it waited for less.
+	api *sessionapi.Client
 }
 
 // callSession is the session whose token the calls are made with.
@@ -122,14 +126,14 @@ type callSession interface {
 }
 
 func newSessionCalls(src *sessionSource, secret string) *sessionCalls {
-	return &sessionCalls{sess: sourceSession{src}, secret: secret, api: sessionapi.New(src.api)}
+	return &sessionCalls{sess: sourceSession{src}, secret: secret, api: sessionapi.New(src.api).Patient()}
 }
 
 // newTokenCalls is sessionCalls for a session this process holds only
 // the token of (ONECLI_AGENT_TOKEN, agent.env): `exec` gives its command
 // the handle instead of the token.
 func newTokenCalls(client *sessionapi.Client, token, secret string) *sessionCalls {
-	return &sessionCalls{sess: tokenSession(token), secret: secret, api: client}
+	return &sessionCalls{sess: tokenSession(token), secret: secret, api: client.Patient()}
 }
 
 // sourceSession is the session a sign-in's source holds.

@@ -1,0 +1,67 @@
+Run one command with this agent session's proxy settings and the OneCLI
+certificate set for it only: its calls go through the gateway, which adds
+the credential of the service each call is for. Nothing else in your
+shell changes.
+
+An agent runs it for one tool, such as curl, gh or npm. To start a whole
+agent through the gateway, a person uses 'onecli run'.
+
+Signed in with 'onecli login' instead (or with ONECLI_AUTH_KEY set), it
+runs the command through a vault the sign-in reaches: --vault, else
+ONECLI_VAULT, the nearest .onecli.json, the default from 'onecli vaults
+use', or the only vault it reaches. This device starts a
+short agent session for all the vault's services (you do, with an API key
+alone), and the command talks to a local proxy that adds its token. The
+command itself never holds the token, and never a key.
+
+When more than one service could serve a call (two accounts of one app,
+or two keys for one host), the gateway refuses it with multiple_services
+and lists their ids. --service-id names the one to use for every call the
+command makes, for a tool that cannot send the x-onecli-service-id
+header. Its id comes from 'onecli services' or that answer.
+
+Where the gateway cannot be used as a proxy (a platform's own proxy
+refuses it), exec sends each call to the gateway's address instead, by
+itself: the command trusts a certificate made for this run only, removed
+when it ends. HTTP/1.1 only, no WebSockets. --dry-run says which way.
+
+A call that needs your person's approval is answered at once with 403
+approval_pending: OneCLI kept it, and sends it when they approve. So when
+the command ended, onecli says on stderr each kept call of this session
+that waits, with the 'onecli approvals wait <id>' that gets its answer,
+and the page where they answer. A call that cannot be kept (git, a large
+body, a model provider, a database, a WebSocket) is held on its open
+connection instead: while the command runs, onecli says on stderr each
+call the gateway holds. On your person's own computer it opens the page in
+the browser too. 'onecli config set browser off' (or ONECLI_BROWSER=off)
+stops the opening: the link is still printed.
+
+onecli exec ends with the command's own exit code.
+
+Usage:
+  onecli exec [flags] -- <command> [args...]
+
+Examples:
+  onecli exec -- curl https://api.github.com/user
+  onecli exec --vault Production -- gh pr list
+  onecli exec --service-id <service> -- gh pr list
+  onecli exec --dry-run -- npm publish
+
+Flags:
+      --dry-run         Show the command and the names of the variables it
+                        would get, without running it
+      --no-ca           Do not set the OneCLI certificate for the command
+      --service-id id   Use the service with this id where more than one
+                        could serve a call
+      --vault vault     Use this vault with your sign-in, not the session
+                        connected here (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

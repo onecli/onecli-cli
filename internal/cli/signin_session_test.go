@@ -367,7 +367,7 @@ func TestSessionIsReusedWithNoCall(t *testing.T) {
 	h.ok("exec", "--", "true")
 	before := len(h.api.allCalls())
 	h.ok("exec", "--", "true")
-	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
+	if calls := exceptTheLastAsk(t, h.api.allCalls()[before:], 1); len(calls) != 0 {
 		t.Fatalf("a reused session made calls: %+v", calls)
 	}
 	if n := len(h.api.callsTo("GET /v1/gateway/ca")); n != 1 {
@@ -401,7 +401,7 @@ func TestSessionRunningLowIsExtended(t *testing.T) {
 	}
 	before := len(h.api.allCalls())
 	h.ok("exec", "--", "true")
-	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
+	if calls := exceptTheLastAsk(t, h.api.allCalls()[before:], 1); len(calls) != 0 {
 		t.Fatalf("an extended session was not kept: %+v", calls)
 	}
 }
@@ -611,7 +611,8 @@ func TestExecSessionServiceIDDryRunStartsNothing(t *testing.T) {
 }
 
 // A vault's name, id and slug share one session, and once each was used, a
-// warm command with any of them makes no call.
+// warm command with any of them makes no call but its one read of what
+// waits for approval.
 func TestSessionNameIDAndSlugShareOneSession(t *testing.T) {
 	h, s := sessionHarness(t, sessionVaults)
 	refs := []string{"Team", "vlt_1", "team"}
@@ -625,7 +626,7 @@ func TestSessionNameIDAndSlugShareOneSession(t *testing.T) {
 	for _, ref := range refs {
 		h.ok("exec", "--vault", ref, "--", "true")
 	}
-	if calls := h.api.allCalls()[before:]; len(calls) != 0 {
+	if calls := exceptTheLastAsk(t, h.api.allCalls()[before:], len(refs)); len(calls) != 0 {
 		t.Fatalf("a warm command made calls: %+v", calls)
 	}
 }

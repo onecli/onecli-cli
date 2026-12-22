@@ -23,13 +23,17 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 )
 
-// A call the gateway holds for a person's approval looks, from the
-// command that made it, like a call that hangs: curl prints nothing until
-// the person answers or the hold runs out. So while the command of
-// `onecli exec` runs, onecli asks the API which calls of its session the
-// gateway holds, says each one on the command's stderr with the page
-// where the person answers, and opens that page when a person can be at
-// this computer. An agent that never ran `onecli check` is covered too.
+// A call that needs a person's approval is kept by OneCLI: the gateway
+// answers it at once with 403 approval_pending, and the command that made
+// it ends. A call that cannot be kept (a large body, git, a model
+// provider, Postgres, a WebSocket) is held instead, and looks from its
+// command like a call that hangs: curl prints nothing until the person
+// answers or the hold runs out. So `onecli exec` asks the API which calls
+// of its session wait, while its command runs and once more when it
+// ended. It says each one on the command's stderr with the page where the
+// person answers, a kept call with the command that collects its answer,
+// and opens that page when a person can be at this computer. An agent
+// that never ran `onecli check` is covered too.
 
 // holdTimes are when the watcher asks and how long it remembers a page.
 type holdTimes struct {
@@ -46,9 +50,11 @@ type holdTimes struct {
 	// page again. Burst is the part of it in which nothing opens the page
 	// again, whatever waits. Forget is when a page's entry is dropped.
 	Burst, Reopen, Forget time.Duration
-	// Leave is the longest exec waits for the watcher once the command
-	// ended. A hold, a lock or a browser never keeps exec alive.
-	Leave time.Duration
+	// Leave is the longest exec waits, once the command ended, for a line
+	// the watcher is writing, and Last the longest the ask made then may
+	// take. An API that is slow, a lock or a browser never keeps exec
+	// alive for longer than Last and twice Leave.
+	Leave, Last time.Duration
 }
 
 // holdWatchTimes are the times of a real run. Tests set shorter ones.
@@ -57,7 +63,7 @@ var holdWatchTimes = holdTimes{
 	Fast:  2 * time.Second, FastFor: 4 * time.Minute, Slow: 10 * time.Second,
 	Ask:   5 * time.Second,
 	Burst: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute,
-	Leave: 250 * time.Millisecond,
+	Leave: 250 * time.Millisecond, Last: 2 * time.Second,
 }
 
 // maxHeldSaid bounds the calls one command is told about, so an API that
@@ -70,7 +76,7 @@ const (
 	holdPagesLock = "approve-pages.lock"
 )
 
-// heldAsk reads the calls the gateway holds for the session of one
+// heldAsk reads the calls that wait for the person of the session of one
 // command. errHoldAskSkipped says it had nothing to ask with this time.
 type heldAsk func(ctx context.Context) (sessionapi.Waiting, error)
 
@@ -78,11 +84,14 @@ type heldAsk func(ctx context.Context) (sessionapi.Waiting, error)
 // a failure and not an answer: nothing is said and no count changes.
 var errHoldAskSkipped = errors.New("no ask was made")
 
-// holdWatch tells the person of a command about the calls the gateway
-// holds for them. It writes to the command's stderr and nowhere else.
+// holdWatch tells the person of a command about the calls that wait for
+// them. It writes to the command's stderr and nowhere else.
 type holdWatch struct {
 	ask heldAsk
 	w   io.Writer
+	// vault is the --vault of the command, "" for none: the command that
+	// collects a kept call's answer takes the same.
+	vault string
 	// open opens a link in the browser, and mode says whether it may.
 	open func(string) error
 	mode config.BrowserMode
@@ -99,50 +108,73 @@ type holdWatch struct {
 	said     map[string]bool
 	pageSaid time.Time
 
-	// stopped is set when the command ended: no line is started after it.
-	// A line being written then is not waited for longer than Leave, since
-	// a stderr nobody reads can block a write for good.
+	// stopped is set when exec no longer waits for the watcher: no line is
+	// started after it. A line being written is not waited for longer than
+	// Leave, since a stderr nobody reads can block a write for good.
 	stopped atomic.Bool
 }
 
 // watchHolds starts the watcher for a command that has started and writes
-// to stderr, and returns what stops it once the command ended. It never fails: a
-// watcher that cannot ask says nothing.
-func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer) (stop func()) {
+// to stderr, and returns what is called once the command ended: the
+// watcher then asks one last time and says the kept calls that wait. vault
+// is the command's --vault. It never fails: a watcher that cannot ask says
+// nothing.
+func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string) (ended func()) {
 	if ask == nil {
 		return func() {}
 	}
 	dir, _ := config.UpdateDir()
 	h := &holdWatch{
-		ask: ask, w: stderr, open: f.OpenBrowser, mode: config.Browser(),
+		ask: ask, w: stderr, vault: vault, open: f.OpenBrowser, mode: config.Browser(),
 		getenv: f.Getenv, goos: f.GOOS, dir: dir, now: time.Now, times: holdWatchTimes,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
+	ran, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
-		h.run(ctx)
+		readable := h.run(ctx)
+		close(ran)
+		if readable {
+			h.last()
+		}
 	}()
 	return func() {
 		cancel()
-		h.stopped.Store(true)
-		leave := time.NewTimer(h.times.Leave)
-		defer leave.Stop()
-		select {
-		case <-done:
-		case <-leave.C:
+		if !arrives(ran, h.times.Leave) || !arrives(done, h.times.Last+h.times.Leave) {
+			h.stopped.Store(true)
 		}
 	}
 }
 
-// run asks until ctx ends or the API says this session's calls cannot be
-// read. A 4xx says that (an older API, a machine's session, a token that
-// stopped) and stops the watcher for good. A 408 and a 429 do not: a
-// proxy gave up waiting, or the API only asks for fewer calls, so each is
-// a failure like a 5xx or no answer. A failure is never read as nothing
-// held: the watcher asks again, later with each failure in a row
-// (holdTimes.next).
-func (h *holdWatch) run(ctx context.Context) {
+// arrives waits for done, for no longer than limit, and reports whether
+// it came.
+func arrives(done <-chan struct{}, limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// refusedForGood reports whether the API's refusal of a session's read is
+// its answer the next time too: a 4xx (an older API, a token that
+// stopped, a call that is not there). A 408 and a 429 are not: a proxy
+// gave up waiting, or the API only asks for fewer calls, so each is a
+// failure for now, like a 5xx or no answer.
+func refusedForGood(e *sessionapi.Error) bool {
+	return e.StatusCode >= 400 && e.StatusCode < 500 &&
+		e.StatusCode != http.StatusRequestTimeout && e.StatusCode != http.StatusTooManyRequests
+}
+
+// run asks while the command runs, until ctx ends. It reports whether the
+// session's calls can still be read then: an API that refused for good
+// (refusedForGood) stops the watcher at once, and is not asked again. A
+// failure for now is never read as nothing waiting: the watcher asks
+// again, later with each failure in a row (holdTimes.next).
+func (h *holdWatch) run(ctx context.Context) (readable bool) {
 	started := h.now()
 	timer := time.NewTimer(h.times.First)
 	defer timer.Stop()
@@ -150,27 +182,37 @@ func (h *holdWatch) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return true
 		case <-timer.C:
 		}
 		askCtx, cancel := context.WithTimeout(ctx, h.times.Ask)
-		held, err := h.ask(askCtx)
+		waiting, err := h.ask(askCtx)
 		cancel()
 		if ctx.Err() != nil {
-			return
+			return true
 		}
-		switch e, isAPI := errors.AsType[*sessionapi.Error](err); {
+		switch e, refused := errors.AsType[*sessionapi.Error](err); {
 		case err == nil:
 			failures = 0
-			h.tell(held)
+			h.tell(waiting, false)
 		case errors.Is(err, errHoldAskSkipped):
-		case isAPI && e.StatusCode >= 400 && e.StatusCode < 500 &&
-			e.StatusCode != http.StatusRequestTimeout && e.StatusCode != http.StatusTooManyRequests:
-			return
+		case refused && refusedForGood(e):
+			return false
 		default:
 			failures++
 		}
 		timer.Reset(h.times.next(h.now().Sub(started), failures))
+	}
+}
+
+// last asks once more when the command ended, and says the kept calls
+// that wait: a kept call ends its command at once, often before the first
+// ask of run. An ask that fails says nothing.
+func (h *holdWatch) last() {
+	ctx, cancel := context.WithTimeout(context.Background(), h.times.Last)
+	defer cancel()
+	if waiting, err := h.ask(ctx); err == nil {
+		h.tell(waiting, true)
 	}
 }
 
@@ -188,18 +230,30 @@ func (t holdTimes) next(elapsed time.Duration, failures int) time.Duration {
 	return wait
 }
 
-// tell says the held calls of one answer not said yet, and after the
-// first line the page where the person answers (tellPage). New calls
-// with one METHOD host/path are one line with their number: commands that
-// run together hold the same call several times, and each would print the
-// same line for each. Lines come in the order the API gave the calls.
-func (h *holdWatch) tell(held sessionapi.Waiting) {
+// waitingNote is one line about calls that wait: a kept call, or the held
+// calls of one METHOD host/path.
+type waitingNote struct {
+	what string
+	// id and state are a kept call's. "": held calls, n of them.
+	id, state string
+	n         int
+}
+
+// tell says the waiting calls of one answer not said yet, and after the
+// first line the page where the person answers (tellPage). A kept call is
+// one line with the command that collects its answer. New held calls with
+// one METHOD host/path are one line with their number: commands that run
+// together hold the same call several times, and each would print the
+// same line for each. Once the command ended, its held calls are not
+// said: they ended with its connections. Lines come in the order the API
+// gave the calls.
+func (h *holdWatch) tell(waiting sessionapi.Waiting, ended bool) {
 	if h.said == nil {
 		h.said = map[string]bool{}
 	}
-	var order []string
-	count := map[string]int{}
-	for _, call := range held.Calls {
+	var notes []*waitingNote
+	held := map[string]*waitingNote{}
+	for _, call := range waiting.Calls {
 		if h.said[call.ID] {
 			continue
 		}
@@ -208,16 +262,25 @@ func (h *holdWatch) tell(held sessionapi.Waiting) {
 		}
 		h.said[call.ID] = true
 		what := heldWhat(call)
-		if count[what] == 0 {
-			order = append(order, what)
+		switch {
+		case call.Kept && approvalIDRE.MatchString(call.ID):
+			notes = append(notes, &waitingNote{what: what, id: call.ID, state: call.State})
+		case call.Kept:
+			// An id no command takes: there is nothing to collect it with.
+		case ended:
+			// It was held on a connection of the command, and ended with it.
+		case held[what] != nil:
+			held[what].n++
+		default:
+			held[what] = &waitingNote{what: what, n: 1}
+			notes = append(notes, held[what])
 		}
-		count[what]++
 	}
-	link := approveLink(held.ApproveURL)
-	for i, what := range order {
-		h.say(heldLine(what, count[what]))
+	link := approveLink(waiting.ApproveURL)
+	for i, note := range notes {
+		h.say(note.line(h.vault))
 		if i == 0 && link != "" {
-			h.tellPage(link, spanOf(held.Calls))
+			h.tellPage(link, spanOf(waiting.Calls))
 		}
 	}
 }
@@ -409,16 +472,26 @@ func bareHost(host string) string {
 	return host
 }
 
-// heldLine is the line for n new held calls that heldWhat names what.
-func heldLine(what string, n int) string {
-	head := "onecli: the gateway holds a call for your person's approval"
-	if n > 1 {
-		head = "onecli: the gateway holds " + strconv.Itoa(n) + " calls for your person's approval"
+// line is the note as one line. A kept call's ends with the command that
+// collects its answer, for an agent to run as it is.
+func (n waitingNote) line(vault string) string {
+	var head, tail string
+	switch {
+	case n.id == "" && n.n > 1:
+		head = "onecli: the gateway holds " + strconv.Itoa(n.n) + " calls for your person's approval"
+	case n.id == "":
+		head = "onecli: the gateway holds a call for your person's approval"
+	case n.state == sessionapi.StateSending:
+		head = "onecli: your person approved a call, and OneCLI is sending it"
+		tail = ". Get its answer: " + approvalWaitCommand(n.id, vault)
+	default:
+		head = "onecli: a call waits for your person's approval, and nothing was sent yet"
+		tail = ". Once they approve, get its answer: " + approvalWaitCommand(n.id, vault)
 	}
-	if what == "" {
-		return head
+	if n.what != "" {
+		head += ": " + n.what
 	}
-	return head + ": " + what
+	return head + tail
 }
 
 // lockedWriter makes each write to w one step, for a stream that is not

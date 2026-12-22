@@ -1,0 +1,460 @@
+package cli
+
+import (
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+)
+
+// testApprovalID is the id of a kept call, as the API makes one.
+const testApprovalID = "0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44"
+
+// approvalRoute is the route of one approval of the fake API.
+const approvalRoute = "/v2/agent-sessions/me/approvals/" + testApprovalID
+
+// approvalHarness is a harness of an agent that holds a session's token.
+func approvalHarness(t *testing.T) *harness {
+	t.Helper()
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	return newHarness(t)
+}
+
+// approvalIn is the API's answer for the test's call in this state.
+func approvalIn(state string, answer map[string]any) map[string]any {
+	return map[string]any{
+		"id": testApprovalID, "state": state, "method": "POST", "host": "api.example.com", "path": "/v1/refunds",
+		"createdAt": "2026-12-17T14:28:05Z", "expiresAt": "2026-12-17T14:43:05Z",
+		"approveUrl": testApproveLink, "answer": answer,
+	}
+}
+
+// textAnswer is a kept answer with this status and text body.
+func textAnswer(status int, body string) map[string]any {
+	return map[string]any{"status": status, "headers": map[string]string{"content-type": "application/json"},
+		"body": body, "bodyEncoding": "utf8", "bodyKept": true}
+}
+
+// approvalAnswers makes the fake API answer the reads of the test's call
+// with these, in order, the last one again for every read after.
+func approvalAnswers(h *harness, answers ...func(w http.ResponseWriter)) {
+	var mu sync.Mutex
+	asked := 0
+	h.api.on("GET "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		answer := answers[min(asked, len(answers)-1)]
+		asked++
+		mu.Unlock()
+		answer(w)
+	}))
+}
+
+// inState answers with the test's call in this state.
+func inState(state string, answer map[string]any) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) { writeJSON(w, 200, approvalIn(state, answer)) }
+}
+
+// refusedWith answers with an error of this status.
+func refusedWith(status int, code string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) { writeV2Error(w, status, code, "No.") }
+}
+
+// waitingRows makes the fake API list these calls as waiting.
+func waitingRows(h *harness, rows ...map[string]any) {
+	h.api.on("GET /v2/agent-sessions/me/approvals", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"data": rows, "nextCursor": nil, "approveUrl": testApproveLink})
+	}))
+}
+
+var (
+	keptRow = map[string]any{"id": testApprovalID, "method": "POST", "host": "api.example.com", "path": "/v1/refunds",
+		"createdAt": "2026-12-17T14:28:05Z", "expiresAt": "2026-12-17T14:43:05Z", "kept": true, "state": "waiting"}
+	heldRow = map[string]any{"id": "apr_2", "method": "GET", "host": "db.example.com", "path": "/",
+		"createdAt": nil, "expiresAt": nil, "kept": false, "state": "waiting"}
+)
+
+// `onecli approvals` and `onecli approvals list` print the same: each
+// call that waits, with the page where its person answers.
+func TestApprovalsListsWhatWaits(t *testing.T) {
+	for _, args := range [][]string{{"approvals"}, {"approvals", "list"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			h := approvalHarness(t)
+			waitingRows(h, keptRow, heldRow)
+			h.ok(args...)
+			list := h.list()
+			if len(list) != 2 {
+				t.Fatalf("list = %v", list)
+			}
+			want := map[string]any{"id": testApprovalID, "state": "waiting", "kept": true, "method": "POST",
+				"host": "api.example.com", "path": "/v1/refunds", "created_at": "2026-12-17T14:28:05Z",
+				"expires_at": "2026-12-17T14:43:05Z", "approve_url": testApproveLink}
+			if !maps.Equal(list[0], want) {
+				t.Fatalf("row = %v\nwant %v", list[0], want)
+			}
+			// A held call has no times, and is not kept.
+			if list[1]["id"] != "apr_2" || list[1]["kept"] != false || list[1]["expires_at"] != "" {
+				t.Fatalf("held row = %v", list[1])
+			}
+			h.mustNotContain(testToken)
+		})
+	}
+}
+
+// With nothing waiting the list is empty, and a link of a bad shape is
+// never shown.
+func TestApprovalsListEdges(t *testing.T) {
+	h := approvalHarness(t)
+	h.ok("approvals")
+	if got := strings.TrimSpace(h.stdout.String()); got != "[]" {
+		t.Fatalf("stdout %q", got)
+	}
+	h.api.on("GET /v2/agent-sessions/me/approvals", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"data": []any{keptRow}, "approveUrl": "https://app.example.com/approve/$(id)"})
+	}))
+	h.ok("approvals")
+	if _, shown := h.list()[0]["approve_url"]; shown {
+		t.Fatalf("a link of a bad shape was shown: %s", h.stdout)
+	}
+	// A row of an API older than kept calls reads as waiting.
+	waitingRows(h, map[string]any{"id": "apr_9", "method": "GET", "host": "a.example.com", "path": "/"})
+	h.ok("approvals")
+	if row := h.list()[0]; row["state"] != "waiting" || row["kept"] != false {
+		t.Fatalf("row = %v", row)
+	}
+}
+
+// At a terminal the list is a table, with the page and the next command.
+func TestApprovalsTable(t *testing.T) {
+	h := approvalHarness(t).terminal()
+	waitingRows(h, keptRow)
+	h.ok("approvals")
+	for _, want := range []string{"ID", testApprovalID, "POST", "api.example.com", "/v1/refunds",
+		"Your person approves or denies at:\n  " + testApproveLink + "\n", "onecli approvals wait <id>"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("the table lacks %q:\n%s", want, h.stdout)
+		}
+	}
+	waitingRows(h)
+	h.ok("approvals")
+	if got := h.stdout.String(); got != "No call of this session waits for approval.\n" {
+		t.Fatalf("stdout %q", got)
+	}
+}
+
+// An answered call: stdout is the body as the service sent it and nothing
+// else, the status is on stderr, and the read asked the API to hold it.
+func TestApprovalsWaitPrintsTheAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer map[string]any
+		body   string
+		notes  string
+	}{
+		{"text", textAnswer(201, "{\"id\":\"re_1\"}\n"), "{\"id\":\"re_1\"}\n",
+			"onecli: the call was approved and sent. Its answer has status 201\n"},
+		{"bytes that are not text", map[string]any{"status": 200, "headers": map[string]string{},
+			"body": "AAH/Cg==", "bodyEncoding": "base64", "bodyKept": true}, "\x00\x01\xff\n",
+			"onecli: the call was approved and sent. Its answer has status 200\n"},
+		{"an empty body", textAnswer(204, ""), "",
+			"onecli: the call was approved and sent. Its answer has status 204\n"},
+		{"a refusal of OneCLI's own", textAnswer(403, `{"error":"approval_no_longer_valid"}`),
+			`{"error":"approval_no_longer_valid"}`,
+			"onecli: the call was approved and sent. Its answer has status 403\n"},
+		{"a body too large to keep", map[string]any{"status": 200, "headers": map[string]string{},
+			"body": "", "bodyEncoding": "utf8", "bodyKept": false}, "",
+			"onecli: the call was approved and sent. Its answer has status 200\n" +
+				"onecli: the answer's body was larger than 1 MiB and was not kept: only its status and headers are (--json)\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := approvalHarness(t)
+			approvalAnswers(h, inState("answered", tc.answer))
+			h.ok("approvals", "wait", testApprovalID)
+			if got := h.stdout.String(); got != tc.body {
+				t.Fatalf("stdout %q, want the body alone: %q", got, tc.body)
+			}
+			if got := h.stderr.String(); got != tc.notes {
+				t.Fatalf("stderr %q\nwant   %q", got, tc.notes)
+			}
+			calls := h.api.callsTo("GET " + approvalRoute)
+			if len(calls) != 1 || calls[0].Query != "wait=30" || calls[0].Auth != "Bearer "+testToken {
+				t.Fatalf("calls = %+v", calls)
+			}
+			h.mustNotContain(testToken)
+		})
+	}
+}
+
+// --json prints the call with its answer as one object, the body as the
+// API sent it.
+func TestApprovalsWaitJSON(t *testing.T) {
+	h := approvalHarness(t)
+	approvalAnswers(h, inState("answered", textAnswer(201, `{"id":"re_1"}`)))
+	h.ok("approvals", "wait", testApprovalID, "--json")
+	got := h.object()
+	answer, _ := got["answer"].(map[string]any)
+	if got["id"] != testApprovalID || got["state"] != "answered" || got["approve_url"] != testApproveLink ||
+		got["expires_at"] != "2026-12-17T14:43:05Z" || answer["status"] != 201.0 || answer["body"] != `{"id":"re_1"}` ||
+		answer["body_encoding"] != "utf8" || answer["body_kept"] != true {
+		t.Fatalf("object = %v", got)
+	}
+	if h.stderr.Len() != 0 {
+		t.Fatalf("stderr %q", h.stderr)
+	}
+}
+
+// Every other way a wait ends has an exit code and a code of its own, and
+// writes nothing to stdout.
+func TestApprovalsWaitOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		state, code string
+		exit        int
+	}{
+		{"denied", exitcode.CodeApprovalDenied, 10},
+		{"expired", exitcode.CodeApprovalExpired, 11},
+		{"cancelled", exitcode.CodeApprovalCancelled, 12},
+		{"unknown", exitcode.CodeApprovalUnknown, 13},
+		{"a state of a newer API", exitcode.CodeError, 1},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			h := approvalHarness(t)
+			approvalAnswers(h, inState(tc.state, nil))
+			e := h.fails(tc.code, tc.exit, "approvals", "wait", testApprovalID)
+			if h.stdout.Len() != 0 || e.Action == "" {
+				t.Fatalf("stdout %q, action %q", h.stdout, e.Action)
+			}
+		})
+	}
+}
+
+// A call this session does not have is not found, with where to look.
+func TestApprovalsWaitNotFound(t *testing.T) {
+	h := approvalHarness(t)
+	e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "approvals", "wait", testApprovalID)
+	if !strings.Contains(e.Action, "'onecli approvals'") || h.stdout.Len() != 0 {
+		t.Fatalf("action %q, stdout %q", e.Action, h.stdout)
+	}
+	if n := len(h.api.callsTo("GET " + approvalRoute)); n != 1 {
+		t.Fatalf("%d reads of a call that is not there", n)
+	}
+}
+
+// The wait reads until the call has its outcome, says once where the
+// person answers, and gets past a read that failed for now.
+func TestApprovalsWaitReadsUntilTheOutcome(t *testing.T) {
+	h := approvalHarness(t)
+	approvalAnswers(h, inState("waiting", nil), refusedWith(503, "unavailable"), refusedWith(429, "rate_limited"),
+		inState("sending", nil), inState("answered", textAnswer(200, "done")))
+	h.ok("approvals", "wait", testApprovalID)
+	if got := h.stdout.String(); got != "done" {
+		t.Fatalf("stdout %q", got)
+	}
+	want := "onecli: waiting for your person to approve or deny at: " + testApproveLink + "\n" +
+		"onecli: the call was approved and sent. Its answer has status 200\n"
+	if got := h.stderr.String(); got != want {
+		t.Fatalf("stderr %q", got)
+	}
+	if n := len(h.api.callsTo("GET " + approvalRoute)); n != 5 {
+		t.Fatalf("%d reads, want 5", n)
+	}
+	// It paused after each failure, and never without end.
+	if len(h.slept) < 2 || !slices.Contains(h.slept, approvalRetryGap) {
+		t.Fatalf("slept %v", h.slept)
+	}
+}
+
+// A call that still waits when the time is over ends the wait with its own
+// exit code and the command to run again. Each read asks for the time
+// that is left, never more than the API takes.
+func TestApprovalsWaitTimesOut(t *testing.T) {
+	h := approvalHarness(t)
+	approvalAnswers(h, inState("waiting", nil))
+	e := h.fails(exitcode.CodeApprovalPending, exitcode.ApprovalPending, "approvals", "wait", testApprovalID, "--timeout", "3s")
+	if e.Error != "the call still has no outcome after 3s: it is waiting" ||
+		!strings.Contains(e.Action, "'onecli approvals wait "+testApprovalID+"'") || !strings.Contains(e.Action, testApproveLink) {
+		t.Fatalf("error %q, action %q", e.Error, e.Action)
+	}
+	calls := h.api.callsTo("GET " + approvalRoute)
+	if len(calls) < 2 || len(calls) > 4 || calls[0].Query != "wait=3" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	var slept time.Duration
+	for _, d := range h.slept {
+		slept += d
+	}
+	if slept >= 3*time.Second {
+		t.Fatalf("slept %v of a 3s wait", h.slept)
+	}
+	if h.stdout.Len() != 0 {
+		t.Fatalf("stdout %q", h.stdout)
+	}
+}
+
+// An API that never answers the read is not "not found": the wait ends
+// with that failure once its time is over.
+func TestApprovalsWaitEndsWithTheFailure(t *testing.T) {
+	h := approvalHarness(t)
+	approvalAnswers(h, refusedWith(503, "unavailable"))
+	h.fails(exitcode.CodeUnavailable, exitcode.Error, "approvals", "wait", testApprovalID, "--timeout", "12s")
+	if n := len(h.api.callsTo("GET " + approvalRoute)); n < 2 {
+		t.Fatalf("%d reads: a failure for now was not asked again", n)
+	}
+}
+
+// What is not an approval's id, or not a time, is refused before any call
+// and never repeated.
+func TestApprovalsRefuseBadInput(t *testing.T) {
+	h := approvalHarness(t)
+	for _, args := range [][]string{
+		{"approvals", "wait", "../me"},
+		{"approvals", "wait", "a b"},
+		{"approvals", "wait", canary + "="},
+		{"approvals", "wait", strings.Repeat("a", 65)},
+		{"approvals", "cancel", "$(id)"},
+		{"approvals", "wait", testApprovalID, "--timeout", "0s"},
+	} {
+		h.fails(exitcode.CodeValidation, exitcode.Error, args...)
+		h.mustNotContain(canary)
+	}
+	h.fails(exitcode.CodeUsage, exitcode.Error, "approvals", "wait")
+	h.fails(exitcode.CodeUsage, exitcode.Error, "approvals", "cancel")
+	h.fails(exitcode.CodeUsage, exitcode.Error, "approvals", "approve", testApprovalID)
+	if calls := h.api.allCalls(); len(calls) != 0 {
+		t.Fatalf("bad input reached the API: %+v", calls)
+	}
+}
+
+// Cancelling says so, and cancelling again succeeds the same.
+func TestApprovalsCancel(t *testing.T) {
+	h := approvalHarness(t)
+	h.api.on("DELETE "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	for range 2 {
+		h.ok("approvals", "cancel", testApprovalID)
+		if got := h.object(); got["id"] != testApprovalID || got["cancelled"] != true || len(got) != 2 {
+			t.Fatalf("object = %v", got)
+		}
+	}
+	if calls := h.api.callsTo("DELETE " + approvalRoute); len(calls) != 2 || calls[0].Auth != "Bearer "+testToken || calls[0].Raw != "" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	h.terminal().ok("approvals", "cancel", testApprovalID)
+	if got := h.stdout.String(); got != "✓ Cancelled the call "+testApprovalID+". Nothing was sent.\n" {
+		t.Fatalf("stdout %q", got)
+	}
+}
+
+// A call that cannot be cancelled any more says how to see what became of
+// it, and one that is not there says where the ids are.
+func TestApprovalsCancelRefused(t *testing.T) {
+	h := approvalHarness(t)
+	h.api.on("DELETE "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 409, "conflict", "The call is being sent.")
+	}))
+	e := h.fails(exitcode.CodeConflict, exitcode.Conflict, "approvals", "cancel", testApprovalID)
+	if e.Error != "The call is being sent." || !strings.Contains(e.Action, "'onecli approvals wait "+testApprovalID+"'") {
+		t.Fatalf("error %q, action %q", e.Error, e.Action)
+	}
+	h.api.on("DELETE "+approvalRoute, nil)
+	e = h.fails(exitcode.CodeNotFound, exitcode.NotFound, "approvals", "cancel", testApprovalID)
+	if !strings.Contains(e.Action, "'onecli approvals'") {
+		t.Fatalf("action %q", e.Action)
+	}
+}
+
+// A dry run of a cancel sends nothing.
+func TestApprovalsCancelDryRun(t *testing.T) {
+	h := approvalHarness(t)
+	h.ok("approvals", "cancel", testApprovalID, "--dry-run")
+	payload, _ := h.object()["payload"].(map[string]any)
+	if payload["method"] != "DELETE" || payload["path"] != approvalRoute {
+		t.Fatalf("payload %v", payload)
+	}
+	if calls := h.api.allCalls(); len(calls) != 0 {
+		t.Fatalf("a dry run made calls: %+v", calls)
+	}
+}
+
+// With no session here the commands say what to do, and call nothing.
+func TestApprovalsNeedASession(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t)
+	for _, args := range [][]string{{"approvals"}, {"approvals", "wait", testApprovalID}, {"approvals", "cancel", testApprovalID}} {
+		if e := h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, args...); e.Action == "" {
+			t.Fatalf("%v: no next step", args)
+		}
+	}
+}
+
+// With a sign-in the commands speak for the session of the vault named,
+// and the command to run again names the same vault.
+func TestApprovalsWithASignIn(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	waitingRows(h, keptRow)
+	h.ok("approvals", "--vault", "team")
+	if list := h.list(); len(list) != 1 || list[0]["id"] != testApprovalID {
+		t.Fatalf("list = %v", list)
+	}
+	approvalAnswers(h, inState("sending", nil))
+	e := h.fails(exitcode.CodeApprovalPending, exitcode.ApprovalPending,
+		"approvals", "wait", testApprovalID, "--vault", "team", "--timeout", "1s")
+	if !strings.Contains(e.Action, "'onecli approvals wait "+testApprovalID+" --vault team'") || !strings.HasSuffix(e.Error, "it is sending") {
+		t.Fatalf("error %q, action %q", e.Error, e.Action)
+	}
+	for _, call := range h.api.callsTo("GET " + approvalRoute) {
+		if call.Auth != "Bearer "+testRunToken || call.Door != doorPerson {
+			t.Fatalf("a read went as %q to the %s door", call.Auth, call.Door)
+		}
+	}
+}
+
+// Inside an `onecli run` the commands reach the run's session through its
+// forwarder, which adds the token.
+func TestApprovalsInsideARun(t *testing.T) {
+	h, run := startTestRun(t, nil)
+	run.inside(t)
+	// The call that was kept went out through the run's forwarder, which
+	// started the session for it. The list only reads with that session.
+	if _, err := run.src.Session(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	waitingRows(h, keptRow)
+	h.ok("approvals")
+	if list := h.list(); len(list) != 1 || list[0]["id"] != testApprovalID {
+		t.Fatalf("list = %v", list)
+	}
+	approvalAnswers(h, inState("answered", textAnswer(200, "done")))
+	h.ok("approvals", "wait", testApprovalID)
+	if got := h.stdout.String(); got != "done" {
+		t.Fatalf("stdout %q", got)
+	}
+	if calls := h.api.callsTo("GET " + approvalRoute); len(calls) != 1 || calls[0].Query != "wait=30" ||
+		calls[0].Auth != "Bearer "+testRunToken {
+		t.Fatalf("calls = %+v", calls)
+	}
+	h.api.on("DELETE "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	h.ok("approvals", "cancel", testApprovalID)
+	h.mustNotContain(testRunToken)
+}
+
+func TestShellWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"team":         "team",
+		"vlt_1":        "vlt_1",
+		"My Vault":     "'My Vault'",
+		"it's":         `'it'\''s'`,
+		"$(id)":        "'$(id)'",
+		"":             "''",
+		"a;rm -rf /":   "'a;rm -rf /'",
+		"Ünïcode name": "'Ünïcode name'",
+	} {
+		if got := shellWord(in); got != want {
+			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
