@@ -336,7 +336,7 @@ type WaitingCall struct {
 	// its answer is read with Approval. A call that is not kept waits on
 	// its command's open connection, and ends with it.
 	Kept bool `json:"kept"`
-	// State is StateWaiting or StateSending. Empty from an older API.
+	// State is StateWaiting or StateSending.
 	State string `json:"state"`
 }
 

@@ -123,12 +123,6 @@ func TestApprovalsListEdges(t *testing.T) {
 	if _, shown := h.list()[0]["approve_url"]; shown {
 		t.Fatalf("a link of a bad shape was shown: %s", h.stdout)
 	}
-	// A row of an API older than kept calls reads as waiting.
-	waitingRows(h, map[string]any{"id": "apr_9", "method": "GET", "host": "a.example.com", "path": "/"})
-	h.ok("approvals")
-	if row := h.list()[0]; row["state"] != "waiting" || row["kept"] != false {
-		t.Fatalf("row = %v", row)
-	}
 }
 
 // At a terminal the list is a table, with the page and the next command.

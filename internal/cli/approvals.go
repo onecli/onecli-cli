@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"regexp"
@@ -128,7 +127,7 @@ func (f *Factory) listApprovals(ctx context.Context, vault string) error {
 	}
 	link := approveLink(waiting.ApproveURL)
 	return f.Printer().Print(mapRows(waiting.Calls, func(c sessionapi.WaitingCall) waitingCallOut {
-		return waitingCallOut{ID: c.ID, State: cmp.Or(c.State, sessionapi.StateWaiting), Kept: c.Kept,
+		return waitingCallOut{ID: c.ID, State: c.State, Kept: c.Kept,
 			Method: c.Method, Host: c.Host, Path: c.Path, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt, ApproveURL: link}
 	}), waitingCallsView)
 }
