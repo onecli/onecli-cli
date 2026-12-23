@@ -68,6 +68,15 @@ func namesQuerySecret(name string) bool {
 	return false
 }
 
+const (
+	// queryEnds end a value in a URL's query as a server ends it: the next
+	// pair and the fragment. A ";", a quote and a bracket are the value's.
+	queryEnds = "&#"
+	// valueEnds end the value of a key=value anywhere else: the next pair
+	// of a form body, and the ";" or the space behind a variable.
+	valueEnds = "&; \t\n\f\r"
+)
+
 // userFlags are the flags whose value is name:secret.
 var userFlags = []string{"-u", "--user", "--proxy-user", "-U"}
 
@@ -79,14 +88,16 @@ var (
 	headerRE = regexp.MustCompile(`^(-H|--header=|--proxy-header=)?([A-Za-z0-9_-]+):\s*(\S.*)$`)
 	// keyRE is the KEY of a word KEY=VALUE or --flag=VALUE.
 	keyRE = regexp.MustCompile(`^-{0,2}[A-Za-z0-9_.-]+$`)
-	// pairRE is one key=value of a query string or a form body.
-	pairRE = regexp.MustCompile(`(^|[?&;\s])([A-Za-z0-9_.\[\]%-]+)=([^&;#\s]*)`)
+	// pairRE is where one key=value starts, in a query string, a fragment
+	// or a form body: what stands in front of the key, the key, the "=".
+	pairRE = regexp.MustCompile(`(?:^|[?&;#\s])([A-Za-z0-9_.\[\]%-]+)=`)
 	// queryRE is a URL, or an address with no scheme, up to its query's
-	// "?", then the query. The query ends where the text around the URL
-	// ends it: at a space, a "#", a quote, or a character no URL holds
-	// unencoded (the backslash and the brackets of JSON and of a shell
-	// line). What follows the URL is the person's to read.
-	queryRE = regexp.MustCompile(`([^\s?#]+\?)([^\s#"'<>\\^{}|\x60]*)`)
+	// "?", then all that follows up to the next space (query).
+	queryRE = regexp.MustCompile(`([^\s?#]+\?)(\S*)`)
+	// quotedRE is the end of the text in front of a query whose URL was
+	// written inside quotes: the quote, with its backslash when it has
+	// one, right in front of the URL's scheme.
+	quotedRE = regexp.MustCompile(`(\\?["'])[A-Za-z][A-Za-z0-9+.-]*://[^"']*$`)
 	// userinfoRE is the part of a URL before its host that names who asks.
 	// The secret may hold an "@": the last one before the path ends it.
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/?#\s:@]*)(:[^/?#\s]*)?@`)
@@ -124,8 +135,8 @@ var innerName = func() string {
 //   - the secret of a URL: scheme://name:secret@host, scheme://secret@host
 //   - KEY=VALUE and --flag=VALUE whose key names a secret, and each such
 //     pair of a form body
-//   - each pair of a URL's query whose name names a credential there
-//     (namesQuerySecret): ?key=, ?sig=, ?code=
+//   - each pair of a URL's query, and of the fragment behind it, whose
+//     name names a credential there (namesQuerySecret): ?key=, ?sig=, ?code=
 //   - the word after a flag whose name names a secret
 //   - a header "Name: value" whose name names a secret
 //   - the secret of name:secret after -u, --user, --proxy-user and -U
@@ -175,11 +186,7 @@ func maskWord(before, word string) string {
 		!isForm(word) && !strings.ContainsAny(word, " \t\n") {
 		return key + "=" + Masked
 	}
-	word = queryRE.ReplaceAllStringFunc(word, func(found string) string {
-		m := queryRE.FindStringSubmatch(found)
-		return m[1] + maskPairs(m[2], namesQuerySecret)
-	})
-	word = maskPairs(word, namesSecret)
+	word = maskPairs(word)
 	word = userinfoRE.ReplaceAllStringFunc(word, func(found string) string {
 		m := userinfoRE.FindStringSubmatch(found)
 		if m[3] == "" {
@@ -201,18 +208,96 @@ func maskWord(before, word string) string {
 	return word
 }
 
-// maskPairs is text with the value of each key=value masked whose key
-// names a secret, as names says. A value that is masked already stays as
-// it is: it was a URL's, and masking it again would take what follows the
-// URL in the word.
-func maskPairs(text string, names func(string) bool) string {
-	return pairRE.ReplaceAllStringFunc(text, func(pair string) string {
-		m := pairRE.FindStringSubmatch(pair)
-		if m[3] == "" || strings.HasPrefix(m[3], Masked) || !names(m[2]) {
-			return pair
+// maskPairs is word with the value of each key=value masked whose key
+// names a secret. Behind the "?" of a URL the key goes by the names a
+// query has (namesQuerySecret) and the value ends as query.valueEnd says.
+// Anywhere else the key goes by namesSecret, and the value ends at one of
+// valueEnds. The word is read once, as it was typed: no value is left
+// alone for looking masked.
+func maskPairs(word string) string {
+	queries := urlQueries(word)
+	var out strings.Builder
+	shown := 0
+	for _, at := range pairRE.FindAllStringSubmatchIndex(word, -1) {
+		key, value := word[at[2]:at[3]], at[1]
+		if value < shown {
+			// It stands inside a value that is masked.
+			continue
 		}
-		return m[1] + m[2] + "=" + Masked
-	})
+		i := slices.IndexFunc(queries, func(q query) bool { return q.start < value && value <= q.end })
+		var end int
+		switch {
+		case i >= 0 && namesQuerySecret(key):
+			end = queries[i].valueEnd(word, value)
+		case i < 0 && namesSecret(key):
+			end = endOf(word, value, len(word), valueEnds)
+		default:
+			continue
+		}
+		if end == value {
+			continue
+		}
+		out.WriteString(word[shown:value])
+		out.WriteString(Masked)
+		shown = end
+	}
+	out.WriteString(word[shown:])
+	return out.String()
+}
+
+// query is what follows the "?" of a URL in a word, up to the next space:
+// the URL's query and its fragment and, for a URL written inside quotes,
+// what follows them. A key in all of it goes by a query's names, so a
+// wrong guess of where the URL ends hides a word, and shows no credential.
+type query struct {
+	start, end int
+	// closing is the quote that closes a URL written inside quotes, as
+	// the one in front of the URL is written (\" in escaped JSON). It is
+	// empty for a URL with no quote right in front of it: that one's
+	// quotes are its own, as a whole word's are.
+	closing string
+}
+
+// urlQueries are the queries of word.
+func urlQueries(word string) []query {
+	var found []query
+	for _, at := range queryRE.FindAllStringSubmatchIndex(word, -1) {
+		q := query{start: at[4], end: at[5]}
+		if m := quotedRE.FindStringSubmatch(word[at[2]:at[3]]); m != nil {
+			q.closing = m[1]
+		}
+		found = append(found, q)
+	}
+	return found
+}
+
+// valueEnd is where the value ends that starts at value: at one of
+// queryEnds, at the closing quote, or with q. A quote behind a backslash
+// closes nothing: it is the value's. Nor does one with a backslash or a
+// quote right behind it: a shell goes on with its word there, which is
+// how a quote is written inside quotes. The value then has its other
+// ends only.
+func (q query) valueEnd(word string, value int) int {
+	end := endOf(word, value, q.end, queryEnds)
+	for at := value; q.closing != "" && at < end; at++ {
+		if !strings.HasPrefix(word[at:end], q.closing) || word[at-1] == '\\' {
+			continue
+		}
+		if next := at + len(q.closing); next < len(word) && strings.IndexByte(`"'\`, word[next]) >= 0 {
+			break
+		}
+		return at
+	}
+	return end
+}
+
+// endOf is where the value ends that starts at value in word: at the
+// first of ends, and at last when there is none before it.
+func endOf(word string, value, last int, ends string) int {
+	if n := strings.IndexAny(word[value:last], ends); n >= 0 {
+		return value + n
+	}
+	return last
 }
 
 // maskInner masks inside a word that holds spaces: the flags, headers and
