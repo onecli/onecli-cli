@@ -129,11 +129,14 @@ var (
 	// schemeRE is a token behind the scheme of an Authorization header.
 	schemeRE = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)[^\s"',;]+`)
 
-	// The same inside one word that holds spaces, as the script of
-	// `sh -c` does: up to the value of the flag that takes name:secret, and
-	// up to the value of "name: value", whose name may stand in quotes.
+	// The same inside one word, a script or one that holds spaces: up to the
+	// value of the flag that takes name:secret, and up to the value of
+	// "name: value", whose name may stand in quotes.
 	innerUserRE   = regexp.MustCompile(`(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)`)
 	innerHeaderRE = regexp.MustCompile(`(?i)` + innerName + `([\\"']*):\s*`)
+	// maskedRE is a value maskJSON masked, with nothing behind it that code
+	// may have added to it.
+	maskedRE = regexp.MustCompile(`^\\*"\*\*\*\\*"\s*[,}\]]`)
 )
 
 // innerName is a name that names a secret, as a pattern: secretNames with
@@ -242,7 +245,7 @@ func maskWord(before, word string, read syntax) string {
 	})
 	word = maskJSON(word, read)
 	word = schemeRE.ReplaceAllString(word, "${1}${2}"+Masked)
-	if strings.ContainsAny(word, " \t\n") {
+	if read != argument || strings.ContainsAny(word, " \t\n") {
 		word = maskInner(word, read)
 	}
 	return word
@@ -481,25 +484,34 @@ func endOf(word string, value, last int, ends string) int {
 
 // maskJSON is word with the value of each JSON member masked whose name
 // names a secret: a string, a number, a word, a list or an object. JSON
-// inside a string of another JSON is read the same way.
+// inside a string of another JSON is read the same way. Where a script may
+// have written the JSON in two ways, what is secret in either is masked.
 func maskJSON(word string, read syntax) string {
 	var out strings.Builder
-	shown := 0
+	// shown is up to where word is written to out, and next where the next
+	// name may start: in front of shown when one way reads a value shorter.
+	shown, next := 0, 0
 	for _, at := range quoteRE.FindAllStringIndex(word, -1) {
+		if at[0] < next {
+			continue
+		}
 		quote := word[at[0]:at[1]]
-		escapes, ok := escapesOf(len(quote)-1, read)
-		if at[0] < shown || !ok {
-			// It stands inside a value that is masked, or opens no string.
-			continue
+		for _, written := range jsonWritten(len(quote)-1, read) {
+			end, whole := stringEnd(word, at[1], written)
+			colon := colonRE.FindString(word[end:])
+			if !whole || colon == "" || !memberNamesSecret(word[at[1]:end-len(quote)]) {
+				continue
+			}
+			value := end + len(colon)
+			if value >= shown {
+				out.WriteString(word[shown:value] + quote + Masked + quote)
+			}
+			end = jsonEnd(word, value, written)
+			if next <= at[0] || end < next {
+				next = end
+			}
+			shown = max(shown, end)
 		}
-		end, whole := stringEnd(word, at[1], escapes)
-		colon := colonRE.FindString(word[end:])
-		if !whole || colon == "" || !memberNamesSecret(word[at[1]:end-len(quote)]) {
-			continue
-		}
-		value := end + len(colon)
-		out.WriteString(word[shown:value] + quote + Masked + quote)
-		shown = jsonEnd(word, value, escapes)
 	}
 	out.WriteString(word[shown:])
 	return out.String()
@@ -526,31 +538,34 @@ func memberNamesSecret(name string) bool {
 // of a quote that a string holds, and for a backslash that a string holds.
 type jsonEscapes struct{ closing, held, backslash int }
 
-// escapesOf is how a JSON text is written whose strings open with that many
-// backslashes in front of the quote: none, 1 inside a string of another
-// JSON, 3 inside a string in that. Code writes each of them twice in single
-// quotes. ok is false for a number no JSON has.
-func escapesOf(backslashes int, read syntax) (escapes jsonEscapes, ok bool) {
-	times := 1
-	if read == code && backslashes%2 == 0 {
-		times = 2
+// jsonWritten are the ways a JSON text may be written whose strings open with
+// that many backslashes in front of the quote: none, 1 inside a string of
+// another JSON, 3 inside a string in that. A string of a script that stands
+// in other quotes than these writes each of them twice.
+func jsonWritten(backslashes int, read syntax) []jsonEscapes {
+	var ways []jsonEscapes
+	for times := 1; times <= 2; times++ {
+		closing := backslashes / times
+		if closing*times != backslashes || closing&(closing+1) != 0 || times == 2 && read == argument {
+			continue
+		}
+		ways = append(ways, jsonEscapes{
+			closing:   closing * times,
+			held:      (2*closing + 1) * times,
+			backslash: (2*closing + 2) * times,
+		})
 	}
-	closing := backslashes / times
-	return jsonEscapes{
-		closing:   closing * times,
-		held:      (2*closing + 1) * times,
-		backslash: (2*closing + 2) * times,
-	}, closing&(closing+1) == 0
+	return ways
 }
 
 // jsonEnd is where the JSON value ends that starts at value in text, and
 // the end of text for one that was cut.
-func jsonEnd(text string, value int, escapes jsonEscapes) int {
+func jsonEnd(text string, value int, written jsonEscapes) int {
 	depth := 0
 	for at := value; at < len(text); at++ {
 		switch text[at] {
 		case '"':
-			end, _ := stringEnd(text, at+1, escapes)
+			end, _ := stringEnd(text, at+1, written)
 			if depth == 0 {
 				return end
 			}
@@ -576,7 +591,7 @@ func jsonEnd(text string, value int, escapes jsonEscapes) int {
 // stringEnd is where the JSON string ends, its closing quote included,
 // whose inside starts at start in text. It is whole when it ends, and holds
 // no quote of a JSON around it.
-func stringEnd(text string, start int, escapes jsonEscapes) (end int, whole bool) {
+func stringEnd(text string, start int, written jsonEscapes) (end int, whole bool) {
 	whole = true
 	backslashes := 0
 	for at := start; at < len(text); at++ {
@@ -585,10 +600,10 @@ func stringEnd(text string, start int, escapes jsonEscapes) (end int, whole bool
 			backslashes++
 			continue
 		case '"':
-			switch backslashes % escapes.backslash {
-			case escapes.closing:
+			switch backslashes % written.backslash {
+			case written.closing:
 				return at + 1, whole
-			case escapes.held:
+			case written.held:
 			default:
 				whole = false
 			}
@@ -598,8 +613,8 @@ func stringEnd(text string, start int, escapes jsonEscapes) (end int, whole bool
 	return len(text), false
 }
 
-// maskInner masks inside a word that holds spaces: name:secret behind its
-// flag, and headers.
+// maskInner masks inside a script, or a word that holds spaces: name:secret
+// behind its flag, headers, and the members of an object in code.
 func maskInner(word string, read syntax) string {
 	word = replaceBehind(innerUserRE, word, func(at []int) (int, string) {
 		end, closing := scriptEnd(word, at[1], shell, "")
@@ -607,6 +622,9 @@ func maskInner(word string, read syntax) string {
 	})
 	return replaceBehind(innerHeaderRE, word, func(at []int) (int, string) {
 		value, quote := at[1], word[at[2]:at[3]]
+		if m := maskedRE.FindString(word[value:]); m != "" && strings.Contains(quote, `"`) {
+			return value + len(m), m
+		}
 		if quote != "" && read != code && strings.HasPrefix(word[value:], quote) {
 			return quotedEnd(word, value, quote), quote + Masked + quote
 		}
