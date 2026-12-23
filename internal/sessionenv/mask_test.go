@@ -36,6 +36,20 @@ func TestMaskCredentials(t *testing.T) {
 			[]string{"curl", "https://example.com/x?page=2&access_key=***#top"}},
 		{"the whole name pin", []string{"tool", "PIN=1234", "--pin=1234", "--pin", "1234"}, []string{"tool", "PIN=***", "--pin=***", "--pin", "***"}},
 
+		// The query of a URL, by the names that carry a credential there.
+		{"a key in a URL's query", []string{"curl", "https://maps.example.com/geo?address=1+Main+St&key=s3cr3t"},
+			[]string{"curl", "https://maps.example.com/geo?address=1+Main+St&key=***"}},
+		{"a signed URL", []string{"curl", "-o", "f", "https://bucket.s3.amazonaws.com/f?X-Amz-Credential=s3cr3t&X-Amz-Expires=60&X-Amz-Signature=s3cr3t"},
+			[]string{"curl", "-o", "f", "https://bucket.s3.amazonaws.com/f?X-Amz-Credential=***&X-Amz-Expires=60&X-Amz-Signature=***"}},
+		{"a code and a session", []string{"curl", "https://example.com/cb?code=s3cr3t&state=a&session_id=s3cr3t&sig=s3cr3t#top"},
+			[]string{"curl", "https://example.com/cb?code=***&state=a&session_id=***&sig=***#top"}},
+		{"a name written with percent signs", []string{"curl", "https://example.com/f?X%2DAmz%2DSignature=s3cr3t&n=1"},
+			[]string{"curl", "https://example.com/f?X%2DAmz%2DSignature=***&n=1"}},
+		{"an address with no scheme", []string{"http", "GET", "example.com/x?subscription-key=s3cr3t&page=2"},
+			[]string{"http", "GET", "example.com/x?subscription-key=***&page=2"}},
+		{"a URL's query in a script", []string{"sh", "-c", "curl -s 'https://example.com/x?key=s3cr3t&page=2' | jq ."},
+			[]string{"sh", "-c", "curl -s 'https://example.com/x?key=***&page=2' | jq ."}},
+
 		// A flag, then its value.
 		{"a flag and its value", []string{"tool", "--password", "s3cr3t", "--token", "s3cr3t", "--api-key", "s3cr3t", "--client-secret", "s3cr3t", "next"},
 			[]string{"tool", "--password", "***", "--token", "***", "--api-key", "***", "--client-secret", "***", "next"}},
@@ -88,6 +102,8 @@ func TestMaskCredentials(t *testing.T) {
 		{"a plain flag with its value", []string{"tool", "--output=file.json", "--output", "file.json", "-o", "x"}, nil},
 		{"a URL with a port and a query", []string{"curl", "https://example.com:8443/v1/items?page=2&sort=name", "http://127.0.0.1:8080/"}, nil},
 		{"a name that holds pin", []string{"tool", "--spinner=dots", "--mapping", "a:b", "PINNED=1"}, nil},
+		{"a key, a code and an author that are in no query", []string{"aws", "s3api", "get-object", "--key", "reports/q4.csv", "--author=ada", "code=7"}, nil},
+		{"a form body with a code", []string{"curl", "-d", "code=7&state=a"}, nil},
 		{"plain JSON", []string{"curl", "-d", `{"name": "a", "amount": 5, "keys": ["a"]}`}, nil},
 		{"a plain form body", []string{"curl", "-d", "a=1&b=2"}, nil},
 		{"a script with nothing secret", []string{"sh", "-c", "git push -u origin main && sort -u file > out; echo done: ok"}, nil},
@@ -135,6 +151,26 @@ func TestNamesSecret(t *testing.T) {
 	for _, name := range []string{"", "name", "user", "key", "output", "spinner", "pinned", "mapping", "content-type", "accept", "page", "author"} {
 		if namesSecret(name) {
 			t.Errorf("%q names a secret", name)
+		}
+	}
+}
+
+// In the query of a URL more names carry a credential: every name that
+// names a secret anywhere, a name that ends in "key", and the names of
+// signatures, codes and sessions. The approve page masks the query of the
+// call by the same names.
+func TestNamesQuerySecret(t *testing.T) {
+	for _, name := range []string{
+		"key", "KEY", "api_key", "subscription-key", "x-api-key", "token", "access_token", "password", "sig", "signature",
+		"X-Amz-Signature", "X%2DAmz%2DSignature", "X-Amz-Credential", "tempauth", "authtoken", "code", "session_id", "upload_id",
+	} {
+		if !namesQuerySecret(name) {
+			t.Errorf("%q does not name a credential in a query", name)
+		}
+	}
+	for _, name := range []string{"", "page", "sort", "state", "address", "X-Amz-Expires", "limit", "q"} {
+		if namesQuerySecret(name) {
+			t.Errorf("%q names a credential in a query", name)
 		}
 	}
 }
