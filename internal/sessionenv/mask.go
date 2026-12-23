@@ -129,7 +129,7 @@ var (
 	// schemeRE is a token behind the scheme of an Authorization header.
 	schemeRE = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)[^\s"',;]+`)
 
-	// The same inside one word, code or one that holds spaces: up to the
+	// The same inside one word, a script or one that holds spaces: up to the
 	// value of the flag that takes name:secret, and up to the value of
 	// "name: value", whose name may stand in quotes.
 	innerUserRE   = regexp.MustCompile(`(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)`)
@@ -247,7 +247,7 @@ func maskWord(before, word string, read syntax) string {
 	})
 	word = maskJSON(word, read)
 	word = schemeRE.ReplaceAllString(word, "${1}${2}"+Masked)
-	if read != code && strings.ContainsAny(word, " \t\n") {
+	if read == shell || read == argument && strings.ContainsAny(word, " \t\n") {
 		word = maskInner(word, read)
 	}
 	return word
@@ -622,7 +622,7 @@ func stringEnd(text string, start int, written jsonEscapes) (end int, whole bool
 	return len(text), false
 }
 
-// maskInner masks inside code, or a word that holds spaces: name:secret
+// maskInner masks inside a script, or a word that holds spaces: name:secret
 // behind its flag, headers, and the members of an object in code.
 func maskInner(word string, read syntax) string {
 	word = replaceBehind(innerUserRE, word, func(at []int) (int, string) {
