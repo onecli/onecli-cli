@@ -71,11 +71,11 @@ func namesQuerySecret(name string) bool {
 	return false
 }
 
-// queryEnds end a value in a URL's query as a server ends it: the next
-// pair and the fragment. A ";", a quote and a bracket are the value's.
-const queryEnds = "&#"
-
 const (
+	// queryEnds end a value in a URL's query: the next pair, and the space
+	// behind the URL. A "#" is the value's: the "?" in front of it may be
+	// one of a form body, whose password may hold a "#".
+	queryEnds = "& \t\n"
 	// wordEnds end a word of a shell script where no quote is open.
 	wordEnds = " \t\n;&"
 	// codeEnds end a value in code where no quote and no bracket is open.
@@ -122,8 +122,9 @@ var (
 	// userinfoRE is the part of a URL before its host that names who asks.
 	// The secret may hold an "@": the last one before the path ends it.
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/?#\s:@]*)(:[^/?#\s]*)?@`)
-	// jsonRE is the name of a JSON member, up to its value.
-	jsonRE = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"\s*:\s*`)
+	// jsonRE is the name of a JSON member, up to its value. Its quotes
+	// have backslashes when the JSON stands in a string of another.
+	jsonRE = regexp.MustCompile(`(\\*)"((?:[^"\\]|\\+[^"\\])*)(\\*)"\s*:\s*`)
 	// schemeRE is a token behind the scheme of an Authorization header.
 	schemeRE = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)[^\s"',;]+`)
 
@@ -247,12 +248,12 @@ func maskWord(before, word string, read syntax) string {
 }
 
 // maskValues is word with each value masked that stands behind a name that
-// names a secret. Behind the "?" of a URL the name goes by the names a
-// query has (namesQuerySecret) and the value ends as query.valueEnd says.
-// Anywhere else the name goes by namesSecret, and the value ends as
-// scriptEnd says in a script or code, and as argumentEnd says in any other
-// word. The word is read once, as it was typed: no value is left
-// alone for looking masked.
+// names a secret (namesSecret), or a credential behind the "?" of a URL
+// (namesQuerySecret). The value ends as scriptEnd says in a script or code.
+// In any other word it ends as query.valueEnd says in a URL written inside
+// quotes, and else as argumentEnd says. A name that only a query has ends
+// its value where the query does, too. The word is read once, as it was
+// typed: no value is left alone for looking masked.
 func maskValues(word string, read syntax) string {
 	queries := urlQueries(word)
 	var out strings.Builder
@@ -266,17 +267,22 @@ func maskValues(word string, read syntax) string {
 		}
 		name := word[max(at[2], at[4]):max(at[3], at[5])]
 		i := slices.IndexFunc(queries, func(q query) bool { return q.start < value && value <= q.end })
+		ends := ""
+		if !namesSecret(name) {
+			if i < 0 || !namesQuerySecret(name) {
+				continue
+			}
+			ends = queryEnds
+		}
 		var end int
 		closing := ""
 		switch {
-		case i >= 0 && namesQuerySecret(name):
+		case read != argument:
+			end, closing = scriptEnd(word, value, read, ends)
+		case i >= 0 && queries[i].closing != "":
 			end = queries[i].valueEnd(word, value)
-		case i >= 0 || !namesSecret(name):
-			continue
-		case read == argument:
-			end = argumentEnd(word, value)
 		default:
-			end, closing = scriptEnd(word, value, read)
+			end = argumentEnd(word, value, ends)
 		}
 		if end == value+len(closing) {
 			continue
@@ -290,22 +296,23 @@ func maskValues(word string, read syntax) string {
 }
 
 // argumentEnd is where the value ends that starts at value in text, an
-// argument a program gets as it is. A space, a ";" and a quote are the
-// value's: nothing tells them from the secret's own. Only a form body ends
-// it before the text does, at its next "&", and a JSON text, at the end of
-// the string the value stands in.
-func argumentEnd(text string, value int) int {
+// argument a program gets as it is. A form body ends it at its next "&",
+// and a JSON text at the end of the string the value stands in. In any
+// other text it ends at the first of ends, for a name only a query has.
+// Every other character is the value's: nothing tells a space, a ";" or a
+// quote from the secret's own.
+func argumentEnd(text string, value int, ends string) int {
 	if json.Valid([]byte(text)) {
 		for _, at := range stringRE.FindAllStringIndex(text, -1) {
 			if start, end := at[0]+1, at[1]-1; start <= value && value <= end {
-				return start + argumentEnd(text[start:end], value-start)
+				return start + argumentEnd(text[start:end], value-start, ends)
 			}
 		}
 	}
 	if isForm(text) {
-		return endOf(text, value, len(text), "&")
+		ends = "&"
 	}
-	return len(text)
+	return endOf(text, value, len(text), ends)
 }
 
 // part is a part of a script with an end of its own: what a quote or a
@@ -352,12 +359,12 @@ func opened(script string, at int, in part, read syntax) part {
 // shell's or code. A shell's value ends with the word it stands in, whose
 // quotes may hold spaces and ";", and a value in code ends with its
 // expression. When the quotes were opened in front of the value, what they
-// hold is an argument (argumentEnd), and closing is the quote to put back
-// behind the masked value.
-func scriptEnd(script string, value int, read syntax) (end int, closing string) {
-	ends := wordEnds
+// hold is an argument (argumentEnd, by ends), and closing is the quote to
+// put back behind the masked value.
+func scriptEnd(script string, value int, read syntax, ends string) (end int, closing string) {
+	partEnds := wordEnds
 	if read == code {
-		ends = codeEnds
+		partEnds = codeEnds
 	}
 	parts := []part{{}}
 	// depth is how many parts are open where the value ends, and 0 in
@@ -372,14 +379,14 @@ func scriptEnd(script string, value int, read syntax) (end int, closing string) 
 				depth--
 			}
 		}
-		if len(parts) == depth && (c == in.closing || strings.IndexByte(ends, c) >= 0) {
+		if len(parts) == depth && (c == in.closing || strings.IndexByte(partEnds, c) >= 0) {
 			end = at
 			break
 		}
 		if c == in.closing {
 			parts = parts[:len(parts)-1]
 			if len(parts) == depth && in.start <= value {
-				if n := in.start + argumentEnd(script[in.start:at], value-in.start); n < at {
+				if n := in.start + argumentEnd(script[in.start:at], value-in.start, ends); n < at {
 					end = n
 					break
 				}
@@ -443,8 +450,8 @@ func urlQueries(word string) []query {
 
 // valueEnd is where the value ends that starts at value: at one of
 // queryEnds, at the closing quote, or with q. A quote behind a backslash
-// closes nothing: it is the value's. Nor does one with a backslash or a
-// quote right behind it: a shell goes on with its word there, which is
+// closes nothing: it is the value's. Nor does one beside another quote or
+// in front of a backslash: a shell goes on with its word there, which is
 // how a quote is written inside quotes. The value then has its other
 // ends only.
 func (q query) valueEnd(word string, value int) int {
@@ -453,7 +460,8 @@ func (q query) valueEnd(word string, value int) int {
 		if !strings.HasPrefix(word[at:end], q.closing) || word[at-1] == '\\' {
 			continue
 		}
-		if next := at + len(q.closing); next < len(word) && strings.IndexByte(`"'\`, word[next]) >= 0 {
+		next := at + len(q.closing)
+		if strings.ContainsAny(word[at-1:at]+word[next:min(next+1, len(word))], `"'\`) {
 			break
 		}
 		return at
@@ -474,27 +482,37 @@ func endOf(word string, value, last int, ends string) int {
 // names a secret: a string, a number, a word, a list or an object.
 func maskJSON(word string) string {
 	return replaceBehind(jsonRE, word, func(at []int) (int, string) {
-		if !namesSecret(word[at[2]:at[3]]) {
+		open, name, escape := word[at[2]:at[3]], word[at[4]:at[5]], word[at[6]:at[7]]
+		if !namesSecret(name) || len(escape) > len(open) {
+			// The last: a quote the text itself holds closes no name.
 			return at[1], ""
 		}
-		return jsonEnd(word, at[1]), `"` + Masked + `"`
+		return jsonEnd(word, at[1], len(escape)), escape + `"` + Masked + escape + `"`
 	})
 }
 
 // jsonEnd is where the JSON value ends that starts at value in text, and
-// the end of text for one that was cut.
-func jsonEnd(text string, value int) int {
+// the end of text for one that was cut. escapes is how many backslashes
+// stand in front of each of its quotes: 0, 1 inside a string of another
+// JSON, 3 inside a string in that.
+func jsonEnd(text string, value, escapes int) int {
 	depth := 0
 	for at := value; at < len(text); at++ {
 		switch text[at] {
 		case '"':
-			for at++; at < len(text) && text[at] != '"'; at++ {
-				if text[at] == '\\' {
-					at++
+			// Two more of the same backslashes in front of a quote are a
+			// backslash the string holds, one more is a quote it holds.
+			for run := 0; at+1 < len(text); {
+				at++
+				if text[at] == '"' && run%(2*(escapes+1)) == escapes {
+					break
+				}
+				if run++; text[at] != '\\' {
+					run = 0
 				}
 			}
 			if depth == 0 {
-				return min(at+1, len(text))
+				return at + 1
 			}
 		case '[', '{':
 			depth++
@@ -518,7 +536,7 @@ func jsonEnd(text string, value int) int {
 // flag, and headers.
 func maskInner(word string, read syntax) string {
 	word = replaceBehind(innerUserRE, word, func(at []int) (int, string) {
-		end, closing := scriptEnd(word, at[1], shell)
+		end, closing := scriptEnd(word, at[1], shell, "")
 		return end, maskUser(word[at[1]:end-len(closing)]) + closing
 	})
 	return replaceBehind(innerHeaderRE, word, func(at []int) (int, string) {
@@ -550,9 +568,9 @@ func quotedEnd(word string, value int, quote string) int {
 // it ends with its line. Else it ends as scriptEnd says.
 func headerEnd(word string, value int, read syntax) (end int, closing string) {
 	if read == argument {
-		return endOf(word, value, argumentEnd(word, value), "\n"), ""
+		return endOf(word, value, argumentEnd(word, value, ""), "\n"), ""
 	}
-	end, closing = scriptEnd(word, value, read)
+	end, closing = scriptEnd(word, value, read, "")
 	if closing == "" && read == shell {
 		end = endOf(word, end, len(word), "\n")
 	}

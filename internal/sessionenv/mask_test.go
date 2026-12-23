@@ -36,7 +36,7 @@ func TestMaskCredentials(t *testing.T) {
 		{"a form body that starts with a secret", []string{"curl", "-d", "password=s3cr3t&grant_type=password&refresh_token=s3cr3t"},
 			[]string{"curl", "-d", "password=***&grant_type=password&refresh_token=***"}},
 		{"a query string", []string{"curl", "https://example.com/x?page=2&access_key=s3cr3t#top"},
-			[]string{"curl", "https://example.com/x?page=2&access_key=***#top"}},
+			[]string{"curl", "https://example.com/x?page=2&access_key=***"}},
 		{"the whole name pin", []string{"tool", "PIN=1234", "--pin=1234", "--pin", "1234"}, []string{"tool", "PIN=***", "--pin=***", "--pin", "***"}},
 
 		// The query of a URL, by the names that carry a credential there.
@@ -45,7 +45,7 @@ func TestMaskCredentials(t *testing.T) {
 		{"a signed URL", []string{"curl", "-o", "f", "https://bucket.s3.amazonaws.com/f?X-Amz-Credential=s3cr3t&X-Amz-Expires=60&X-Amz-Signature=s3cr3t"},
 			[]string{"curl", "-o", "f", "https://bucket.s3.amazonaws.com/f?X-Amz-Credential=***&X-Amz-Expires=60&X-Amz-Signature=***"}},
 		{"a code and a session", []string{"curl", "https://example.com/cb?code=s3cr3t&state=a&session_id=s3cr3t&sig=s3cr3t#top"},
-			[]string{"curl", "https://example.com/cb?code=***&state=a&session_id=***&sig=***#top"}},
+			[]string{"curl", "https://example.com/cb?code=***&state=a&session_id=***&sig=***"}},
 		{"a name written with percent signs", []string{"curl", "https://example.com/f?X%2DAmz%2DSignature=s3cr3t&n=1"},
 			[]string{"curl", "https://example.com/f?X%2DAmz%2DSignature=***&n=1"}},
 		{"an address with no scheme", []string{"http", "GET", "example.com/x?subscription-key=s3cr3t&page=2"},
@@ -76,7 +76,9 @@ func TestMaskCredentials(t *testing.T) {
 		{"a quote that closes inside a quoted URL, a secret behind it", []string{"sh", "-c", `curl "https://example.com/?q="a"&key=s3cr3t"`},
 			[]string{"sh", "-c", `curl "https://example.com/?q="a"&key=***"`}},
 		{"a quote in a quoted URL's secret, as a shell writes it", []string{"sh", "-c", `curl 'https://example.com/?key=s3'\''cr3t&page=2' | jq .`, `curl 'https://example.com/?key=s3'"'"'cr3t&page=2' | jq .`},
-			[]string{"sh", "-c", `curl 'https://example.com/?key=***&page=2' | jq .`, `curl 'https://example.com/?key=***&page=2' | jq .`}},
+			[]string{"sh", "-c", `curl 'https://example.com/?key=***' | jq .`, `curl 'https://example.com/?key=***&page=2' | jq .`}},
+		{"a backslash and a quote in a quoted URL's secret, as a shell writes it", []string{"sh", "-c", `curl 'https://example.com/?key=s3\'\''cr3t' | jq .`},
+			[]string{"sh", "-c", `curl 'https://example.com/?key=***' | jq .`}},
 		// A URL that began before any quote holds whatever its query holds.
 		{"a quote in a query's secret", []string{"curl", "https://example.com/?key=s3'cr3t", `https://example.com/?key=s3"cr3t&page=2`},
 			[]string{"curl", "https://example.com/?key=***", "https://example.com/?key=***&page=2"}},
@@ -97,7 +99,11 @@ func TestMaskCredentials(t *testing.T) {
 		// What was typed is never taken for masked.
 		{"a secret that starts like a masked value", []string{"curl", "-d", "a=1&password=***s3cr3t&b=2", "https://example.com/?key=***s3cr3t&page=2"},
 			[]string{"curl", "-d", "a=1&password=***&b=2", "https://example.com/?key=***&page=2"}},
+		{"JSON in a string of a JSON body", []string{"curl", "-d", `{"body":"{\"password\":\"s3\\\"cr3t\",\"tokens\":[\"s3cr3t\"],\"n\":1}","m":2}`, `{"a":"{\"b\":\"{\\\"password\\\":\\\"s3cr3t\\\",\\\"n\\\":1}\"}"}`},
+			[]string{"curl", "-d", `{"body":"{\"password\":\"***\",\"tokens\":\"***\",\"n\":1}","m":2}`, `{"a":"{\"b\":\"{\\\"password\\\":\\\"***\\\",\\\"n\\\":1}\"}"}`}},
 		{"a secret in a form body with a # in it", []string{"curl", "-d", "name=a&password=s3#cr3t"}, []string{"curl", "-d", "name=a&password=***"}},
+		{"a secret with a # in it, behind a # in a form body", []string{"curl", "-d", "note=a#b&password=s3#cr3t"}, []string{"curl", "-d", "note=a#b&password=***"}},
+		{"a URL in a sentence", []string{"tool", "see https://example.com/?a=1&code=s3cr3t&b=2 now"}, []string{"tool", "see https://example.com/?a=1&code=***&b=2 now"}},
 		{"a URL with a query under a name that is a secret", []string{"curl", "-d", "a=1&secret_url=https://example.com/p?t=s3cr3t"},
 			[]string{"curl", "-d", "a=1&secret_url=***"}},
 
@@ -304,18 +310,18 @@ func TestMaskCredentialsWithAnyCharacterInASecret(t *testing.T) {
 		// characters that end a value there.
 		word, ends string
 	}{
-		{"a URL", "https://example.com/?key=%s", "&# "},
-		{"a URL, between two pairs", "https://example.com/?a=1&key=%s&b=2", "&# "},
-		{"a URL in a flag's word", "--url=https://example.com/?sig=%s", "&# "},
-		{"an address with no scheme", "example.com/x?key=%s", "&# "},
-		{"a URL's fragment", "https://example.com/cb?state=a#access_token=%s", "&# "},
+		{"a URL", "https://example.com/?key=%s", "& "},
+		{"a URL, between two pairs", "https://example.com/?a=1&key=%s&b=2", "& "},
+		{"a URL in a flag's word", "--url=https://example.com/?sig=%s", "& "},
+		{"an address with no scheme", "example.com/x?key=%s", "& "},
+		{"a URL's fragment", "https://example.com/cb?state=a#access_token=%s", "& "},
 		{"a form body", "a=1&password=%s&b=2", "&"},
-		{"a URL in a JSON body", `{"url":"https://example.com/?key=%s","amount":500}`, `"&# `},
-		{"a URL in escaped JSON", `--json={\"url\":\"https://example.com/?key=%s\",\"n\":1}`, `"&# `},
-		{"a URL in code", "print(get('https://example.com/x?page=2&key=%s').text)", "'&# "},
-		{"a URL in a script, in single quotes", "curl 'https://example.com/?key=%s' | jq .amount", "'&# "},
-		{"a URL in a script, in double quotes", `curl "https://example.com/?key=%s" | jq .amount`, `"&# `},
-		{"a URL in a script, in no quotes", "curl https://example.com/?key=%s | jq .amount", "&# "},
+		{"a URL in a JSON body", `{"url":"https://example.com/?key=%s","amount":500}`, `"& `},
+		{"a URL in escaped JSON", `--json={\"url\":\"https://example.com/?key=%s\",\"n\":1}`, `"& `},
+		{"a URL in code", "print(get('https://example.com/x?page=2&key=%s').text)", "'& "},
+		{"a URL in a script, in single quotes", "curl 'https://example.com/?key=%s' | jq .amount", "'& "},
+		{"a URL in a script, in double quotes", `curl "https://example.com/?key=%s" | jq .amount`, `"& `},
+		{"a URL in a script, in no quotes", "curl https://example.com/?key=%s | jq .amount", "& "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := fmt.Sprintf(tc.word, Masked)
@@ -364,6 +370,14 @@ func TestMaskCredentialsHidesARandomSecretWhole(t *testing.T) {
 		{"a variable", argument("PASSWORD=%s"), "PASSWORD=***"},
 		{"a flag", argument("--api-key=%s"), "--api-key=***"},
 		{"a form body", argument("a=1&password=%s&b=2"), "a=1&password=***&b=2"},
+		{"a form body with a ? and a # in front", argument("a=1?2#3&password=%s&b=2"), "a=1?2#3&password=***&b=2"},
+		{"a form body with a part that is no pair", argument("a=1#2&b&password=%s"), "a=1#2&b&password=***"},
+		{"a script, a form body with a # in front, single quotes", script("curl -d %s https://example.com", func(s string) string { return single("a=1#2&password=" + s) }),
+			"curl -d 'a=1#2&password=***' https://example.com"},
+		{"a script, a form body with a ? in front, double quotes", script("curl -d %s https://example.com", func(s string) string { return double("a=1?2&password=" + s) }),
+			`curl -d "a=1?2&password=***" https://example.com`},
+		{"python, a form body with a # in front", program("python3", "-c", "post('https://example.com', data=%s)", func(s string) string { return literal("'")("a=1#2&password=" + s) }),
+			"post('https://example.com', data='a=1#2&password=***')"},
 		{"a script, single quotes", script("PASSWORD=%s; curl https://example.com", single), "PASSWORD=***; curl https://example.com"},
 		{"a script, double quotes", script("PASSWORD=%s curl https://example.com", double), "PASSWORD=*** curl https://example.com"},
 		{"a script, a header in single quotes", script("curl -H %s https://example.com", func(s string) string { return single(header(s)) }),
