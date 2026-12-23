@@ -1,21 +1,40 @@
 package cli
 
 import (
+	"context"
 	"errors"
-	"slices"
 	"strings"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/spf13/cobra"
 )
 
-// mcpAppIDs are the chat apps the API knows, and "other" for the rest.
-var mcpAppIDs = []string{"chatgpt", "claude", "claude-code", "codex", "vscode", "other"}
-
 // mcpAppArgHelp is how every app argument reads in help.
-var mcpAppArgHelp = "An <app> is one of: " + strings.Join(mcpAppIDs, ", ") + ".\n" +
-	"other is every app OneCLI does not know."
+const mcpAppArgHelp = `An <app> is its id in 'onecli mcp apps list', such as chatgpt or
+claude-code. other is every app OneCLI does not know.`
+
+// resolveMcpApp finds a chat app by its id among the ones the API lists.
+// The list is the API's own, so an app it learns of later needs no new
+// version of this CLI.
+func resolveMcpApp(ctx context.Context, client *api.Client, id string) (api.McpApp, error) {
+	apps, err := client.McpApps(ctx)
+	if err != nil {
+		return api.McpApp{}, ownerFail(err)
+	}
+	ids := make([]string, 0, len(apps))
+	for _, a := range apps {
+		if a.ID == id {
+			return a, nil
+		}
+		ids = append(ids, a.ID)
+	}
+	// What was typed is not repeated: it may be a secret pasted into the
+	// wrong place.
+	return api.McpApp{}, &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
+		msg: "no chat app has this id", action: "use one of: " + strings.Join(ids, ", ")}
+}
 
 var mcpAppsTable = output.Table(
 	output.Column{Title: "App", Key: "name"},
@@ -110,28 +129,29 @@ signs in and approves a vault for it. Only an admin can do this.
 		addYesFlag(cmd, &yes)
 	}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id := args[0]
-		if !slices.Contains(mcpAppIDs, id) {
-			return usageErr(cmd, "unknown app "+shownWord(id)+": use one of "+strings.Join(mcpAppIDs, ", "))
-		}
 		client, err := f.ownerClient()
 		if err != nil {
 			return err
 		}
+		app, err := resolveMcpApp(cmd.Context(), client, args[0])
+		if err != nil {
+			return err
+		}
+		named := quote(app.Name) + " (" + app.ID + ")"
 		if dryRun {
-			summary := "Would stop the app and end the agent sessions it started"
+			summary := "Would stop " + named + " and end the agent sessions it started"
 			if allowed {
-				summary = "Would let the app connect"
+				summary = "Would let " + named + " connect"
 			}
 			return f.Printer().DryRun(summary, map[string]any{
-				"method": "PATCH", "path": "/v2/org/mcp-apps/" + id, "body": map[string]bool{"allowed": allowed}})
+				"method": "PATCH", "path": "/v2/org/mcp-apps/" + app.ID, "body": map[string]bool{"allowed": allowed}})
 		}
 		if !allowed {
-			if err := f.confirm(yes, "Block "+id+"? Every agent session it started in your organization ends at once."); err != nil {
+			if err := f.confirm(yes, "Block "+named+"? Every agent session it started in your organization ends at once."); err != nil {
 				return err
 			}
 		}
-		changed, err := client.SetMcpAppAllowed(cmd.Context(), id, allowed)
+		changed, err := client.SetMcpAppAllowed(cmd.Context(), app.ID, allowed)
 		if err != nil {
 			return mcpAppFail(err)
 		}
@@ -141,13 +161,13 @@ signs in and approves a vault for it. Only an admin can do this.
 	return cmd
 }
 
-// mcpAppFail is ownerFail for the switch of a chat app. A 403 that is not
-// about the key is about the person: they are no admin.
+// mcpAppFail is ownerFail for the switch of a chat app. The message stays
+// the server's. A 403 with no next step of its own is about the person,
+// who is no admin, so it gets one.
 func mcpAppFail(err error) error {
 	fail := ownerFail(err)
 	if ce, ok := errors.AsType[*cliError](fail); ok && ce.exit == exitcode.Forbidden && ce.action == "" {
-		ce.msg = "only an admin can change this"
-		ce.action = "ask an admin of your organization, or change it in the dashboard, in Settings > MCP"
+		ce.action = "only an admin can change which chat apps may connect: ask an admin of your organization"
 	}
 	return fail
 }

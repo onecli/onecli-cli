@@ -1,8 +1,8 @@
 See and change which chat apps may connect to your organization's
 vaults over MCP. Every member can list them. Only an admin can change one.
 
-An <app> is one of: chatgpt, claude, claude-code, codex, vscode, other.
-other is every app OneCLI does not know.
+An <app> is its id in 'onecli mcp apps list', such as chatgpt or
+claude-code. other is every app OneCLI does not know.
 
 Usage:
   onecli mcp apps <command> [flags]

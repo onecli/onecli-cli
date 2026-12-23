@@ -62,6 +62,9 @@ func TestMcpAppsBlock(t *testing.T) {
 		t.Fatalf("error = %+v", e)
 	}
 	h.ok("mcp", "apps", "block", "chatgpt", "--dry-run", "--yes")
+	if description, _ := h.object()["description"].(string); description != `Would stop "ChatGPT" (chatgpt) and end the agent sessions it started` {
+		t.Fatalf("dry run = %s", h.stdout)
+	}
 	if payload, _ := h.object()["payload"].(map[string]any); payload["path"] != "/v2/org/mcp-apps/chatgpt" ||
 		payload["body"].(map[string]any)["allowed"] != false {
 		t.Fatalf("dry run = %s", h.stdout)
@@ -70,7 +73,7 @@ func TestMcpAppsBlock(t *testing.T) {
 	if code := h.run("mcp", "apps", "block", "chatgpt"); code != exitcode.Error || !strings.Contains(h.stderr.String(), "cancelled") {
 		t.Fatalf("no: exit %d, stderr %s", code, h.stderr)
 	}
-	if q := h.stderr.String(); !strings.Contains(q, "Block chatgpt? Every agent session it started in your organization ends at once.") {
+	if q := h.stderr.String(); !strings.Contains(q, `Block "ChatGPT" (chatgpt)? Every agent session it started in your organization ends at once.`) {
 		t.Fatalf("question = %q", q)
 	}
 	if len(h.api.callsTo(route)) != 0 {
@@ -91,32 +94,36 @@ func TestMcpAppsBlock(t *testing.T) {
 	}
 }
 
-// An app that is not one of the six is never sent, and the error lists
-// them without repeating what may be a secret.
+// The apps are the API's own list, so one it does not list is never sent
+// a change, and the error names the ones it has without repeating what
+// may be a secret.
 func TestMcpAppsRefuseAnUnknownApp(t *testing.T) {
 	h := ownerHarness(t)
 	for _, verb := range []string{"allow", "block"} {
-		e := h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", verb, "slack", "--dry-run")
-		if !strings.Contains(e.Error, `unknown app "slack"`) || !strings.Contains(e.Error, "chatgpt, claude, claude-code, codex, vscode, other") {
+		e := h.fails(exitcode.CodeNotFound, exitcode.NotFound, "mcp", "apps", verb, "slack", "--dry-run")
+		if e.Error != "no chat app has this id" || e.Action != "use one of: chatgpt, claude, other" {
 			t.Fatalf("%s: %+v", verb, e)
 		}
 		h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", verb)
 	}
-	h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", "block", canary, "--yes")
+	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "mcp", "apps", "block", canary, "--yes")
 	h.mustNotContain(canary)
-	if n := len(h.api.allCalls()); n != 0 {
-		t.Fatalf("%d calls", n)
+	for _, c := range h.api.allCalls() {
+		if c.Method != http.MethodGet || c.Path != "/v2/org/mcp-apps" {
+			t.Fatalf("called %s %s", c.Method, c.Path)
+		}
 	}
 }
 
-// Only an admin changes a switch: the server's refusal of a member says so.
+// Only an admin changes a switch. The refusal of a member keeps the
+// server's words and says who can.
 func TestMcpAppsSayOnlyAnAdminCanChangeOne(t *testing.T) {
 	h := ownerHarness(t)
 	h.api.on("PATCH /v2/org/mcp-apps/chatgpt", func(w http.ResponseWriter, _ *http.Request) {
 		writeV2Error(w, 403, "forbidden", "Insufficient permissions")
 	})
 	e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "mcp", "apps", "block", "chatgpt", "--yes")
-	if e.Error != "only an admin can change this" || !strings.Contains(e.Action, "ask an admin") {
+	if e.Error != "Insufficient permissions" || !strings.Contains(e.Action, "only an admin can change which chat apps may connect") {
 		t.Fatalf("error = %+v", e)
 	}
 	// A device that only starts sessions is told that, not this.

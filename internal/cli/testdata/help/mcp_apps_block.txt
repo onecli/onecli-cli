@@ -5,8 +5,8 @@ connects the app again. Only an admin can do this.
 
 It asks first. Where no one can be asked, it needs --yes.
 
-An <app> is one of: chatgpt, claude, claude-code, codex, vscode, other.
-other is every app OneCLI does not know.
+An <app> is its id in 'onecli mcp apps list', such as chatgpt or
+claude-code. other is every app OneCLI does not know.
 
 Usage:
   onecli mcp apps block <app> [flags]
