@@ -157,6 +157,11 @@ func (n ProxyName) Inside(outer ProxyName) ProxyName {
 // MaxCommandBytes is the longest command line a ProxyName can carry.
 const MaxCommandBytes = 512
 
+// maxArgvBytes is the longest argv CommandLine reads. A long one still fits
+// in MaxCommandBytes when what makes it long is a secret, and none is
+// this long: a script that is must not hold up the command's start.
+const maxArgvBytes = 32 * 1024
+
 // NewRunID makes the id of one run of a command: 16 random bytes.
 func NewRunID() string {
 	var b [16]byte
@@ -193,8 +198,15 @@ func DecodeCommand(encoded string) (string, bool) {
 // is. It is text for a person to read, so it is the same on every system,
 // and each value that looks like a credential is masked first
 // (MaskCredentials): the line is sent to the gateway and shown on the
-// approve page.
+// approve page. It is empty for an argv over maxArgvBytes.
 func CommandLine(argv []string) string {
+	size := 0
+	for _, arg := range argv {
+		size += len(arg)
+	}
+	if size > maxArgvBytes {
+		return ""
+	}
 	words := make([]string, len(argv))
 	for i, arg := range MaskCredentials(argv) {
 		words[i] = ShellWord(arg)

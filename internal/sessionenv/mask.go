@@ -1,6 +1,7 @@
 package sessionenv
 
 import (
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"slices"
@@ -21,9 +22,10 @@ var secretNames = []string{
 	"twofactor", "two_factor", "cookie",
 }
 
-// secretWholeName names a secret only as a whole name: it is part of too
-// many words that are none (spinner, mapping).
-const secretWholeName = "pin"
+// secretLastPart names a secret only as a whole name or as the last part
+// of one (card_pin): it is part of too many words that are none (spinner,
+// mapping).
+const secretLastPart = "pin"
 
 // queryNames name a credential in the query of a URL, on top of
 // secretNames, when the parameter's name holds one of them: a request's
@@ -36,7 +38,8 @@ var queryNames = []string{"sig", "auth", "code", "credential", "session", "uploa
 // namesSecret reports whether name names a secret (secretNames).
 func namesSecret(name string) bool {
 	name = strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(name))
-	if strings.Trim(name, "_") == secretWholeName {
+	trimmed := strings.TrimRight(name, "_")
+	if trimmed[strings.LastIndexAny(trimmed, "_.")+1:] == secretLastPart {
 		return true
 	}
 	for _, secret := range secretNames {
@@ -68,13 +71,15 @@ func namesQuerySecret(name string) bool {
 	return false
 }
 
+// queryEnds end a value in a URL's query as a server ends it: the next
+// pair and the fragment. A ";", a quote and a bracket are the value's.
+const queryEnds = "&#"
+
 const (
-	// queryEnds end a value in a URL's query as a server ends it: the next
-	// pair and the fragment. A ";", a quote and a bracket are the value's.
-	queryEnds = "&#"
-	// valueEnds end the value of a key=value anywhere else: the next pair
-	// of a form body, and the ";" or the space behind a variable.
-	valueEnds = "&; \t\n\f\r"
+	// wordEnds end a word of a shell script where no quote is open.
+	wordEnds = " \t\n;&"
+	// codeEnds end a value in code where no quote and no bracket is open.
+	codeEnds = ",;\n"
 )
 
 // userFlags are the flags whose value is name:secret.
@@ -86,11 +91,26 @@ var (
 	// headerRE is a word that is a header, "Name: value", also behind the
 	// flag that takes one.
 	headerRE = regexp.MustCompile(`^(-H|--header=|--proxy-header=)?([A-Za-z0-9_-]+):\s*(\S.*)$`)
-	// keyRE is the KEY of a word KEY=VALUE or --flag=VALUE.
-	keyRE = regexp.MustCompile(`^-{0,2}[A-Za-z0-9_.-]+$`)
-	// pairRE is where one key=value starts, in a query string, a fragment
-	// or a form body: what stands in front of the key, the key, the "=".
-	pairRE = regexp.MustCompile(`(?:^|[?&;#\s])([A-Za-z0-9_.\[\]%-]+)=`)
+	// nameRE is what stands in front of a value: a name with its "=", one
+	// of secretNames also with a space for its "_" (api key), or
+	// a flag with the space behind it. The space behind a "=" is in front
+	// of the value only when one stands before the "=" too: a shell takes
+	// "NAME= command" as an empty value and a command.
+	nameRE = regexp.MustCompile(`((?i:` + strings.ReplaceAll(strings.Join(secretNames, "|"), "_", " ") + `)[A-Za-z0-9_-]*|[A-Za-z0-9_.\[\]%-]+)[\\"'\]]*(?:=|[ \t]+=+[ \t]*)|\B(--?[A-Za-z0-9][A-Za-z0-9_.-]*)\s+`)
+	// shellRE is a shell and codeRE a program that runs code, each by its
+	// name or its path. shellFlagRE and codeFlagRE are what stands in front
+	// of the script or the code they run, also joined to other flags (-lc).
+	shellRE     = regexp.MustCompile(`^(?:.*[/\\])?(?:ba|da|z|k|a)?sh(?:\.exe)?$`)
+	shellFlagRE = regexp.MustCompile(`^-[A-Za-z]*c$`)
+	codeRE      = regexp.MustCompile(`^(?:.*[/\\])?(?:python|node|bun|deno|ruby|perl|php)[0-9.]*(?:\.exe)?$`)
+	codeFlagRE  = regexp.MustCompile(`^(?:-[A-Za-z]*[cerp]|--eval|--print|eval)$`)
+	// optionRE is the flag of a shell that takes the next word
+	// (-o pipefail).
+	optionRE = regexp.MustCompile(`^-[A-Za-z]*o$`)
+	// hereRE is the start of a here-document, up to its first line.
+	hereRE = regexp.MustCompile(`<<[^\n]*\n`)
+	// stringRE is a string of a JSON text.
+	stringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 	// queryRE is a URL, or an address with no scheme, up to its query's
 	// "?", then all that follows up to the next space (query).
 	queryRE = regexp.MustCompile(`([^\s?#]+\?)(\S*)`)
@@ -106,24 +126,21 @@ var (
 	// schemeRE is a token behind the scheme of an Authorization header.
 	schemeRE = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)[^\s"',;]+`)
 
-	// The same inside one word that holds a whole command line, as the
-	// script of `sh -c` does: a flag that names a secret with its value,
-	// "name: value" up to the quote or the line's end, and "name=value" up
-	// to the next space. Quotes may be escaped there.
+	// The same inside one word that holds spaces, as the script of
+	// `sh -c` does: name:secret behind its flag, and "name: value" up to
+	// the quote or the line's end. Quotes may be escaped there.
 	innerUserRE   = regexp.MustCompile(`(^|\s)(-u|-U|--user|--proxy-user)(\s+|=)("[^"]*"|'[^']*'|\S+)`)
-	innerFlagRE   = regexp.MustCompile(`(?i)(^|\s)(--?` + innerName + `)(\s+)(?:"[^"]*"|'[^']*'|[^\s'"-]\S*)`)
 	innerHeaderRE = regexp.MustCompile(`(?i)(` + innerName + `[\\"']*:\s*[\\"']*)[^"'\\\n]+`)
-	innerPairRE   = regexp.MustCompile(`(?i)(` + innerName + `[\\"']*=[\\"']*)[^\s"'&;\\]+`)
 )
 
 // innerName is a name that names a secret, as a pattern: secretNames with
-// any of "_", "-" and " " where a name has "_", and secretWholeName.
+// any of "_", "-" and " " where a name has "_", and secretLastPart.
 var innerName = func() string {
 	names := make([]string, len(secretNames))
 	for i, name := range secretNames {
 		names[i] = strings.ReplaceAll(name, "_", "[-_ ]")
 	}
-	return `(?:[A-Za-z0-9_-]*(?:` + strings.Join(names, "|") + `)[A-Za-z0-9_-]*|\b` + secretWholeName + `\b)`
+	return `(?:[A-Za-z0-9_-]*(?:` + strings.Join(names, "|") + `)[A-Za-z0-9_-]*|(?:\b|_)` + secretLastPart + `\b)`
 }()
 
 // MaskCredentials is argv with each value that looks like a credential
@@ -133,8 +150,8 @@ var innerName = func() string {
 // leak. What it masks:
 //
 //   - the secret of a URL: scheme://name:secret@host, scheme://secret@host
-//   - KEY=VALUE and --flag=VALUE whose key names a secret, and each such
-//     pair of a form body
+//   - the value of KEY=VALUE, --flag=VALUE and "--flag VALUE" whose name
+//     names a secret, up to its end (argumentEnd, scriptEnd)
 //   - each pair of a URL's query, and of the fragment behind it, whose
 //     name names a credential there (namesQuerySecret): ?key=, ?sig=, ?code=
 //   - the word after a flag whose name names a secret
@@ -151,13 +168,46 @@ func MaskCredentials(argv []string) []string {
 		if i > 0 {
 			before = argv[i-1]
 		}
-		out[i] = maskWord(before, word)
+		out[i] = maskWord(before, word, syntaxOf(argv[:i]))
 	}
 	return out
 }
 
-// maskWord is word masked, where before is the word in front of it.
-func maskWord(before, word string) string {
+// syntax is how a word is read.
+type syntax int
+
+const (
+	// argument is a word a program gets as it is.
+	argument syntax = iota
+	// shell is the script of a shell.
+	shell
+	// code is the code a program such as python runs.
+	code
+)
+
+// syntaxOf is how the word behind before is read. It is a script or code
+// only right behind the flag that takes one, with nothing but flags
+// between that and the program: "python3 tool.py -e WORD" runs no code.
+func syntaxOf(before []string) syntax {
+	flag := len(before) - 1
+	program := flag - 1
+	for program > 0 && (strings.HasPrefix(before[program], "-") || optionRE.MatchString(before[program-1])) {
+		program--
+	}
+	switch {
+	case program < 0:
+		return argument
+	case shellRE.MatchString(before[program]) && shellFlagRE.MatchString(before[flag]):
+		return shell
+	case codeRE.MatchString(before[program]) && codeFlagRE.MatchString(before[flag]):
+		return code
+	}
+	return argument
+}
+
+// maskWord is word masked, where before is the word in front of it and
+// read says how word is read.
+func maskWord(before, word string, read syntax) string {
 	if !strings.HasPrefix(word, "-") && flagRE.MatchString(before) {
 		switch {
 		case namesSecret(before):
@@ -179,14 +229,7 @@ func maskWord(before, word string) string {
 			return flag + maskUser(value)
 		}
 	}
-	// A word with a space is taken as a command line (maskInner), where
-	// the value ends at the space: masking it all would hide the rest of
-	// a script from the person who approves it.
-	if key, value, ok := strings.Cut(word, "="); ok && value != "" && keyRE.MatchString(key) && namesSecret(key) &&
-		!isForm(word) && !strings.ContainsAny(word, " \t\n") {
-		return key + "=" + Masked
-	}
-	word = maskPairs(word)
+	word = maskValues(word, read)
 	word = userinfoRE.ReplaceAllStringFunc(word, func(found string) string {
 		m := userinfoRE.FindStringSubmatch(found)
 		if m[3] == "" {
@@ -208,41 +251,173 @@ func maskWord(before, word string) string {
 	return word
 }
 
-// maskPairs is word with the value of each key=value masked whose key
-// names a secret. Behind the "?" of a URL the key goes by the names a
+// maskValues is word with each value masked that stands behind a name that
+// names a secret. Behind the "?" of a URL the name goes by the names a
 // query has (namesQuerySecret) and the value ends as query.valueEnd says.
-// Anywhere else the key goes by namesSecret, and the value ends at one of
-// valueEnds. The word is read once, as it was typed: no value is left
+// Anywhere else the name goes by namesSecret, and the value ends as
+// scriptEnd says in a script or code, and as argumentEnd says in any other
+// word. The word is read once, as it was typed: no value is left
 // alone for looking masked.
-func maskPairs(word string) string {
+func maskValues(word string, read syntax) string {
 	queries := urlQueries(word)
 	var out strings.Builder
 	shown := 0
-	for _, at := range pairRE.FindAllStringSubmatchIndex(word, -1) {
-		key, value := word[at[2]:at[3]], at[1]
-		if value < shown {
-			// It stands inside a value that is masked.
+	for _, at := range nameRE.FindAllStringSubmatchIndex(word, -1) {
+		value, flag := at[1], at[2] < 0
+		if value < shown || flag && strings.HasPrefix(word[value:], "-") {
+			// It stands inside a value that is masked, or a flag follows
+			// the flag.
 			continue
 		}
+		name := word[max(at[2], at[4]):max(at[3], at[5])]
 		i := slices.IndexFunc(queries, func(q query) bool { return q.start < value && value <= q.end })
 		var end int
+		closing := ""
 		switch {
-		case i >= 0 && namesQuerySecret(key):
+		case i >= 0 && namesQuerySecret(name):
 			end = queries[i].valueEnd(word, value)
-		case i < 0 && namesSecret(key):
-			end = endOf(word, value, len(word), valueEnds)
-		default:
+		case i >= 0 || !namesSecret(name):
 			continue
+		case read == argument:
+			end = argumentEnd(word, value)
+		default:
+			end, closing = scriptEnd(word, value, read)
 		}
-		if end == value {
+		if end == value+len(closing) {
 			continue
 		}
 		out.WriteString(word[shown:value])
-		out.WriteString(Masked)
+		out.WriteString(Masked + closing)
 		shown = end
 	}
 	out.WriteString(word[shown:])
 	return out.String()
+}
+
+// argumentEnd is where the value ends that starts at value in text, an
+// argument a program gets as it is. A space, a ";" and a quote are the
+// value's: nothing tells them from the secret's own. Only a form body ends
+// it before the text does, at its next "&", and a JSON text, at the end of
+// the string the value stands in.
+func argumentEnd(text string, value int) int {
+	if json.Valid([]byte(text)) {
+		for _, at := range stringRE.FindAllStringIndex(text, -1) {
+			if start, end := at[0]+1, at[1]-1; start <= value && value <= end {
+				return start + argumentEnd(text[start:end], value-start)
+			}
+		}
+	}
+	if isForm(text) {
+		return endOf(text, value, len(text), "&")
+	}
+	return len(text)
+}
+
+// part is a part of a script with an end of its own: what a quote or a
+// bracket opens. The script itself is one with no closing character.
+type part struct {
+	start   int
+	closing byte
+	// quoted says the part stands inside quotes.
+	quoted bool
+	// raw says a backslash in it is a character like any other.
+	raw bool
+}
+
+// opened is the part that opens at at in script, inside in. Its closing is
+// 0 when none does.
+func opened(script string, at int, in part, read syntax) part {
+	rest := script[at:]
+	switch {
+	case in.quoted && (read == code || in.closing == '\''):
+		return part{}
+	case strings.HasPrefix(rest, "$("):
+		return part{start: at + 2, closing: ')'}
+	case strings.HasPrefix(rest, "${"):
+		return part{start: at + 2, closing: '}'}
+	case rest[0] == '"' || rest[0] == '`':
+		return part{start: at + 1, closing: rest[0], quoted: true}
+	case in.quoted:
+		return part{}
+	case strings.HasPrefix(rest, "$'"):
+		return part{start: at + 2, closing: '\'', quoted: true}
+	case rest[0] == '\'':
+		return part{start: at + 1, closing: '\'', quoted: true, raw: read == shell}
+	case rest[0] == '(':
+		return part{start: at + 1, closing: ')'}
+	case rest[0] == '[' && read == code:
+		return part{start: at + 1, closing: ']'}
+	case rest[0] == '{' && read == code:
+		return part{start: at + 1, closing: '}'}
+	}
+	return part{}
+}
+
+// scriptEnd is where the value ends that starts at value in script, a
+// shell's or code. A shell's value ends with the word it stands in, whose
+// quotes may hold spaces and ";", and a value in code ends with its
+// expression. When the quotes were opened in front of the value, what they
+// hold is an argument (argumentEnd), and closing is the quote to put back
+// behind the masked value.
+func scriptEnd(script string, value int, read syntax) (end int, closing string) {
+	ends := wordEnds
+	if read == code {
+		ends = codeEnds
+	}
+	parts := []part{{}}
+	// depth is how many parts are open where the value ends, and 0 in
+	// front of the value.
+	depth := 0
+	end = len(script)
+	for at := 0; at < len(script); at++ {
+		c, in := script[at], parts[len(parts)-1]
+		if at == value {
+			depth = len(parts)
+			if in.quoted {
+				depth--
+			}
+		}
+		if len(parts) == depth && (c == in.closing || strings.IndexByte(ends, c) >= 0) {
+			end = at
+			break
+		}
+		if c == in.closing {
+			parts = parts[:len(parts)-1]
+			if len(parts) == depth && in.start <= value {
+				if n := in.start + argumentEnd(script[in.start:at], value-in.start); n < at {
+					end = n
+					break
+				}
+				closing = string(c)
+			}
+			continue
+		}
+		if c == '\\' {
+			if !in.raw {
+				at++
+			}
+			continue
+		}
+		if p := opened(script, at, in, read); p.closing != 0 {
+			parts = append(parts, p)
+			at = p.start - 1
+			continue
+		}
+		if !in.quoted && (c == '#' || read == code && strings.HasPrefix(script[at:], "//")) &&
+			(at == 0 || strings.IndexByte(wordEnds, script[at-1]) >= 0) {
+			// A comment: a quote in it opens nothing.
+			line := endOf(script, at, len(script), "\n")
+			if at < value && value <= line {
+				return line, ""
+			}
+			at = line - 1
+		}
+	}
+	// The lines of a here-document are text, with no words and no quotes.
+	if line := endOf(script, value, len(script), "\n"); line > end && hereRE.MatchString(script[:value]) {
+		return line, ""
+	}
+	return end, closing
 }
 
 // query is what follows the "?" of a URL in a word, up to the next space:
@@ -300,16 +475,14 @@ func endOf(word string, value, last int, ends string) int {
 	return last
 }
 
-// maskInner masks inside a word that holds spaces: the flags, headers and
-// pairs of a command line written as one word.
+// maskInner masks inside a word that holds spaces: name:secret behind its
+// flag, and headers.
 func maskInner(word string) string {
 	word = innerUserRE.ReplaceAllStringFunc(word, func(found string) string {
 		m := innerUserRE.FindStringSubmatch(found)
 		return m[1] + m[2] + m[3] + maskUser(m[4])
 	})
-	word = innerFlagRE.ReplaceAllString(word, "${1}${2}${3}"+Masked)
-	word = innerHeaderRE.ReplaceAllString(word, "${1}"+Masked)
-	return innerPairRE.ReplaceAllString(word, "${1}"+Masked)
+	return innerHeaderRE.ReplaceAllString(word, "${1}"+Masked)
 }
 
 // maskUser is a value name:secret with its secret masked. A value with no
@@ -326,15 +499,15 @@ func maskUser(value string) string {
 	return name + ":" + Masked + quote
 }
 
-// isForm reports whether word is a form body: pairs joined by "&", each
-// with its "=".
+// isForm reports whether word is a form body: pairs joined by "&", each a
+// name with no space in it and its "=".
 func isForm(word string) bool {
 	pairs := strings.Split(word, "&")
 	if len(pairs) < 2 {
 		return false
 	}
 	for _, pair := range pairs {
-		if key, _, ok := strings.Cut(pair, "="); !ok || key == "" {
+		if key, _, ok := strings.Cut(pair, "="); !ok || key == "" || strings.ContainsAny(key, " \t\n") {
 			return false
 		}
 	}

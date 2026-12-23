@@ -2,6 +2,7 @@ package sessionenv
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -141,6 +142,96 @@ func TestMaskCredentials(t *testing.T) {
 		{"a script with JSON in escaped quotes", []string{"sh", "-c", `curl -d "{\"name\":\"a\",\"password\":\"s3cr3t\"}" https://example.com`},
 			[]string{"sh", "-c", `curl -d "{\"name\":\"a\",\"password\":\"***\"}" https://example.com`}},
 
+		// The whole value is hidden, whatever it holds.
+		{"a variable with a space, a ; and a quote", []string{"env", "PASSWORD=s3 cr3t", "PASSWORD=s3;cr3t x", `PASSWORD="s3 cr3t" x`, "PASSWORD=s3&cr3t x", "run"},
+			[]string{"env", "PASSWORD=***", "PASSWORD=***", "PASSWORD=***", "PASSWORD=***", "run"}},
+		{"a flag's value with a space", []string{"tool", "--password=s3 cr3t", "--env=API_TOKEN=s3 cr3t", "user=a,password=s3 cr3t"},
+			[]string{"tool", "--password=***", "--env=API_TOKEN=***", "user=a,password=***"}},
+		{"a form body with a space and a ;", []string{"curl", "-d", "a=1&password=s3; cr3t&b=2"}, []string{"curl", "-d", "a=1&password=***&b=2"}},
+		{"a pair in a JSON string", []string{"curl", "-d", `{"text":"use token=s3 \"cr3t","amount":500}`},
+			[]string{"curl", "-d", `{"text":"use token=***","amount":500}`}},
+		{"a flag in a text, a form body as its value", []string{"tool", "x --token a=s3&b=cr3t"}, []string{"tool", "x --token ***"}},
+		{"a setting behind -c of no shell", []string{"git", "-c", "http.token=s3 cr3t", "fetch"}, []string{"git", "-c", "http.token=***", "fetch"}},
+		// A word that may be a script and may be a value is taken as a value.
+		{"a script given to no shell", []string{"watch", "PASSWORD=s3cr3t; curl https://example.com"}, []string{"watch", "PASSWORD=***"}},
+
+		// In the script of a shell the value ends with its word.
+		{"a script with a variable, then a command", []string{"sh", "-c", "PASSWORD=s3cr3t; curl https://api.example.com/items"},
+			[]string{"sh", "-c", "PASSWORD=***; curl https://api.example.com/items"}},
+		{"a script with a variable of one command", []string{"/bin/bash", "-lc", `PASSWORD="s3 cr3t" curl https://api.example.com/items && echo ok`},
+			[]string{"/bin/bash", "-lc", "PASSWORD=*** curl https://api.example.com/items && echo ok"}},
+		{"a script with quotes joined in a value", []string{"sh", "-c", `A_TOKEN='s3'\''; cr3t'"; cr3t"\ cr3t; curl https://example.com`},
+			[]string{"sh", "-c", "A_TOKEN=***; curl https://example.com"}},
+		{"a script with a quote before the name", []string{"sh", "-c", `env 'PASSWORD=s3;& cr3t' "A_TOKEN=s3 \" cr3t" curl https://example.com`},
+			[]string{"sh", "-c", `env 'PASSWORD=***' "A_TOKEN=***" curl https://example.com`}},
+		{"a script with a form body", []string{"sh", "-c", `curl -d "a=1&password=s3; cr3t&b=2" https://example.com`},
+			[]string{"sh", "-c", `curl -d "a=1&password=***&b=2" https://example.com`}},
+		{"a script with a flag and joined quotes", []string{"sh", "-c", `tool --token --password 's3'\'' cr3t' --name x`},
+			[]string{"sh", "-c", "tool --token --password *** --name x"}},
+		{"a script with a command as the value", []string{"sh", "-c", `A_TOKEN=$(echo "s3 )" cr3t) B_TOKEN="$(echo "s3 cr3t")" C_TOKEN=${X:-s3 cr3t}; curl https://example.com`},
+			[]string{"sh", "-c", "A_TOKEN=*** B_TOKEN=*** C_TOKEN=***; curl https://example.com"}},
+		{"a script with a pair in a command inside quotes", []string{"sh", "-c", `echo "$(curl -d "password=s3 cr3t" https://example.com)"`},
+			[]string{"sh", "-c", `echo "$(curl -d "password=***" https://example.com)"`}},
+		{"a script with escapes in its quotes", []string{"bash", "-c", `PASSWORD=$'s3\' cr3t'; curl https://example.com`},
+			[]string{"bash", "-c", "PASSWORD=***; curl https://example.com"}},
+		{"a script with a list", []string{"bash", "-c", `TOKENS=(s3cr3t "s3 cr3t"); curl https://example.com`},
+			[]string{"bash", "-c", "TOKENS=***; curl https://example.com"}},
+		{"a script with comments", []string{"sh", "-c", "# don't\nPASSWORD='s3 cr3t'\n# password=s3 cr3t\ncurl https://example.com"},
+			[]string{"sh", "-c", "# don't\nPASSWORD=***\n# password=***\ncurl https://example.com"}},
+		{"a script with a here-document", []string{"sh", "-c", "cat > .env <<EOF\nPASSWORD=s3 cr3t\nEOF\ncurl https://example.com"},
+			[]string{"sh", "-c", "cat > .env <<EOF\nPASSWORD=***\nEOF\ncurl https://example.com"}},
+		{"a script whose quote never closes", []string{"sh", "-c", `PASSWORD="s3 cr3t; curl https://example.com`}, []string{"sh", "-c", "PASSWORD=***"}},
+		{"a script with an empty value", []string{"sh", "-c", "PASSWORD=; curl https://example.com"}, nil},
+		{"a word behind a script", []string{"sh", "-c", "run", "sh", "PASSWORD=s3; cr3t"}, []string{"sh", "-c", "run", "sh", "PASSWORD=***"}},
+		{"a script with a command in backticks", []string{"sh", "-c", "A_TOKEN=`echo \"s3 cr3t\" cr3t`; curl https://example.com"},
+			[]string{"sh", "-c", "A_TOKEN=***; curl https://example.com"}},
+		{"a script behind a shell's options", []string{"bash", "-euo", "pipefail", "-c", "PASSWORD=s3cr3t; curl https://example.com"},
+			[]string{"bash", "-euo", "pipefail", "-c", "PASSWORD=***; curl https://example.com"}},
+		{"a script with an empty value and a command", []string{"sh", "-c", "PASSWORD= curl https://example.com"}, nil},
+		{"a script with an empty value in quotes", []string{"sh", "-c", `echo "token="; curl https://example.com`}, nil},
+		{"a script with a name written with a space", []string{"sh", "-c", "echo api key=s3cr3t; echo Private Key-id=s3cr3t; ls"},
+			[]string{"sh", "-c", "echo api key=***; echo Private Key-id=***; ls"}},
+		{"a flag with a pair behind it", []string{"sh", "-c", "tool --password key=s3cr3t; ls"}, []string{"sh", "-c", "tool --password ***; ls"}},
+		{"pin as the last part of a name", []string{"tool", "--card-pin=12s3cr3t", "user.pin=s3cr3t", "--user-pin", "s3cr3t", "x card_pin: s3cr3t"},
+			[]string{"tool", "--card-pin=***", "user.pin=***", "--user-pin", "***", "x card_pin: ***"}},
+		{"a sign with spaces around it", []string{"psql", "-c", "select 1 where token = 's3 cr3t'"}, []string{"psql", "-c", "select 1 where token = ***"}},
+		{"a script with a bracket and a # in a value", []string{"sh", "-c", "A_TOKEN=s3[cr3t; B_TOKEN=s3{cr3t; C_TOKEN=s3#cr3t; curl https://example.com"},
+			[]string{"sh", "-c", "A_TOKEN=***; B_TOKEN=***; C_TOKEN=***; curl https://example.com"}},
+		{"a script with a > and a | in a value", []string{"sh", "-c", "A_TOKEN=s3>cr3t; (B_TOKEN=s3|cr3t); curl https://example.com"},
+			[]string{"sh", "-c", "A_TOKEN=***; (B_TOKEN=***); curl https://example.com"}},
+		{"a script with a & right behind a value", []string{"sh", "-c", "A_TOKEN=s3cr3t&& curl https://example.com"},
+			[]string{"sh", "-c", "A_TOKEN=***&& curl https://example.com"}},
+		{"a script with a comparison", []string{"sh", "-c", `[[ $TOKEN == "s3 cr3t" ]]; curl https://example.com`},
+			[]string{"sh", "-c", "[[ $TOKEN == *** ]]; curl https://example.com"}},
+		{"a script with two lines in a value behind a here-document", []string{"sh", "-c", "cat <<EOF\na\nEOF\nPASSWORD='s3\ncr3t'\nls"},
+			[]string{"sh", "-c", "cat <<EOF\na\nEOF\nPASSWORD=***\nls"}},
+		{"programs on Windows", []string{`C:\Git\bin\bash.exe`, "-c", "PASSWORD=s3cr3t; ls"}, []string{`C:\Git\bin\bash.exe`, "-c", "PASSWORD=***; ls"}},
+		{"python on Windows", []string{"python.exe", "-c", "token='s3cr3t'; run()"}, []string{"python.exe", "-c", "token=***; run()"}},
+
+		// Code a program runs: the value ends with its expression.
+		{"python", []string{"python3", "-c", "token='s3cr3t'; requests.post('https://api.example.com/items')"},
+			[]string{"python3", "-c", "token=***; requests.post('https://api.example.com/items')"}},
+		{"python with spaces around the sign", []string{"/usr/bin/python3.12", "-Ic", "api_key = \"s3; cr3t\" + 's3\\' cr3t'\nrequests.post('https://example.com')"},
+			[]string{"/usr/bin/python3.12", "-Ic", "api_key = ***\nrequests.post('https://example.com')"}},
+		{"python with a named argument", []string{"python3", "-c", "get(token='s3, cr3t', url='https://example.com'); f(password=g('s3', 'cr3t'))"},
+			[]string{"python3", "-c", "get(token=***, url='https://example.com'); f(password=***)"}},
+		{"python with a pair in a string", []string{"python3", "-c", "post('https://example.com', data='a=1&password=s3; cr3t&b=2'); post(data='token=' + 's3 cr3t')"},
+			[]string{"python3", "-c", "post('https://example.com', data='a=1&password=***&b=2'); post(data='token=***')"}},
+		{"python with a comment", []string{"python3", "-c", "# don't\ntoken='s3, cr3t'\nrun()"}, []string{"python3", "-c", "# don't\ntoken=***\nrun()"}},
+		{"python with a name in brackets", []string{"python3", "-c", `h["X-Api-Key"] = "s3 cr3t"; run()`}, []string{"python3", "-c", `h["X-Api-Key"] = ***; run()`}},
+		{"python with a $( in a string", []string{"python3", "-c", `a="$("; token="s3; cr3t"; run()`}, []string{"python3", "-c", `a="$("; token=***; run()`}},
+		{"node", []string{"node", "--eval", "// don't\nconst token = `s3; it's ${1} cr3t`; fetch('https://example.com')"},
+			[]string{"node", "--eval", "// don't\nconst token = ***; fetch('https://example.com')"}},
+		{"node with a list and an object", []string{"node", "-p", "tokens = ['s3', 'cr3t']; secret = {a: 's3', b: 'cr3t'}; run()"},
+			[]string{"node", "-p", "tokens = ***; secret = ***; run()"}},
+		{"more programs", []string{"deno", "eval", "token='s3 cr3t'; run()"}, []string{"deno", "eval", "token=***; run()"}},
+		{"php", []string{"php", "-r", "$token = 's3 cr3t'; run();"}, []string{"php", "-r", "$token = ***; run();"}},
+		{"perl", []string{"perl", "-ne", "$token='s3 cr3t'; run()"}, []string{"perl", "-ne", "$token=***; run()"}},
+		{"a value given to a program's file", []string{"python3", "tool.py", "-e", "PASSWORD=s3;cr3t"}, []string{"python3", "tool.py", "-e", "PASSWORD=***"}},
+		{"a value behind a file", []string{"python3", "tool.py", "PASSWORD=s3;cr3t"}, []string{"python3", "tool.py", "PASSWORD=***"}},
+		{"a value behind a script's file", []string{"bash", "run.sh", "PASSWORD=s3;cr3t"}, []string{"bash", "run.sh", "PASSWORD=***"}},
+		{"a value given to a script's file", []string{"bash", "run.sh", "-c", "PASSWORD=s3;cr3t"}, []string{"bash", "run.sh", "-c", "PASSWORD=***"}},
+
 		// Words that must not change.
 		{"git push -u", []string{"git", "push", "-u", "origin", "main"}, nil},
 		{"sort -u", []string{"sort", "-u", "file"}, nil},
@@ -196,7 +287,7 @@ func TestMaskCredentialsWithAnyCharacterInASecret(t *testing.T) {
 		{"a URL in a flag's word", "--url=https://example.com/?sig=%s", "&# "},
 		{"an address with no scheme", "example.com/x?key=%s", "&# "},
 		{"a URL's fragment", "https://example.com/cb?state=a#access_token=%s", "&# "},
-		{"a form body", "a=1&password=%s&b=2", "&; "},
+		{"a form body", "a=1&password=%s&b=2", "&"},
 		{"a URL in a JSON body", `{"url":"https://example.com/?key=%s","amount":500}`, `"&# `},
 		{"a URL in escaped JSON", `--json={\"url\":\"https://example.com/?key=%s\",\"n\":1}`, `"&# `},
 		{"a URL in code", "print(get('https://example.com/x?page=2&key=%s').text)", "'&# "},
@@ -219,6 +310,65 @@ func TestMaskCredentialsWithAnyCharacterInASecret(t *testing.T) {
 	}
 }
 
+// A secret of any characters is hidden whole, and what stands around it
+// reads as it was typed. A "&" is left out: it ends a value in a form body.
+func TestMaskCredentialsHidesARandomSecretWhole(t *testing.T) {
+	const chars = "ab1 ;'\"\\$`(){}<>|#=?*!,:/@%\t\n"
+	single := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	double := func(s string) string {
+		return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`").Replace(s) + `"`
+	}
+	literal := func(quote string) func(string) string {
+		return func(s string) string {
+			return quote + strings.NewReplacer(`\`, `\\`, quote, `\`+quote, "\n", `\n`).Replace(s) + quote
+		}
+	}
+	argument := func(format string) func(string) []string {
+		return func(s string) []string { return []string{"tool", "-x", fmt.Sprintf(format, s)} }
+	}
+	program := func(name, flag, format string, quote func(string) string) func(string) []string {
+		return func(s string) []string { return []string{name, flag, fmt.Sprintf(format, quote(s))} }
+	}
+	script := func(format string, quote func(string) string) func(string) []string {
+		return program("sh", "-c", format, quote)
+	}
+	for _, tc := range []struct {
+		name string
+		argv func(secret string) []string
+		want string
+	}{
+		{"a variable", argument("PASSWORD=%s"), "PASSWORD=***"},
+		{"a flag", argument("--api-key=%s"), "--api-key=***"},
+		{"a form body", argument("a=1&password=%s&b=2"), "a=1&password=***&b=2"},
+		{"a script, single quotes", script("PASSWORD=%s; curl https://example.com", single), "PASSWORD=***; curl https://example.com"},
+		{"a script, double quotes", script("PASSWORD=%s curl https://example.com", double), "PASSWORD=*** curl https://example.com"},
+		{"a script, a flag", script("tool --password %s | jq .", single), "tool --password *** | jq ."},
+		{"a script, the name in single quotes", script("env %s curl https://example.com", func(s string) string { return single("PASSWORD=" + s) }),
+			"env 'PASSWORD=***' curl https://example.com"},
+		{"a script, the name in double quotes", script("env %s curl https://example.com", func(s string) string { return double("PASSWORD=" + s) }),
+			`env "PASSWORD=***" curl https://example.com`},
+		{"python", program("python3", "-c", "token=%s; requests.post('https://example.com')", literal("'")), "token=***; requests.post('https://example.com')"},
+		{"python, spaces around the sign", program("python3", "-c", "token = %s\nrequests.post('https://example.com')", literal(`"`)),
+			"token = ***\nrequests.post('https://example.com')"},
+		{"node, a named value", program("node", "-e", "run({url: 'https://example.com'}, token = %s, 1)", literal("`")),
+			"run({url: 'https://example.com'}, token = ***, 1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			random := rand.New(rand.NewPCG(1, 2))
+			for range 5000 {
+				secret := make([]byte, 1+random.IntN(12))
+				for i := range secret {
+					secret[i] = chars[random.IntN(len(chars))]
+				}
+				argv := tc.argv(string(secret))
+				if got := MaskCredentials(argv)[2]; got != tc.want {
+					t.Fatalf("MaskCredentials(%q)\n got %q\nwant %q", argv, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // Every name of the list names a secret in any case and with "-", "_" or
 // a space between its words, and inside a longer name. "pin" does only as
 // a whole name.
@@ -227,13 +377,13 @@ func TestNamesSecret(t *testing.T) {
 		"authorization", "Proxy-Authorization", "password", "DB_PASSWORD", "passwd", "secret", "client-secret", "token",
 		"X-Auth-Token", "api_key", "API-KEY", "api key", "apikey", "x-apikey", "access_key", "AWS_SECRET_ACCESS_KEY",
 		"accesskey", "private_key", "private-key", "client_secret", "refresh_token", "refresh-token", "twofactor",
-		"two_factor", "two-factor-code", "cookie", "Set-Cookie", "pin", "PIN", "--pin",
+		"two_factor", "two-factor-code", "cookie", "Set-Cookie", "pin", "PIN", "--pin", "card_pin", "user-pin", "user.pin", "PIN_",
 	} {
 		if !namesSecret(name) {
 			t.Errorf("%q does not name a secret", name)
 		}
 	}
-	for _, name := range []string{"", "name", "user", "key", "output", "spinner", "pinned", "mapping", "content-type", "accept", "page", "author"} {
+	for _, name := range []string{"", "name", "user", "key", "output", "spinner", "pinned", "mapping", "pin_id", "content-type", "accept", "page", "author"} {
 		if namesSecret(name) {
 			t.Errorf("%q names a secret", name)
 		}
@@ -257,6 +407,17 @@ func TestNamesQuerySecret(t *testing.T) {
 		if namesQuerySecret(name) {
 			t.Errorf("%q names a credential in a query", name)
 		}
+	}
+}
+
+// A script far longer than a command line can be is not read at all.
+func TestCommandLineIsEmptyForAnArgvTooLongToRead(t *testing.T) {
+	secret := "PASSWORD=" + strings.Repeat("a", maxArgvBytes-len("PASSWORD=")-len("env"))
+	if got := CommandLine([]string{"env", secret}); got != "env 'PASSWORD=***'" {
+		t.Errorf("the longest argv it reads: %q", got)
+	}
+	if got := CommandLine([]string{"env", secret + "a"}); got != "" || ValidCommand(got) {
+		t.Errorf("a longer one: %q", got)
 	}
 }
 
