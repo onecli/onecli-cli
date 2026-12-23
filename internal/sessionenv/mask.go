@@ -129,14 +129,11 @@ var (
 	// schemeRE is a token behind the scheme of an Authorization header.
 	schemeRE = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)[^\s"',;]+`)
 
-	// The same inside one word, a script or one that holds spaces: up to the
+	// The same inside one word, code or one that holds spaces: up to the
 	// value of the flag that takes name:secret, and up to the value of
 	// "name: value", whose name may stand in quotes.
 	innerUserRE   = regexp.MustCompile(`(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)`)
 	innerHeaderRE = regexp.MustCompile(`(?i)` + innerName + `([\\"']*):\s*`)
-	// maskedRE is a value maskJSON masked, with nothing behind it that code
-	// may have added to it.
-	maskedRE = regexp.MustCompile(`^\\*"\*\*\*\\*"\s*[,}\]]`)
 )
 
 // innerName is a name that names a secret, as a pattern: secretNames with
@@ -235,6 +232,11 @@ func maskWord(before, word string, read syntax) string {
 			return flag + maskUser(value)
 		}
 	}
+	if read == code {
+		// Only code itself says where its values end, so it is read before
+		// any of it is masked.
+		word = maskInner(word, read)
+	}
 	word = maskValues(word, read)
 	word = userinfoRE.ReplaceAllStringFunc(word, func(found string) string {
 		m := userinfoRE.FindStringSubmatch(found)
@@ -245,7 +247,7 @@ func maskWord(before, word string, read syntax) string {
 	})
 	word = maskJSON(word, read)
 	word = schemeRE.ReplaceAllString(word, "${1}${2}"+Masked)
-	if read != argument || strings.ContainsAny(word, " \t\n") {
+	if read != code && strings.ContainsAny(word, " \t\n") {
 		word = maskInner(word, read)
 	}
 	return word
@@ -503,6 +505,9 @@ func maskJSON(word string, read syntax) string {
 				continue
 			}
 			value := end + len(colon)
+			if read == code && strings.HasPrefix(word[value:], Masked) {
+				continue // maskInner has read it.
+			}
 			if value >= shown {
 				out.WriteString(word[shown:value] + quote + Masked + quote)
 			}
@@ -613,7 +618,7 @@ func stringEnd(text string, start int, written jsonEscapes) (end int, whole bool
 	return len(text), false
 }
 
-// maskInner masks inside a script, or a word that holds spaces: name:secret
+// maskInner masks inside code, or a word that holds spaces: name:secret
 // behind its flag, headers, and the members of an object in code.
 func maskInner(word string, read syntax) string {
 	word = replaceBehind(innerUserRE, word, func(at []int) (int, string) {
@@ -622,9 +627,6 @@ func maskInner(word string, read syntax) string {
 	})
 	return replaceBehind(innerHeaderRE, word, func(at []int) (int, string) {
 		value, quote := at[1], word[at[2]:at[3]]
-		if m := maskedRE.FindString(word[value:]); m != "" && strings.Contains(quote, `"`) {
-			return value + len(m), m
-		}
 		if quote != "" && read != code && strings.HasPrefix(word[value:], quote) {
 			return quotedEnd(word, value, quote), quote + Masked + quote
 		}
