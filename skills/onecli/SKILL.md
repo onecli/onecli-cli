@@ -313,7 +313,10 @@ onecli disconnect                 # end the session when you are done
   an answer that said a call waits, whatever the exit code, and not
   otherwise. Anywhere else it does not look after a command that exits 0,
   and if a service answered 403 `approval_pending` anyway,
-  `onecli approvals` lists what waits. Before a
+  `onecli approvals` lists what waits. A command that still runs after
+  1.5 seconds is watched as it runs too, and a line may name a call an
+  earlier command left waiting: the command to run again is the one
+  that call came from. Before a
   call you know will need approval, still tell them in one line what it
   does. onecli opens no page, and you open none: give
   them the link, as a bare URL on its own line. When another

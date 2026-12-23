@@ -66,6 +66,12 @@ otherwise. Anywhere else a command that exits 0 costs no call: if a
 service answered 403 approval_pending and the command still exited 0,
 'onecli approvals' lists what waits.
 
+A command that still runs after 1.5 seconds is watched as it runs too:
+onecli looks every few seconds and says each call of this session that
+waits and was not said yet. That may be a call an earlier command left
+waiting. Each line names its call, and the command to run again is the
+one that call came from.
+
 A call that cannot be kept (a body over 1 MiB, git, a model provider)
 stops the same way, with approval_pending and the link, and so does any
 call while your organization's kept calls are at their size limit.

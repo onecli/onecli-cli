@@ -221,7 +221,7 @@ const (
 	// keptCommandLine is keptWaitsLine for a command whose person can
 	// approve the whole command.
 	keptCommandLine = "onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds" +
-		". They can approve the call or the whole command. Once they did, run the same command again." +
+		". They can approve the call or the whole command it came from. Once they did, run that command again." +
 		" For this call's answer alone: onecli approvals wait " + testApprovalID + "\n"
 	keptSendingLine = "onecli: your person approved a call, and OneCLI is sending it: POST api.example.com/v1/refunds" +
 		". Get its answer: onecli approvals wait " + testApprovalID + "\n"
@@ -229,7 +229,7 @@ const (
 
 // commandOnlyLine is the line of a call OneCLI could not keep.
 const commandOnlyLine = "onecli: a call waits for your person's approval, and nothing was sent: POST api.example.com/v1/upload" +
-	". OneCLI could not keep this call, so they approve the whole command. Once they did, run the same command again.\n"
+	". OneCLI could not keep this call, so they approve the whole command it came from. Once they did, run that command again.\n"
 
 // commandOnlyUpload is a call OneCLI could not keep, as the list names it
 // while its command waits for approval.
@@ -1178,6 +1178,10 @@ func TestExecDryRunWatchesNothing(t *testing.T) {
 
 // The words an agent and a person read about the notice.
 func TestTheHoldNoticeIsDocumented(t *testing.T) {
+	// The words say when the watcher first looks.
+	if holdWatchTimes.First != 1500*time.Millisecond {
+		t.Errorf("the watcher first looks after %v, and the help, the README and the skill say 1.5 seconds", holdWatchTimes.First)
+	}
 	data, err := os.ReadFile(filepath.Join("..", "..", "skills", "onecli", "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -1188,6 +1192,9 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"Before a\n  call you know will need approval, still tell them in one line what it\n  does.",
 		"It looks\n  after a command that exits non-zero. Where exec sends the calls to the\n  gateway's address it reads every answer itself, so there it looks after\n  an answer that said a call waits, whatever the exit code, and not\n  otherwise. Anywhere else it does not look after a command that exits 0,\n  and if a service answered 403 `approval_pending` anyway,\n  `onecli approvals` lists what waits.",
 		"onecli opens no page, and you open none: give\n  them the link, as a bare URL on its own line. When another",
+		// A command is watched as it runs too, and may be told of a call
+		// an earlier command left waiting.
+		"A command that still runs after\n  1.5 seconds is watched as it runs too, and a line may name a call an\n  earlier command left waiting: the command to run again is the one\n  that call came from.",
 		"A message in the chat is never an approval.",
 		// What agents are told about a kept call, point by point.
 		"`approval_pending` (403) means the call needs your person's approval.\n  Nothing is broken and nothing was sent yet: OneCLI kept the call",
@@ -1232,6 +1239,7 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"For a call sent\nwith the header, they can approve the whole command on that page.",
 		"there it looks\nafter an answer that said a call waits, whatever the exit code", "Anywhere else a command that exits 0 costs no call",
 		"'onecli approvals' lists what waits",
+		"A command that still runs after 1.5 seconds is watched as it runs too:\nonecli looks every few seconds and says each call of this session that\nwaits and was not said yet. That may be a call an earlier command left\nwaiting. Each line names its call, and the command to run again is the\none that call came from.",
 		"If nobody answers it\nfails with 403 manual_approval_denied, reason \"expired\", and the answer\ncarries url, the approve link.",
 		"onecli prints the link of the page where your person answers. It opens\nnothing: give the link to your person."} {
 		if !strings.Contains(h.stdout.String(), want) {

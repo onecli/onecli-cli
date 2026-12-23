@@ -470,8 +470,14 @@ not otherwise. Anywhere else a command that exits 0 costs no call: if a
 service answered 403 `approval_pending` and the command still exited 0,
 `onecli approvals` lists what waits.
 
+A command that still runs after 1.5 seconds is watched as it runs too:
+`exec` looks every few seconds and says each call of the session that
+waits and was not said yet. That may be a call an earlier command left
+waiting. Each line names its call, and the command to run again is the
+one that call came from.
+
 ```
-onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. They can approve the call or the whole command. Once they did, run the same command again. For this call's answer alone: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
+onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. They can approve the call or the whole command it came from. Once they did, run that command again. For this call's answer alone: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
 onecli: your person approves or denies at: https://app.example.com/approve/...
 ```
 
@@ -492,7 +498,7 @@ without its body (`approval_answer_too_large`). `onecli approvals` lists
 such a call with `"command_only": true`, and `exec` says it on stderr:
 
 ```
-onecli: a call waits for your person's approval, and nothing was sent: POST api.example.com/v1/upload. OneCLI could not keep this call, so they approve the whole command. Once they did, run the same command again.
+onecli: a call waits for your person's approval, and nothing was sent: POST api.example.com/v1/upload. OneCLI could not keep this call, so they approve the whole command it came from. Once they did, run that command again.
 onecli: your person approves or denies at: https://app.example.com/approve/...
 ```
 

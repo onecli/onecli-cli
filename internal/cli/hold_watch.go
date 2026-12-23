@@ -378,13 +378,15 @@ func bareHost(host string) string {
 // collects its answer, for an agent to run as it is. For a call that has
 // a command the line says the person can approve the whole command, and
 // that the command is run again. A call that could not be kept has that
-// way only.
+// way only. It says "the command it came from": the session's waiting
+// calls are said while any of its commands runs, so the one that runs
+// now may not be the one to run again.
 func (n waitingNote) line(vault string) string {
 	var head, tail string
 	switch {
 	case n.commandOnly:
 		head = "onecli: a call waits for your person's approval, and nothing was sent"
-		tail = ". OneCLI could not keep this call, so they approve the whole command. Once they did, run the same command again."
+		tail = ". OneCLI could not keep this call, so they approve the whole command it came from. Once they did, run that command again."
 	case n.id == "" && n.n > 1:
 		head = "onecli: the gateway holds " + strconv.Itoa(n.n) + " calls for your person's approval"
 	case n.id == "":
@@ -394,7 +396,7 @@ func (n waitingNote) line(vault string) string {
 		tail = ". Get its answer: " + approvalWaitCommand(n.id, vault)
 	case n.hasCommand:
 		head = "onecli: a call waits for your person's approval, and nothing was sent yet"
-		tail = ". They can approve the call or the whole command. Once they did, run the same command again." +
+		tail = ". They can approve the call or the whole command it came from. Once they did, run that command again." +
 			" For this call's answer alone: " + approvalWaitCommand(n.id, vault)
 	default:
 		head = "onecli: a call waits for your person's approval, and nothing was sent yet"
