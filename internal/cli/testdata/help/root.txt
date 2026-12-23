@@ -30,6 +30,7 @@ Manage OneCLI (a person, signed in with onecli login):
   machines    Manage the machines that start agent sessions on a vault
   devices     List, rename and sign out your devices
   keys        See and revoke your API keys
+  mcp         Manage the chat apps that connect over MCP
 
 Other commands:
   config      Read and change settings

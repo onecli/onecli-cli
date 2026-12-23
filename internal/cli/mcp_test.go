@@ -1,0 +1,129 @@
+package cli
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+)
+
+func TestMcpAppsList(t *testing.T) {
+	h := ownerHarness(t)
+	h.ok("mcp", "apps", "list")
+	if l := h.list(); len(l) != 3 || l[0]["id"] != "chatgpt" || l[0]["allowed"] != true || l[2]["allowed"] != false {
+		t.Fatalf("apps = %v", l)
+	}
+	h.terminal().ok("mcp", "apps", "list")
+	lines := strings.Split(h.stdout.String(), "\n")
+	if !strings.Contains(lines[0], "MAY CONNECT") || !strings.Contains(lines[1], "ChatGPT") || !strings.HasSuffix(lines[3], "no") {
+		t.Fatalf("table = %q", h.stdout)
+	}
+	// mcp alone, and apps alone, print their help.
+	h.ok("mcp")
+	if !strings.Contains(h.stdout.String(), "onecli mcp <command>") {
+		t.Fatalf("help = %s", h.stdout)
+	}
+	h.ok("mcp", "apps")
+	if !strings.Contains(h.stdout.String(), "onecli mcp apps <command>") {
+		t.Fatalf("help = %s", h.stdout)
+	}
+}
+
+func TestMcpAppsAllow(t *testing.T) {
+	const route = "PATCH /v2/org/mcp-apps/other"
+	h := ownerHarness(t)
+	h.ok("mcp", "apps", "allow", "other", "--dry-run")
+	if len(h.api.callsTo(route)) != 0 {
+		t.Fatal("a dry run called")
+	}
+	// Nothing ends, so nothing is asked.
+	h.ok("mcp", "apps", "allow", "other")
+	if got := h.object(); got["id"] != "other" || got["allowed"] != true || got["ended_session_count"] != 0.0 {
+		t.Fatalf("allow = %s", h.stdout)
+	}
+	if c := h.api.callsTo(route); len(c) != 1 || c[0].Body["allowed"] != true || len(c[0].Body) != 1 {
+		t.Fatalf("calls = %+v", c)
+	}
+	h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", "allow", "other", "--yes")
+	h.terminal().ok("mcp", "apps", "allow", "other")
+	if out := h.stdout.String(); !strings.Contains(out, `Allowed "Other apps" (other) to connect`) || strings.Contains(out, "Ended") {
+		t.Fatalf("text = %s", out)
+	}
+}
+
+// Blocking an app ends the sessions it started: it asks first, and says
+// how many ended.
+func TestMcpAppsBlock(t *testing.T) {
+	const route = "PATCH /v2/org/mcp-apps/chatgpt"
+	h := ownerHarness(t)
+	e := h.fails(exitcode.CodeConfirmationRequired, exitcode.Error, "mcp", "apps", "block", "chatgpt")
+	if !strings.Contains(e.Action, "--yes") {
+		t.Fatalf("error = %+v", e)
+	}
+	h.ok("mcp", "apps", "block", "chatgpt", "--dry-run", "--yes")
+	if payload, _ := h.object()["payload"].(map[string]any); payload["path"] != "/v2/org/mcp-apps/chatgpt" ||
+		payload["body"].(map[string]any)["allowed"] != false {
+		t.Fatalf("dry run = %s", h.stdout)
+	}
+	h.terminal().in = "n\n"
+	if code := h.run("mcp", "apps", "block", "chatgpt"); code != exitcode.Error || !strings.Contains(h.stderr.String(), "cancelled") {
+		t.Fatalf("no: exit %d, stderr %s", code, h.stderr)
+	}
+	if q := h.stderr.String(); !strings.Contains(q, "Block chatgpt? Every agent session it started in your organization ends at once.") {
+		t.Fatalf("question = %q", q)
+	}
+	if len(h.api.callsTo(route)) != 0 {
+		t.Fatal("blocked without a yes")
+	}
+	h.in = "y\n"
+	h.ok("mcp", "apps", "block", "chatgpt")
+	if out := h.stdout.String(); !strings.Contains(out, `Blocked "ChatGPT" (chatgpt)`) || !strings.Contains(out, "Ended 2 agent sessions it had started.") {
+		t.Fatalf("text = %s", out)
+	}
+	h.inTTY, h.outTTY, h.errTTY = false, false, false
+	h.ok("mcp", "apps", "block", "chatgpt", "--yes")
+	if got := h.object(); got["allowed"] != false || got["ended_session_count"] != 2.0 {
+		t.Fatalf("block = %s", h.stdout)
+	}
+	if c := h.api.callsTo(route); len(c) != 2 || c[1].Body["allowed"] != false {
+		t.Fatalf("calls = %+v", c)
+	}
+}
+
+// An app that is not one of the six is never sent, and the error lists
+// them without repeating what may be a secret.
+func TestMcpAppsRefuseAnUnknownApp(t *testing.T) {
+	h := ownerHarness(t)
+	for _, verb := range []string{"allow", "block"} {
+		e := h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", verb, "slack", "--dry-run")
+		if !strings.Contains(e.Error, `unknown app "slack"`) || !strings.Contains(e.Error, "chatgpt, claude, claude-code, codex, vscode, other") {
+			t.Fatalf("%s: %+v", verb, e)
+		}
+		h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", verb)
+	}
+	h.fails(exitcode.CodeUsage, exitcode.Error, "mcp", "apps", "block", canary, "--yes")
+	h.mustNotContain(canary)
+	if n := len(h.api.allCalls()); n != 0 {
+		t.Fatalf("%d calls", n)
+	}
+}
+
+// Only an admin changes a switch: the server's refusal of a member says so.
+func TestMcpAppsSayOnlyAnAdminCanChangeOne(t *testing.T) {
+	h := ownerHarness(t)
+	h.api.on("PATCH /v2/org/mcp-apps/chatgpt", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 403, "forbidden", "Insufficient permissions")
+	})
+	e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "mcp", "apps", "block", "chatgpt", "--yes")
+	if e.Error != "only an admin can change this" || !strings.Contains(e.Action, "ask an admin") {
+		t.Fatalf("error = %+v", e)
+	}
+	// A device that only starts sessions is told that, not this.
+	h.api.on("PATCH /v2/org/mcp-apps/claude", func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 403, "forbidden", "No.", map[string]string{"issue": issueIdentityNotAllowed})
+	})
+	if e := h.fails(exitcode.CodeForbidden, exitcode.Forbidden, "mcp", "apps", "allow", "claude"); e.Action != actionManageAsPerson {
+		t.Fatalf("error = %+v", e)
+	}
+}

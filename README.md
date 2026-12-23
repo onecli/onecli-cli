@@ -204,6 +204,7 @@ onecli machines list --vault <vault> | get | create | update | pause | resume | 
 onecli machines keys list <machine> | create <machine> | revoke <machine> <key>
 onecli devices list | rename <device> <name> | sign-out <device>
 onecli keys list | get | revoke
+onecli mcp apps list | allow <app> | block <app>
 ```
 
 ## Devices, machines and auth keys
