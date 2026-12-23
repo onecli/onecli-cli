@@ -26,6 +26,13 @@ with each call of the command, and your person sees it on the approve
 page. A command line longer than 512 bytes is not told: each of its calls
 is approved by itself.
 
+A few calls cannot be kept: a body over 1 MiB, git, a model provider,
+an answer that carries a secret. Under 'onecli exec' they stop at once
+too. Nothing of them is stored, so your person can only approve the whole
+command or deny. A read whose answer is over 1 MiB: ask your person to
+approve the command. A clone or fetch is covered whole by one approval of
+its command.
+
 Do not send the call again in another form: a changed call is a new
 approval. To change it, cancel the old one first.
 

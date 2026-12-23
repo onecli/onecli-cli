@@ -472,17 +472,30 @@ With a sign-in, the `onecli approvals wait` of the first line ends with
 any folder.
 
 A few calls cannot be kept: a body over 1 MiB, git, a call to a model
-provider, a call whose answer carries a secret, and Postgres. The gateway
-holds such a call on its open connection instead, for up to 3 minutes, and
-the command that made it only waits. (A WebSocket that needs approval is
-refused: it never waits.) A call sent with the header `X-OneCLI-Keep: false`
-is held the same way: that is how to read an answer over 1 MiB, which a
-kept call does not keep. An organization's kept calls also share one size
-limit: past it, a call is held the same way, and an answer is kept without
-its body (`approval_answer_too_large`). The header applies to a new call
-only: while the same call of the session is still kept, it is answered as
-that kept call, with or without it, so collect its outcome or
-cancel it first.
+provider, and a call whose answer carries a secret. Under `onecli exec`
+they stop at once too, with `approval_pending` and the link. Nothing of
+them is stored, so your person can only approve the whole command or
+deny. When they approved, the agent runs the same command again, and its
+calls go through without asking. A read whose answer is over 1 MiB: ask
+your person to approve the command. A clone or fetch is covered whole by
+one approval of its command. An organization's kept calls also share one
+size limit: past it, a call stops this way too, and an answer is kept
+without its body (`approval_answer_too_large`). `onecli approvals` lists
+such a call with `"command_only": true`, and `exec` says it on stderr:
+
+```
+onecli: a call waits for your person's approval, and nothing was sent: POST api.example.com/v1/upload. OneCLI could not keep this call, so they approve the whole command. Once they did, run the same command again.
+onecli: your person approves or denies at: https://app.example.com/approve/...
+```
+
+Such a call waits on its open connection instead, for up to 3 minutes,
+only when there is no command to approve (it was not run with
+`onecli exec`, or its command line is over 512 bytes), when it was sent
+with the header `X-OneCLI-Keep: false`, and for Postgres. The command that
+made it only waits. (A WebSocket that needs approval is refused: it never
+waits.) The header applies to a new call only: while the same call of the
+session is still kept, it is answered as that kept call, with or without
+it, so collect its outcome or cancel it first.
 
 The person answers a held call while it waits. If nobody answers in those
 3 minutes it fails with 403 `manual_approval_denied`, `reason: "expired"`,

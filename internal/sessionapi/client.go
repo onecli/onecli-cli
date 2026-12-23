@@ -339,6 +339,10 @@ type WaitingCall struct {
 	// its answer is read with Approval. A call that is not kept waits on
 	// its command's open connection, and ends with it.
 	Kept bool `json:"kept"`
+	// CommandOnly says OneCLI could not keep the call, and nothing waits
+	// for it: it stopped at once and none of it is stored. Its person
+	// approves its whole command or denies, and the command is run again.
+	CommandOnly bool `json:"commandOnly"`
 	// State is StateWaiting or StateSending.
 	State string `json:"state"`
 }

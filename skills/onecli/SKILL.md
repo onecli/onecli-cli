@@ -262,27 +262,38 @@ onecli disconnect                 # end the session when you are done
   answered, or cancel the ones you no longer need with
   `onecli approvals cancel <approval_id>`.
 - A few calls cannot be kept: a body over 1 MiB, git, a call to a model
-  provider, a call whose answer carries a secret, Postgres, and a call
-  sent with the header `X-OneCLI-Keep: false`. Such a call waits on its
-  open connection instead, for up to 3 minutes, and its answer comes back
-  on it. Keep that connection open and do not open a second one: its
-  approval ends with the connection. A WebSocket never waits: one that
-  needs approval is refused.
+  provider, and a call whose answer carries a secret. Under `onecli exec`
+  they stop at once too, with `approval_pending` and the link. Nothing of
+  them is stored, so your person can only approve the whole command or
+  deny. When they approved, run the same command again: its calls then go
+  through without asking. `onecli approvals` lists such a call with
+  `command_only: true`, and `onecli approvals wait <approval_id>` waits
+  for your person's answer. A clone or fetch is covered whole by one
+  approval of its command.
+- Such a call waits on its open connection instead, for up to 3 minutes,
+  only when there is no command to approve (it was not run with
+  `onecli exec`, or its command line is over 512 bytes), when it was sent
+  with the header `X-OneCLI-Keep: false`, and for Postgres. Its answer
+  comes back on that connection. Keep it open and do not open a second
+  one: its approval ends with the connection. A WebSocket never waits: one
+  that needs approval is refused.
 - Your person answers such a call while it waits. If nobody answers in
   those 3 minutes it fails with 403 `manual_approval_denied`,
   `reason: "expired"`, and the answer carries `url`, the approve link.
   Tell your person and give them the link first, and send the call again
   when they are ready. Do not send it again before they know. Under
   `onecli exec` they can approve the whole command on that page.
-- A kept answer holds up to 1 MiB. To read a larger one, run the read's
+- A kept answer holds up to 1 MiB. A read whose answer is over 1 MiB:
+  ask your person to approve the command. Run the read's
   command again with `onecli exec -- <command>` and ask your person to
   approve the whole command: its calls then go straight to the service,
   and the answer comes to you whole. Or send the read with the header
   `X-OneCLI-Keep: false`: it is not kept, it waits on its open connection
   the same way, and its answer comes back whole.
 - Your organization's kept calls also share one size limit. Past it, a
-  call waits on its open connection the same way, and an answer is kept
-  without its body (`approval_answer_too_large`).
+  call under `onecli exec` stops at once the same way, for your person to
+  approve the whole command, and an answer is kept without its body
+  (`approval_answer_too_large`).
 - Your person answers on a page of its own: the `url` of
   `approval_pending`, which is the `approve_url` that `onecli status` and
   `onecli approvals` print, and `onecli check` too when it answers

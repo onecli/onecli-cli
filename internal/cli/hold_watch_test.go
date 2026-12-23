@@ -227,6 +227,29 @@ const (
 		". Get its answer: onecli approvals wait " + testApprovalID + "\n"
 )
 
+// commandOnlyLine is the line of a call OneCLI could not keep.
+const commandOnlyLine = "onecli: a call waits for your person's approval, and nothing was sent: POST api.example.com/v1/upload" +
+	". OneCLI could not keep this call, so they approve the whole command. Once they did, run the same command again.\n"
+
+// commandOnlyUpload is a call OneCLI could not keep, as the list names it
+// while its command waits for approval.
+var commandOnlyUpload = sessionapi.WaitingCall{ID: "apr_upload", Method: "POST", Host: "api.example.com", Path: "/v1/upload",
+	Kept: true, CommandOnly: true, State: sessionapi.StateWaiting}
+
+// A call OneCLI could not keep ended its command at once, like a kept
+// one. Its line names no command that collects an answer, since there is
+// none: it says to have the whole command approved and to run it again,
+// then the link. It is said once.
+func TestHoldWatchSaysACallThatCouldNotBeKept(t *testing.T) {
+	api := newHoldAPI(t, holding(commandOnlyUpload))
+	w := newWatched(api.ask)
+	w.runUntil(t, api.after(3))
+	w.last()
+	if got := w.stderr.String(); got != commandOnlyLine+heldLinkLine {
+		t.Fatalf("stderr:\n%s\nwant:\n%s", got, commandOnlyLine+heldLinkLine)
+	}
+}
+
 // keptRefund is a call OneCLI kept, as the list names it while it waits.
 var keptRefund = sessionapi.WaitingCall{ID: testApprovalID, Method: "POST", Host: "api.example.com", Path: "/v1/refunds",
 	Kept: true, State: sessionapi.StateWaiting}
@@ -1153,17 +1176,21 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"Many writes at once: still send them in parallel, with the\n  `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own\n  id. Once all of them are sent, wait on each.",
 		// What cannot be kept, as the served skill lists it. A WebSocket is
 		// not one of them: it is refused.
-		"A few calls cannot be kept: a body over 1 MiB, git, a call to a model\n  provider, a call whose answer carries a secret, Postgres, and a call\n  sent with the header `X-OneCLI-Keep: false`.",
+		"A few calls cannot be kept: a body over 1 MiB, git, a call to a model\n  provider, and a call whose answer carries a secret. Under `onecli exec`\n  they stop at once too, with `approval_pending` and the link. Nothing of\n  them is stored, so your person can only approve the whole command or\n  deny.",
+		"`onecli approvals` lists such a call with\n  `command_only: true`",
+		"A clone or fetch is covered whole by one\n  approval of its command.",
+		// What still waits on its connection.
+		"Such a call waits on its open connection instead, for up to 3 minutes,\n  only when there is no command to approve (it was not run with\n  `onecli exec`, or its command line is over 512 bytes), when it was sent\n  with the header `X-OneCLI-Keep: false`, and for Postgres.",
 		// Such a call is answered while it waits, and says where when nobody did.
 		"If nobody answers in\n  those 3 minutes it fails with 403 `manual_approval_denied`,\n  `reason: \"expired\"`, and the answer carries `url`, the approve link.",
 		"Tell your person and give them the link first, and send the call again\n  when they are ready. Do not send it again before they know. Under\n  `onecli exec` they can approve the whole command on that page.",
-		"A WebSocket never waits: one that\n  needs approval is refused.",
+		"A WebSocket never waits: one\n  that needs approval is refused.",
 		// An outcome that is not the service's answer is told once, and a
 		// larger answer has its own ways in.
 		"The same call sent again is told the same outcomes as answers, once\n  each: after that it is a new call and a new approval.",
-		"To read a larger one, run the read's\n  command again with `onecli exec -- <command>` and ask your person to\n  approve the whole command: its calls then go straight to the service,\n  and the answer comes to you whole. Or send the read with the header\n  `X-OneCLI-Keep: false`: it is not kept, it waits on its open connection\n  the same way, and its answer comes back whole.",
+		"A read whose answer is over 1 MiB:\n  ask your person to approve the command. Run the read's\n  command again with `onecli exec -- <command>` and ask your person to\n  approve the whole command: its calls then go straight to the service,\n  and the answer comes to you whole. Or send the read with the header\n  `X-OneCLI-Keep: false`: it is not kept, it waits on its open connection\n  the same way, and its answer comes back whole.",
 		// An organization's kept calls have a size limit, and nothing fails at it.
-		"Your organization's kept calls also share one size limit. Past it, a\n  call waits on its open connection the same way, and an answer is kept\n  without its body (`approval_answer_too_large`).",
+		"Your organization's kept calls also share one size limit. Past it, a\n  call under `onecli exec` stops at once the same way, for your person to\n  approve the whole command, and an answer is kept without its body\n  (`approval_answer_too_large`).",
 		"`too_many_pending_approvals` (429) means 50 calls of your session\n  already wait for approval, so this one was not kept and not sent.",
 	} {
 		if !strings.Contains(string(data), want) {
@@ -1173,10 +1200,15 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	h := newHarness(t)
 	h.ok("exec", "--help")
 	for _, want := range []string{"says on stderr each kept call of this\nsession that waits", "'onecli approvals wait <id>'",
-		"says on stderr each call the\ngateway holds", "It looks after a command that exits non-zero.",
+		"onecli says on stderr each call the gateway holds", "It looks after a command that exits non-zero.",
+		"A call that cannot be kept (a body over 1 MiB, git, a model provider, an\nanswer that carries a secret) stops the same way, with approval_pending\nand the link, and so does any call while your organization's kept calls\nare at their size limit.",
+		"When they approved, run the same\ncommand again.",
+		"Such a call waits on its open connection instead only when there is no\ncommand to approve (a command line over 512 bytes), when it was sent with\nthe header X-OneCLI-Keep: false, and for Postgres",
+		"Your person\nanswers it while it waits, for up to 3 minutes.",
+		"For a call sent\nwith the header, they can approve the whole command on that page.",
 		"there it looks\nafter an answer that said a call waits, whatever the exit code", "Anywhere else a command that exits 0 costs no call",
 		"'onecli approvals' lists what waits",
-		"If nobody answers it fails with 403\nmanual_approval_denied, reason \"expired\", and the answer carries url, the\napprove link.",
+		"If nobody answers it\nfails with 403 manual_approval_denied, reason \"expired\", and the answer\ncarries url, the approve link.",
 		"onecli prints the link of the page where your person answers. It opens\nnothing: give the link to your person."} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)

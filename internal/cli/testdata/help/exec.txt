@@ -59,15 +59,23 @@ service answered 403 approval_pending and the command still exited 0,
 'onecli approvals' lists what waits.
 
 A call that cannot be kept (a body over 1 MiB, git, a model provider, an
-answer that carries a secret, Postgres) is held on its open connection
-instead: while the command runs, onecli says on stderr each call the
-gateway holds. A call is held the same way while your organization's kept
-calls are at their size limit. Your person answers such a call while it
-waits, for up to 3 minutes. If nobody answers it fails with 403
-manual_approval_denied, reason "expired", and the answer carries url, the
-approve link. Tell your person and give them the link first, and run the
-command again when they are ready. They can approve the whole command on
-that page.
+answer that carries a secret) stops the same way, with approval_pending
+and the link, and so does any call while your organization's kept calls
+are at their size limit. Nothing of it is stored, so your person can only
+approve the whole command or deny. When they approved, run the same
+command again. A read whose answer is over 1 MiB: ask your person to
+approve the command. A clone or fetch is covered whole by one approval of
+its command.
+
+Such a call waits on its open connection instead only when there is no
+command to approve (a command line over 512 bytes), when it was sent with
+the header X-OneCLI-Keep: false, and for Postgres: while the command
+runs, onecli says on stderr each call the gateway holds. Your person
+answers it while it waits, for up to 3 minutes. If nobody answers it
+fails with 403 manual_approval_denied, reason "expired", and the answer
+carries url, the approve link. Tell your person and give them the link
+first, and run the command again when they are ready. For a call sent
+with the header, they can approve the whole command on that page.
 
 onecli prints the link of the page where your person answers. It opens
 nothing: give the link to your person.

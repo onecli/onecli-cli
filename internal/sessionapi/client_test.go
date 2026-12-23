@@ -263,13 +263,16 @@ func TestSkillFile(t *testing.T) {
 
 // The calls that wait for the session's person are read with its token:
 // what a line about each needs, when it began to wait and when it runs
-// out, and whether OneCLI kept it.
+// out, whether OneCLI kept it, and whether only its command can be
+// approved.
 func TestWaitingCallsReadsTheCallsAndThePage(t *testing.T) {
 	c, calls := recorder(t, map[string]string{
 		"GET /v2/agent-sessions/me/approvals": `{"data":[{"id":"apr_1","method":"POST","host":"api.example.com",` +
 			`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:43:05Z","kept":true,"state":"sending"},` +
 			`{"id":"apr_2","method":"GET","host":"api.example.com","path":"/v1/items","createdAt":null,"expiresAt":null,` +
-			`"kept":false,"state":"waiting"}],` +
+			`"kept":false,"commandOnly":false,"state":"waiting"},` +
+			`{"id":"apr_3","method":"POST","host":"api.example.com","path":"/v1/upload","createdAt":"2026-12-17T14:28:05Z",` +
+			`"expiresAt":"2026-12-17T14:43:05Z","kept":true,"commandOnly":true,"state":"waiting"}],` +
 			`"nextCursor":null,"approveUrl":"https://app.example.com/approve/vlt_1/ses_1"}`,
 	})
 	got, err := c.WaitingCalls(t.Context(), token)
@@ -281,6 +284,8 @@ func TestWaitingCallsReadsTheCallsAndThePage(t *testing.T) {
 		{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds",
 			CreatedAt: "2026-12-17T14:28:05Z", ExpiresAt: "2026-12-17T14:43:05Z", Kept: true, State: StateSending},
 		{ID: "apr_2", Method: "GET", Host: "api.example.com", Path: "/v1/items", State: StateWaiting},
+		{ID: "apr_3", Method: "POST", Host: "api.example.com", Path: "/v1/upload",
+			CreatedAt: "2026-12-17T14:28:05Z", ExpiresAt: "2026-12-17T14:43:05Z", Kept: true, CommandOnly: true, State: StateWaiting},
 	}, ApproveURL: "https://app.example.com/approve/vlt_1/ses_1"}
 	if !slices.Equal(got.Calls, want.Calls) || got.ApproveURL != want.ApproveURL {
 		t.Fatalf("waiting = %+v, want %+v", got, want)

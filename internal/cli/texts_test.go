@@ -216,3 +216,56 @@ func TestEveryTextTeachesTheSameWayThroughAnApproval(t *testing.T) {
 		t.Error("exec --help does not say where every tool and state is listed")
 	}
 }
+
+// A call OneCLI cannot keep stops at once under `onecli exec` all the
+// same, and only its whole command can be approved: the help of exec and
+// of approvals, the README and the repo skill say so in the same words,
+// and the two that show exec's line show it as exec writes it.
+func TestEveryTextSaysWhatACallThatCannotBeKeptGets(t *testing.T) {
+	wants := []string{
+		"so your person can only approve the whole command or deny.",
+		"A read whose answer is over 1 MiB: ask your person to approve the command.",
+		"A clone or fetch is covered whole by one approval of its command.",
+	}
+	stopsToo := "Under `onecli exec` they stop at once too"
+	texts := map[string]string{}
+	for _, doc := range []string{"README.md", filepath.Join("skills", "onecli", "SKILL.md")} {
+		data, err := os.ReadFile(filepath.Join("..", "..", doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts[doc] = string(data)
+	}
+	for _, args := range [][]string{{"exec", "--help"}, {"approvals", "--help"}} {
+		h := newHarness(t)
+		h.ok(args...)
+		// Help quotes with ' where the README and the skill use `.
+		texts["onecli "+strings.Join(args, " ")] = strings.ReplaceAll(h.stdout.String(), "'", "`")
+	}
+	for name, text := range texts {
+		flat := strings.Join(strings.Fields(text), " ")
+		for _, want := range wants {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%s is missing %q", name, want)
+			}
+		}
+		// exec's own help says it of itself: "stops the same way".
+		if name != "onecli exec --help" && !strings.Contains(flat, stopsToo) {
+			t.Errorf("%s is missing %q", name, stopsToo)
+		}
+	}
+	if !strings.Contains(texts["README.md"], "\n"+commandOnlyLine+strings.Replace(heldLinkLine, testApproveLink, "https://app.example.com/approve/...", 1)) {
+		t.Error("the README does not show the line of a call that could not be kept as exec writes it")
+	}
+	h := newHarness(t)
+	h.ok("approvals", "list", "--help")
+	for _, want := range []string{
+		"command_only says OneCLI could not keep the call, and nothing waits for\nit: it stopped at once, and nothing of it is stored.",
+		"Your person approves\nthe whole command, or denies. When they approved, run the same command\nagain.",
+		"Such a row says kept too, and it has no answer to collect.",
+	} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("approvals list --help is missing %q", want)
+		}
+	}
+}

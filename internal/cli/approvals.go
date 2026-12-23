@@ -79,12 +79,15 @@ type waitingCallOut struct {
 	State string `json:"state"`
 	// Kept is false for a call that waits on its command's open
 	// connection: there is no answer to collect, the command gets it.
-	Kept      bool   `json:"kept"`
-	Method    string `json:"method"`
-	Host      string `json:"host"`
-	Path      string `json:"path"`
-	CreatedAt string `json:"created_at"`
-	ExpiresAt string `json:"expires_at"`
+	Kept bool `json:"kept"`
+	// CommandOnly is true for a call OneCLI could not keep, which stopped
+	// at once all the same: its person approves its whole command.
+	CommandOnly bool   `json:"command_only"`
+	Method      string `json:"method"`
+	Host        string `json:"host"`
+	Path        string `json:"path"`
+	CreatedAt   string `json:"created_at"`
+	ExpiresAt   string `json:"expires_at"`
 	// ApproveURL is the page where the session's person answers the call.
 	ApproveURL string `json:"approve_url,omitempty"`
 }
@@ -93,6 +96,7 @@ var waitingCallsView = output.Table(
 	output.Column{Title: "Id", Key: "id"},
 	output.Column{Title: "State", Key: "state"},
 	output.Column{Title: "Kept", Key: "kept"},
+	output.Column{Title: "Command only", Key: "command_only"},
 	output.Column{Title: "Method", Key: "method"},
 	output.Column{Title: "Host", Key: "host"},
 	output.Column{Title: "Path", Key: "path"},
@@ -118,7 +122,7 @@ func (f *Factory) listApprovals(ctx context.Context, vault string) error {
 	}
 	link := approveLink(waiting.ApproveURL)
 	return f.Printer().Print(mapRows(waiting.Calls, func(c sessionapi.WaitingCall) waitingCallOut {
-		return waitingCallOut{ID: c.ID, State: c.State, Kept: c.Kept,
+		return waitingCallOut{ID: c.ID, State: c.State, Kept: c.Kept, CommandOnly: c.CommandOnly,
 			Method: c.Method, Host: c.Host, Path: c.Path, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt, ApproveURL: link}
 	}), waitingCallsView)
 }
@@ -161,6 +165,13 @@ For this, 'onecli exec' tells the gateway the command line
 with each call of the command, and your person sees it on the approve
 page. A command line longer than 512 bytes is not told: each of its calls
 is approved by itself.
+
+A few calls cannot be kept: a body over 1 MiB, git, a model provider,
+an answer that carries a secret. Under 'onecli exec' they stop at once
+too. Nothing of them is stored, so your person can only approve the whole
+command or deny. A read whose answer is over 1 MiB: ask your person to
+approve the command. A clone or fetch is covered whole by one approval of
+its command.
 
 Do not send the call again in another form: a changed call is a new
 approval. To change it, cancel the old one first.
@@ -227,6 +238,11 @@ is collected with 'onecli approvals wait <id>'. A call that is not kept
 waits on the open connection of the command that made it, and that
 command gets the answer. state is waiting, or sending once your person
 approved and the call is on its way.
+
+command_only says OneCLI could not keep the call, and nothing waits for
+it: it stopped at once, and nothing of it is stored. Your person approves
+the whole command, or denies. When they approved, run the same command
+again. Such a row says kept too, and it has no answer to collect.
 
 A call that has its outcome is no longer listed: 'onecli approvals wait
 <id>' still answers for it, for 15 minutes.`,

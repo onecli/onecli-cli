@@ -78,7 +78,11 @@ var (
 	keptRow = map[string]any{"id": testApprovalID, "method": "POST", "host": "api.example.com", "path": "/v1/refunds",
 		"createdAt": "2026-12-17T14:28:05Z", "expiresAt": "2026-12-17T14:43:05Z", "kept": true, "state": "waiting"}
 	heldRow = map[string]any{"id": "apr_2", "method": "GET", "host": "db.example.com", "path": "/",
-		"createdAt": nil, "expiresAt": nil, "kept": false, "state": "waiting"}
+		"createdAt": nil, "expiresAt": nil, "kept": false, "commandOnly": false, "state": "waiting"}
+	// commandOnlyRow is a call OneCLI could not keep: only its command can
+	// be approved.
+	commandOnlyRow = map[string]any{"id": "apr_3", "method": "POST", "host": "api.example.com", "path": "/v1/upload",
+		"createdAt": "2026-12-17T14:28:05Z", "expiresAt": "2026-12-17T14:43:05Z", "kept": true, "commandOnly": true, "state": "waiting"}
 )
 
 // `onecli approvals` and `onecli approvals list` print the same: each
@@ -87,13 +91,13 @@ func TestApprovalsListsWhatWaits(t *testing.T) {
 	for _, args := range [][]string{{"approvals"}, {"approvals", "list"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := approvalHarness(t)
-			waitingRows(h, keptRow, heldRow)
+			waitingRows(h, keptRow, heldRow, commandOnlyRow)
 			h.ok(args...)
 			list := h.list()
-			if len(list) != 2 {
+			if len(list) != 3 {
 				t.Fatalf("list = %v", list)
 			}
-			want := map[string]any{"id": testApprovalID, "state": "waiting", "kept": true, "method": "POST",
+			want := map[string]any{"id": testApprovalID, "state": "waiting", "kept": true, "command_only": false, "method": "POST",
 				"host": "api.example.com", "path": "/v1/refunds", "created_at": "2026-12-17T14:28:05Z",
 				"expires_at": "2026-12-17T14:43:05Z", "approve_url": testApproveLink}
 			if !maps.Equal(list[0], want) {
@@ -102,6 +106,10 @@ func TestApprovalsListsWhatWaits(t *testing.T) {
 			// A held call has no times, and is not kept.
 			if list[1]["id"] != "apr_2" || list[1]["kept"] != false || list[1]["expires_at"] != "" {
 				t.Fatalf("held row = %v", list[1])
+			}
+			// A call that could not be kept says so, where it says kept.
+			if list[2]["id"] != "apr_3" || list[2]["kept"] != true || list[2]["command_only"] != true {
+				t.Fatalf("command-only row = %v", list[2])
 			}
 			h.mustNotContain(testToken)
 		})
@@ -130,7 +138,7 @@ func TestApprovalsTable(t *testing.T) {
 	h := approvalHarness(t).terminal()
 	waitingRows(h, keptRow)
 	h.ok("approvals")
-	for _, want := range []string{"ID", testApprovalID, "POST", "api.example.com", "/v1/refunds",
+	for _, want := range []string{"ID", "KEPT", "COMMAND ONLY", testApprovalID, "POST", "api.example.com", "/v1/refunds",
 		"Your person approves or denies at:\n  " + testApproveLink + "\n", "onecli approvals wait <id>"} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("the table lacks %q:\n%s", want, h.stdout)

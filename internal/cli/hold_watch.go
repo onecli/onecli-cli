@@ -20,15 +20,18 @@ import (
 // A call that needs a person's approval is kept by OneCLI: the gateway
 // answers it at once with 403 approval_pending, and the command that made
 // it ends. A call that cannot be kept (a large body, git, a model
-// provider, an answer that carries a secret, Postgres) is held instead,
-// and looks from its command like a call that hangs: curl prints nothing
-// until the person answers or the hold runs out. So `onecli exec` asks
-// the API which calls of its session wait, while its command runs and,
-// with a reason to think one was refused, once more when it ended. It says
-// each one on the command's stderr with the link of the page where the
-// person answers, and a kept call with the command that collects its
-// answer. It opens nothing: the agent gives the link to its person. An
-// agent that never ran `onecli check` is covered too.
+// provider, an answer that carries a secret) is answered the same way
+// when it carries its command, and nothing of it is stored: its person
+// approves the whole command. With no command to approve, with the header
+// X-OneCLI-Keep: false, and for Postgres, it is held instead, and looks
+// from its command like a call that hangs: curl prints nothing until the
+// person answers or the hold runs out. So `onecli exec` asks the API
+// which calls of its session wait, while its command runs and, with a
+// reason to think one was refused, once more when it ended. It says each
+// one on the command's stderr with the link of the page where the person
+// answers, and a kept call with the command that collects its answer. It
+// opens nothing: the agent gives the link to its person. An agent that
+// never ran `onecli check` is covered too.
 
 // holdTimes are when the watcher asks and how often it says the link.
 type holdTimes struct {
@@ -256,18 +259,22 @@ func (t holdTimes) next(elapsed time.Duration, failures int) time.Duration {
 	return wait
 }
 
-// waitingNote is one line about calls that wait: a kept call, or the held
-// calls of one METHOD host/path.
+// waitingNote is one line about calls that wait: a kept call, a call that
+// could not be kept, or the held calls of one METHOD host/path.
 type waitingNote struct {
 	what string
 	// id and state are a kept call's. "": held calls, n of them.
 	id, state string
 	n         int
+	// commandOnly says the call could not be kept: only its whole command
+	// can be approved, and there is no answer to collect.
+	commandOnly bool
 }
 
 // tell says the waiting calls of one answer not said yet, and after the
 // first line the link of the page where the person answers (tellLink). A
-// kept call is one line with the command that collects its answer. New
+// kept call is one line with the command that collects its answer, and a
+// call that could not be kept one line that says to run the command again. New
 // held calls with one METHOD host/path are one line with their number:
 // commands that run together hold the same call several times, and each
 // would print the same line for each. Once the command ended, its held
@@ -289,6 +296,8 @@ func (h *holdWatch) tell(waiting sessionapi.Waiting, ended bool) {
 		h.said[call.ID] = true
 		what := heldWhat(call)
 		switch {
+		case call.CommandOnly:
+			notes = append(notes, &waitingNote{what: what, commandOnly: true})
 		case call.Kept && approvalIDRE.MatchString(call.ID):
 			notes = append(notes, &waitingNote{what: what, id: call.ID, state: call.State})
 		case call.Kept:
@@ -367,10 +376,14 @@ func bareHost(host string) string {
 // line is the note as one line. A kept call's ends with the command that
 // collects its answer, for an agent to run as it is. command says the
 // person can approve the whole command: the line then says so, and that
-// the command is run again.
+// the command is run again. A call that could not be kept has that way
+// only.
 func (n waitingNote) line(vault string, command bool) string {
 	var head, tail string
 	switch {
+	case n.commandOnly:
+		head = "onecli: a call waits for your person's approval, and nothing was sent"
+		tail = ". OneCLI could not keep this call, so they approve the whole command. Once they did, run the same command again."
 	case n.id == "" && n.n > 1:
 		head = "onecli: the gateway holds " + strconv.Itoa(n.n) + " calls for your person's approval"
 	case n.id == "":

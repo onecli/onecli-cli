@@ -7,6 +7,11 @@ waits on the open connection of the command that made it, and that
 command gets the answer. state is waiting, or sending once your person
 approved and the call is on its way.
 
+command_only says OneCLI could not keep the call, and nothing waits for
+it: it stopped at once, and nothing of it is stored. Your person approves
+the whole command, or denies. When they approved, run the same command
+again. Such a row says kept too, and it has no answer to collect.
+
 A call that has its outcome is no longer listed: 'onecli approvals wait
 <id>' still answers for it, for 15 minutes.
 
