@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -18,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/config"
-	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
@@ -29,7 +26,6 @@ import (
 // The lines of a held call, as a command's stderr gets them.
 const (
 	heldRefundLine = "onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/refunds\n"
-	heldOpenedLine = "onecli: opened the page where your person approves or denies: " + testApproveLink + "\n"
 	heldLinkLine   = "onecli: your person approves or denies at: " + testApproveLink + "\n"
 )
 
@@ -37,7 +33,7 @@ const (
 // hour where a test must not get there.
 var testHoldTimes = holdTimes{
 	First: 5 * time.Millisecond, Fast: 2 * time.Millisecond, FastFor: time.Hour, Slow: 2 * time.Millisecond,
-	Ask: 5 * time.Second, Burst: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute, Leave: 5 * time.Second, Last: 5 * time.Second,
+	Ask: 5 * time.Second, LinkAgain: time.Minute, Leave: 5 * time.Second, Last: 5 * time.Second,
 }
 
 // shortHoldTimes gives the watchers exec starts in this test short times.
@@ -133,44 +129,16 @@ func (a *holdAPI) after(n int) <-chan struct{} {
 	return ch
 }
 
-// opener is a fake browser: it keeps the links it was given.
-type opener struct {
-	mu    sync.Mutex
-	links []string
-	err   error
-}
-
-func (o *opener) open(link string) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.links = append(o.links, link)
-	return o.err
-}
-
-func (o *opener) opened() []string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return append([]string(nil), o.links...)
-}
-
-// watched is one watcher under test, with what it wrote and opened.
+// watched is one watcher under test, with what it wrote.
 type watched struct {
 	*holdWatch
-	stderr  *bytes.Buffer
-	browser *opener
-	env     map[string]string
+	stderr *bytes.Buffer
 }
 
-// newWatched is a watcher on a macOS computer a person sits at, with the
-// setting on auto, a state folder of its own and short times.
-func newWatched(t *testing.T, ask heldAsk) *watched {
-	t.Helper()
-	w := &watched{stderr: &bytes.Buffer{}, browser: &opener{}, env: map[string]string{}}
-	w.holdWatch = &holdWatch{
-		ask: ask, w: w.stderr, open: w.browser.open, mode: config.BrowserAuto,
-		getenv: func(name string) string { return w.env[name] }, goos: "darwin",
-		dir: filepath.Join(t.TempDir(), "update"), now: time.Now, times: testHoldTimes,
-	}
+// newWatched is a watcher with short times.
+func newWatched(ask heldAsk) *watched {
+	w := &watched{stderr: &bytes.Buffer{}}
+	w.holdWatch = &holdWatch{ask: ask, w: w.stderr, now: time.Now, times: testHoldTimes}
 	return w
 }
 
@@ -206,28 +174,25 @@ func (w *watched) runUntil(t *testing.T, stop <-chan struct{}) {
 }
 
 // Nothing held, then one call, the same one again, then a second: each
-// call is said once, and the page is said and opened once.
-func TestHoldWatchSaysEachCallOnceAndOpensThePageOnce(t *testing.T) {
+// call is said once, and the link is said once.
+func TestHoldWatchSaysEachCallOnceAndTheLinkOnce(t *testing.T) {
 	api := newHoldAPI(t, holding(), holding(heldRefund), holding(heldRefund), holding(heldRefund, heldDelete))
-	w := newWatched(t, api.ask)
+	w := newWatched(api.ask)
 	w.runUntil(t, api.after(6))
-	want := heldRefundLine + heldOpenedLine +
+	want := heldRefundLine + heldLinkLine +
 		"onecli: the gateway holds a call for your person's approval: DELETE api.example.com/v1/customers/7\n"
 	if got := w.stderr.String(); got != want {
 		t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
 	}
-	if got := w.browser.opened(); len(got) != 1 || got[0] != testApproveLink {
-		t.Fatalf("opened %q, want the link once", got)
-	}
 }
 
-// With nothing held the watcher says nothing and opens nothing.
+// With nothing held the watcher says nothing.
 func TestHoldWatchIsSilentWhenNothingIsHeld(t *testing.T) {
 	api := newHoldAPI(t, holding())
-	w := newWatched(t, api.ask)
+	w := newWatched(api.ask)
 	w.runUntil(t, api.after(4))
-	if w.stderr.Len() != 0 || len(w.browser.opened()) != 0 {
-		t.Fatalf("stderr %q, opened %q", w.stderr, w.browser.opened())
+	if w.stderr.Len() != 0 {
+		t.Fatalf("stderr %q", w.stderr)
 	}
 }
 
@@ -240,7 +205,6 @@ func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
 	shortHoldTimes(t)
 	holdWatchTimes.First = time.Hour
 	h := newHarness(t)
-	personAtAMac(t, h)
 	f := h.factory()
 	began := time.Now()
 	f.watchHolds(ask, f.Streams.Err, vault, nil)(true)
@@ -264,14 +228,14 @@ var keptRefund = sessionapi.WaitingCall{ID: testApprovalID, Method: "POST", Host
 
 // A kept call ends its command at once. So when the command ended the
 // watcher asks once, and says each kept call that waits with the command
-// that collects its answer, and the page, which it opens.
+// that collects its answer, and the link of the page. It opens nothing.
 func TestHoldWatchSaysTheKeptCallsWhenTheCommandEnded(t *testing.T) {
 	api := newHoldAPI(t, holding(keptRefund))
 	h := endsFast(t, api.ask, "")
-	if got := h.stderr.String(); got != keptWaitsLine+heldOpenedLine {
+	if got := h.stderr.String(); got != keptWaitsLine+heldLinkLine {
 		t.Fatalf("stderr:\n%s", got)
 	}
-	if api.asked() != 1 || len(h.opened) != 1 || h.opened[0] != testApproveLink {
+	if api.asked() != 1 || len(h.opened) != 0 {
 		t.Fatalf("%d asks, opened %q", api.asked(), h.opened)
 	}
 }
@@ -328,7 +292,6 @@ func TestHoldWatchAsksAtTheEndOnlyWithAReason(t *testing.T) {
 			holdWatchTimes.First = time.Hour
 			api := newHoldAPI(t, holding(keptRefund))
 			h := newHarness(t)
-			t.Setenv("CI", "true")
 			f := h.factory()
 			f.watchHolds(api.ask, f.Streams.Err, "", tc.seen())(tc.failed)
 			want := ""
@@ -414,10 +377,10 @@ func TestHoldWatchSaysAKeptCallOnce(t *testing.T) {
 	odd := keptRefund
 	odd.ID = "$(id)"
 	api := newHoldAPI(t, holding(keptRefund, odd), holding(keptRefund, odd, sending))
-	w := newWatched(t, api.ask)
+	w := newWatched(api.ask)
 	w.runUntil(t, api.after(4))
 	w.last()
-	want := keptWaitsLine + heldOpenedLine + strings.Replace(keptSendingLine, testApprovalID, "apr_sending", 1)
+	want := keptWaitsLine + heldLinkLine + strings.Replace(keptSendingLine, testApprovalID, "apr_sending", 1)
 	if got := w.stderr.String(); got != want {
 		t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
 	}
@@ -464,14 +427,11 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 
 // A watcher told to stop writes nothing more, even with an answer in hand.
 func TestHoldWatchSaysNothingOnceStopped(t *testing.T) {
-	w := newWatched(t, nil)
+	w := newWatched(nil)
 	w.stopped.Store(true)
 	w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink}, false)
-	if w.stderr.Len() != 0 || len(w.browser.opened()) != 0 {
-		t.Fatalf("stderr %q, opened %q", w.stderr, w.browser.opened())
-	}
-	if _, err := os.Stat(filepath.Join(w.dir, holdPagesFile)); !os.IsNotExist(err) {
-		t.Fatal("a stopped watcher noted a page as opened")
+	if w.stderr.Len() != 0 {
+		t.Fatalf("stderr %q", w.stderr)
 	}
 }
 
@@ -491,7 +451,7 @@ func TestHoldWatchStops(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newHoldAPI(t, tc.answers...)
-			w := newWatched(t, api.ask)
+			w := newWatched(api.ask)
 			w.runUntil(t, nil)
 			if got := api.asked(); got != tc.asks {
 				t.Errorf("%d asks, want %d", got, tc.asks)
@@ -515,9 +475,9 @@ func TestHoldWatchGoesOnAfterFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api := newHoldAPI(t, tc.answers...)
-			w := newWatched(t, api.ask)
+			w := newWatched(api.ask)
 			w.runUntil(t, api.after(len(tc.answers)+1))
-			if got := w.stderr.String(); got != heldRefundLine+heldOpenedLine {
+			if got := w.stderr.String(); got != heldRefundLine+heldLinkLine {
 				t.Fatalf("stderr %q", got)
 			}
 		})
@@ -534,7 +494,7 @@ func TestHoldWatchGoesOnAfterFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var asks atomic.Int32
 			reached := make(chan struct{})
-			w := newWatched(t, func(ctx context.Context) (sessionapi.Waiting, error) {
+			w := newWatched(func(ctx context.Context) (sessionapi.Waiting, error) {
 				if asks.Add(1) == 5 {
 					close(reached)
 				}
@@ -577,7 +537,7 @@ func TestHoldTimesNext(t *testing.T) {
 func TestHoldWatchGoesOnAfterAnAskThatWasSkipped(t *testing.T) {
 	api := newHoldAPI(t, refusing(503), refusing(503), holding(heldRefund))
 	asks := 0
-	w := newWatched(t, func(ctx context.Context) (sessionapi.Waiting, error) {
+	w := newWatched(func(ctx context.Context) (sessionapi.Waiting, error) {
 		// Ten asks are skipped between the two failures and the answer.
 		if asks++; asks > 2 && asks <= 12 {
 			return sessionapi.Waiting{}, errHoldAskSkipped
@@ -585,7 +545,7 @@ func TestHoldWatchGoesOnAfterAnAskThatWasSkipped(t *testing.T) {
 		return api.ask(ctx)
 	})
 	w.runUntil(t, api.after(5))
-	if got := w.stderr.String(); got != heldRefundLine+heldOpenedLine {
+	if got := w.stderr.String(); got != heldRefundLine+heldLinkLine {
 		t.Fatalf("stderr:\n%s", got)
 	}
 }
@@ -604,13 +564,10 @@ func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
 	)
 	t.Run("three calls with one address", func(t *testing.T) {
 		api := newHoldAPI(t, holding(refund("a"), refund("b"), refund("c")))
-		w := newWatched(t, api.ask)
+		w := newWatched(api.ask)
 		w.runUntil(t, api.after(3))
-		if got := w.stderr.String(); got != three+heldOpenedLine {
+		if got := w.stderr.String(); got != three+heldLinkLine {
 			t.Fatalf("stderr:\n%s", got)
-		}
-		if got := w.browser.opened(); len(got) != 1 {
-			t.Fatalf("opened %q", got)
 		}
 	})
 	t.Run("two addresses, then one more call of the first", func(t *testing.T) {
@@ -621,15 +578,14 @@ func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
 			holding(refund("a"), heldDelete, withQuery),
 			holding(refund("a"), heldDelete, withQuery, refund("d")),
 			holding(refund("a"), heldDelete, withQuery, refund("d")))
-		w := newWatched(t, api.ask)
+		w := newWatched(api.ask)
 		w.runUntil(t, api.after(4))
-		if got := w.stderr.String(); got != two+heldOpenedLine+delete+heldRefundLine {
+		if got := w.stderr.String(); got != two+heldLinkLine+delete+heldRefundLine {
 			t.Fatalf("stderr:\n%s", got)
 		}
 	})
 	t.Run("the cap of ids holds for a counted line", func(t *testing.T) {
-		w := newWatched(t, nil)
-		w.mode = config.BrowserOff
+		w := newWatched(nil)
 		var calls []sessionapi.WaitingCall
 		for i := range maxHeldSaid + 20 {
 			calls = append(calls, refund("apr_"+strconv.Itoa(i)))
@@ -703,7 +659,7 @@ func TestSignInHeldAskNeverStartsOrExtendsASession(t *testing.T) {
 // After the first minutes the watcher asks less often.
 func TestHoldWatchSlowsDown(t *testing.T) {
 	api := newHoldAPI(t, holding())
-	w := newWatched(t, api.ask)
+	w := newWatched(api.ask)
 	w.times.FastFor, w.times.Slow = 0, time.Hour
 	stop := make(chan struct{})
 	go func() {
@@ -718,84 +674,8 @@ func TestHoldWatchSlowsDown(t *testing.T) {
 	}
 }
 
-// The page is not opened, and the line says where it is, when the setting
-// is off, when no person can be at this computer, when the page was just
-// opened and when the browser does not start.
-func TestHoldWatchDoesNotOpen(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		set   func(t *testing.T, w *watched)
-		tried int
-	}{
-		{name: "the setting is off", set: func(_ *testing.T, w *watched) { w.mode = config.BrowserOff }},
-		{name: "CI is set", set: func(_ *testing.T, w *watched) { w.env["CI"] = "true" }},
-		{name: "SSH_CONNECTION is set", set: func(_ *testing.T, w *watched) { w.env["SSH_CONNECTION"] = "10.0.0.1 50000 10.0.0.2 22" }},
-		{name: "SSH_TTY is set", set: func(_ *testing.T, w *watched) { w.env["SSH_TTY"] = "/dev/pts/3" }},
-		{name: "no display on Linux", set: func(_ *testing.T, w *watched) { w.goos = "linux" }},
-		{name: "no display on another Unix", set: func(_ *testing.T, w *watched) { w.goos = "freebsd" }},
-		{name: "the page was opened under 60 s ago", set: func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, testApproveLink, heldSpan{}, time.Now().Add(-59*time.Second), testHoldTimes) {
-				t.Fatal("the first claim was refused")
-			}
-		}},
-		{name: "there is no folder for the note", set: func(_ *testing.T, w *watched) { w.dir = "" }},
-		{name: "the browser does not start", tried: 1, set: func(_ *testing.T, w *watched) {
-			w.browser.err = errors.New("exec: \"xdg-open\": executable file not found in $PATH")
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			api := newHoldAPI(t, holding(heldRefund))
-			w := newWatched(t, api.ask)
-			tc.set(t, w)
-			w.runUntil(t, api.after(3))
-			if got := w.stderr.String(); got != heldRefundLine+heldLinkLine {
-				t.Fatalf("stderr:\n%s", got)
-			}
-			if got := w.browser.opened(); len(got) != tc.tried {
-				t.Fatalf("the browser was given %q", got)
-			}
-		})
-	}
-}
-
-// Where a person can be at the computer, the page is opened.
-func TestHoldWatchOpensWhereAPersonCanBe(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		set  func(t *testing.T, w *watched)
-	}{
-		{"macOS", func(*testing.T, *watched) {}},
-		{"Windows", func(_ *testing.T, w *watched) { w.goos = "windows" }},
-		{"Linux with X", func(_ *testing.T, w *watched) { w.goos, w.env["DISPLAY"] = "linux", ":0" }},
-		{"Linux with Wayland", func(_ *testing.T, w *watched) { w.goos, w.env["WAYLAND_DISPLAY"] = "linux", "wayland-0" }},
-		{"the page was opened over 60 s ago", func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, testApproveLink, heldSpan{}, time.Now().Add(-61*time.Second), testHoldTimes) {
-				t.Fatal("the first claim was refused")
-			}
-		}},
-		{"another session's page was just opened", func(t *testing.T, w *watched) {
-			if !claimPage(w.dir, "https://app.example.com/approve/vlt_1/ses_2", heldSpan{}, time.Now(), testHoldTimes) {
-				t.Fatal("the first claim was refused")
-			}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			api := newHoldAPI(t, holding(heldRefund))
-			w := newWatched(t, api.ask)
-			tc.set(t, w)
-			w.runUntil(t, api.after(3))
-			if got := w.stderr.String(); got != heldRefundLine+heldOpenedLine {
-				t.Fatalf("stderr:\n%s", got)
-			}
-			if got := w.browser.opened(); len(got) != 1 || got[0] != testApproveLink {
-				t.Fatalf("opened %q", got)
-			}
-		})
-	}
-}
-
-// A link that is not of the shape status and check print is neither
-// printed nor opened: the call is still said.
+// A link that is not of the shape status and check print is not printed:
+// the call is still said.
 func TestHoldWatchDropsALinkOfABadShape(t *testing.T) {
 	for _, link := range []string{
 		"",
@@ -808,13 +688,10 @@ func TestHoldWatchDropsALinkOfABadShape(t *testing.T) {
 	} {
 		t.Run(link, func(t *testing.T) {
 			api := newHoldAPI(t, heldAnswer{status: 200, calls: []sessionapi.WaitingCall{heldRefund}, link: link})
-			w := newWatched(t, api.ask)
+			w := newWatched(api.ask)
 			w.runUntil(t, api.after(3))
 			if got := w.stderr.String(); got != heldRefundLine {
 				t.Fatalf("stderr:\n%s", got)
-			}
-			if got := w.browser.opened(); len(got) != 0 {
-				t.Fatalf("opened %q", got)
 			}
 		})
 	}
@@ -825,10 +702,10 @@ func TestHoldWatchSaysALinkThatComesLater(t *testing.T) {
 	api := newHoldAPI(t,
 		heldAnswer{status: 200, calls: []sessionapi.WaitingCall{heldRefund}},
 		holding(heldRefund), holding(heldRefund, heldDelete), holding(heldRefund, heldDelete, sessionapi.WaitingCall{ID: "apr_3", Method: "PUT", Host: "api.example.com", Path: "/v1/x"}))
-	w := newWatched(t, api.ask)
+	w := newWatched(api.ask)
 	w.runUntil(t, api.after(6))
 	want := heldRefundLine +
-		"onecli: the gateway holds a call for your person's approval: DELETE api.example.com/v1/customers/7\n" + heldOpenedLine +
+		"onecli: the gateway holds a call for your person's approval: DELETE api.example.com/v1/customers/7\n" + heldLinkLine +
 		"onecli: the gateway holds a call for your person's approval: PUT api.example.com/v1/x\n"
 	if got := w.stderr.String(); got != want {
 		t.Fatalf("stderr:\n%s", got)
@@ -892,8 +769,7 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 	// Through the watcher it is one line, written whole.
 	hostile := sessionapi.WaitingCall{ID: "apr_\n9", Method: "\x1b[31mPOST", Host: "api.example.com\nonecli: approved", Path: "/" + long + "\r\n"}
 	api := newHoldAPI(t, holding(hostile))
-	w := newWatched(t, api.ask)
-	w.mode = config.BrowserOff
+	w := newWatched(api.ask)
 	w.runUntil(t, api.after(3))
 	lines := strings.Split(strings.TrimSuffix(w.stderr.String(), "\n"), "\n")
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], head+": api.example.com onecli: approved/aaa") || lines[1]+"\n" != heldLinkLine ||
@@ -904,8 +780,7 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 
 // An API that names new calls without end fills no log.
 func TestHoldWatchSaysABoundedNumberOfCalls(t *testing.T) {
-	w := newWatched(t, nil)
-	w.mode = config.BrowserOff
+	w := newWatched(nil)
 	var calls []sessionapi.WaitingCall
 	for i := range 3 * maxHeldSaid {
 		calls = append(calls, sessionapi.WaitingCall{ID: "apr_" + strconv.Itoa(i), Method: "GET", Host: "api.example.com", Path: "/v1/items/" + strconv.Itoa(i)})
@@ -917,239 +792,32 @@ func TestHoldWatchSaysABoundedNumberOfCalls(t *testing.T) {
 	}
 }
 
-// Commands that run together on one session open one page: each says the
-// call and the link, and one of them opens it.
-func TestWatchersAtTheSameMomentOpenOnePage(t *testing.T) {
-	const n = 3
-	api := newHoldAPI(t, holding(heldRefund))
-	dir := filepath.Join(t.TempDir(), "update")
-	browser := &opener{}
-	watchers := make([]*watched, n)
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for i := range watchers {
-		w := newWatched(t, api.ask)
-		w.dir, w.browser, w.open = dir, browser, browser.open
-		watchers[i] = w
-		wg.Go(func() {
-			<-start
-			w.tell(sessionapi.Waiting{Calls: []sessionapi.WaitingCall{heldRefund}, ApproveURL: testApproveLink}, false)
-		})
-	}
-	close(start)
-	wg.Wait()
-	if got := browser.opened(); len(got) != 1 || got[0] != testApproveLink {
-		t.Fatalf("%d watchers opened %q, want one page", n, got)
-	}
-	opened := 0
-	for _, w := range watchers {
-		switch w.stderr.String() {
-		case heldRefundLine + heldOpenedLine:
-			opened++
-		case heldRefundLine + heldLinkLine:
-		default:
-			t.Fatalf("stderr:\n%s", w.stderr)
-		}
-	}
-	if opened != 1 {
-		t.Fatalf("%d watchers say they opened the page", opened)
-	}
-}
-
-// The note of the pages opened, for calls that do not say when they began
-// to wait: one claim a minute for a page, old entries dropped, a file
-// that does not read started again, and nothing in it that names the
-// page.
-func TestClaimPage(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "update")
-	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	const other = "https://app.example.com/approve/vlt_1/ses_2"
-	claim := func(link string, at time.Duration) bool {
-		return claimPage(dir, link, heldSpan{}, now.Add(at), testHoldTimes)
-	}
-	entries := func() map[string]pageNote {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(dir, holdPagesFile))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), "ses_1") || strings.Contains(string(data), "app.example.com") {
-			t.Fatalf("the note names the page: %s", data)
-		}
-		var m map[string]pageNote
-		if err := json.Unmarshal(data, &m); err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-	if !claim(testApproveLink, 0) {
-		t.Fatal("the first claim was refused")
-	}
-	if claim(testApproveLink, 59*time.Second) {
-		t.Fatal("a second claim within the minute was taken")
-	}
-	if !claim(other, 30*time.Second) {
-		t.Fatal("another page's claim was refused")
-	}
-	if !claim(testApproveLink, 60*time.Second) || len(entries()) != 2 {
-		t.Fatalf("a claim after the minute was refused, or the note holds %v", entries())
-	}
-	// Ten minutes on, the other page's entry is dropped.
-	if !claim(testApproveLink, 10*time.Minute+31*time.Second) || len(entries()) != 1 {
-		t.Fatalf("the note holds %v, want this page alone", entries())
-	}
-	// A command that waited for the lock holds a time just before the one
-	// noted: the page is still opened. A clock set far back is not.
-	if claim(testApproveLink, 10*time.Minute+30*time.Second) {
-		t.Fatal("an entry just ahead of the clock let the page open again")
-	}
-	if !claim(testApproveLink, -time.Hour) {
-		t.Fatal("an entry far ahead of the clock refused a claim")
-	}
-	if info, err := os.Stat(filepath.Join(dir, holdPagesFile)); err != nil || (info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/') {
-		t.Fatalf("the note's mode: %v, %v", info, err)
-	}
-	// A file of another shape, an older onecli's included, is started again.
-	for _, broken := range []string{"not json", "null", `{"k":"not a time"}`, `{"k":"2026-12-17T14:00:00Z"}`, ""} {
-		if err := os.WriteFile(filepath.Join(dir, holdPagesFile), []byte(broken), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if !claim(testApproveLink, 0) || len(entries()) != 1 {
-			t.Fatalf("a note of %q was not started again", broken)
-		}
-	}
-	// A folder that cannot be made opens nothing.
-	file := filepath.Join(t.TempDir(), "a-file")
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if claimPage(filepath.Join(file, "update"), testApproveLink, heldSpan{}, now, testHoldTimes) {
-		t.Fatal("a claim was taken with nowhere to note it")
-	}
-}
-
-// When the calls say when they began to wait, the page is opened again as
-// soon as nothing it was opened for still waits: its person answered what
-// it showed, and may have closed it. The API's times decide that, never
-// this computer's clock.
-func TestClaimPageOpensAgainOnceNothingElseWaits(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "update")
-	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	// The API's clock is an hour off this computer's: the two are never
-	// compared.
-	held := now.Add(-time.Hour)
-	span := func(oldest, newest int) heldSpan {
-		return heldSpan{held.Add(time.Duration(oldest) * time.Second), held.Add(time.Duration(newest) * time.Second)}
-	}
-	for _, step := range []struct {
-		what string
-		at   time.Duration
-		span heldSpan
-		want bool
-	}{
-		{"the first call", 0, span(0, 0), true},
-		{"a call 4 s on, after the first was answered: too soon after the opening", 4 * time.Second, span(3, 3), false},
-		{"a call that joins that one", 20 * time.Second, span(3, 15), false},
-		{"a call that began in the same instant as the newest one seen", 25 * time.Second, span(15, 15), false},
-		{"a call after all of them are gone, 26 s after the opening", 26 * time.Second, span(21, 21), true},
-		{"a call that joins it 59 s later", 85 * time.Second, span(21, 80), false},
-		{"one more a minute after the opening, though one still waits", 86 * time.Second, span(21, 81), true},
-		{"a call that does not say when it began, 30 s later", 116 * time.Second, heldSpan{}, false},
-		{"a call after all of them are gone, 34 s after that opening", 120 * time.Second, span(100, 100), true},
-	} {
-		if got := claimPage(dir, testApproveLink, step.span, now.Add(step.at), testHoldTimes); got != step.want {
-			t.Fatalf("%s: opened %v, want %v", step.what, got, step.want)
-		}
-	}
-
-	// A page opened for calls that did not say when they began: nothing is
-	// known of what it showed, so only the minute opens it again.
-	unknown := filepath.Join(t.TempDir(), "update")
-	for _, step := range []struct {
-		what string
-		at   time.Duration
-		span heldSpan
-		want bool
-	}{
-		{"the first call, which does not say", 0, heldSpan{}, true},
-		{"a call that says, 30 s later", 30 * time.Second, span(25, 25), false},
-		{"a call a minute after the opening", 60 * time.Second, span(25, 55), true},
-	} {
-		if got := claimPage(unknown, testApproveLink, step.span, now.Add(step.at), testHoldTimes); got != step.want {
-			t.Fatalf("after an opening that knew no times, %s: opened %v, want %v", step.what, got, step.want)
-		}
-	}
-}
-
-// One command that runs for long says the page again, and opens it again,
-// for a call that comes once the earlier ones are gone. A call that joins
-// one still waiting gets its own line and nothing more. Where nothing
-// opens, the link is said once a minute at most.
-func TestHoldWatchSaysThePageAgainOnceNothingElseWaits(t *testing.T) {
+// One command that runs for long says the link again for a call that
+// comes later, once a minute at most.
+func TestHoldWatchSaysTheLinkAgainOnceAMinuteAtMost(t *testing.T) {
 	clock := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	call := func(id, path string, heldAt int) sessionapi.WaitingCall {
-		return sessionapi.WaitingCall{
-			ID: id, Method: "POST", Host: "api.example.com", Path: path,
-			CreatedAt: clock.Add(time.Duration(heldAt) * time.Second).Format(time.RFC3339Nano),
-		}
-	}
-	line := func(path string) string {
+	tell := func(w *watched, id string) string {
+		path := "/v1/" + id
+		w.tell(sessionapi.Waiting{
+			Calls:      []sessionapi.WaitingCall{{ID: id, Method: "POST", Host: "api.example.com", Path: path}},
+			ApproveURL: testApproveLink,
+		}, false)
 		return "onecli: the gateway holds a call for your person's approval: POST api.example.com" + path + "\n"
 	}
-	answer := func(calls ...sessionapi.WaitingCall) sessionapi.Waiting {
-		return sessionapi.Waiting{Calls: calls, ApproveURL: testApproveLink}
+	now := clock
+	w := newWatched(nil)
+	w.now = func() time.Time { return now }
+	want := tell(w, "a") + heldLinkLine
+	now = clock.Add(59 * time.Second)
+	want += tell(w, "b")
+	if got := w.stderr.String(); got != want {
+		t.Fatalf("inside a minute the link is not said again:\n%s\nwant:\n%s", got, want)
 	}
-	a, b, c, d := call("a", "/v1/a", 0), call("b", "/v1/b", 8), call("c", "/v1/c", 18), call("d", "/v1/d", 30)
-
-	t.Run("where the page opens", func(t *testing.T) {
-		now := clock
-		w := newWatched(t, nil)
-		w.now = func() time.Time { return now }
-		w.tell(answer(a), false)
-		now = clock.Add(10 * time.Second)
-		w.tell(answer(a, b), false)
-		want := line("/v1/a") + heldOpenedLine + line("/v1/b")
-		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 1 {
-			t.Fatalf("a call that joins one still waiting: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
-		}
-		now = clock.Add(20 * time.Second)
-		w.tell(answer(c), false)
-		want += line("/v1/c") + heldOpenedLine
-		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 2 {
-			t.Fatalf("a call once the earlier ones are gone: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
-		}
-		// Another command on this computer, a moment later, with a call of
-		// its own beside that one: it says both and the link, and the page
-		// that is open is left alone.
-		other := newWatched(t, nil)
-		other.dir, other.browser, other.open = w.dir, w.browser, w.browser.open
-		now = clock.Add(32 * time.Second)
-		other.now = func() time.Time { return now }
-		other.tell(answer(c, d), false)
-		if got, want := other.stderr.String(), line("/v1/c")+heldLinkLine+line("/v1/d"); got != want || len(w.browser.opened()) != 2 {
-			t.Fatalf("another command beside a call that still waits: opened %d, stderr:\n%s\nwant:\n%s", len(w.browser.opened()), got, want)
-		}
-	})
-
-	t.Run("where nothing opens", func(t *testing.T) {
-		now := clock
-		w := newWatched(t, nil)
-		w.mode = config.BrowserOff
-		w.now = func() time.Time { return now }
-		w.tell(answer(a), false)
-		now = clock.Add(59 * time.Second)
-		w.tell(answer(c), false)
-		want := line("/v1/a") + heldLinkLine + line("/v1/c")
-		if got := w.stderr.String(); got != want {
-			t.Fatalf("inside a minute the link is not said again:\n%s\nwant:\n%s", got, want)
-		}
-		now = clock.Add(60 * time.Second)
-		w.tell(answer(d), false)
-		want += line("/v1/d") + heldLinkLine
-		if got := w.stderr.String(); got != want || len(w.browser.opened()) != 0 {
-			t.Fatalf("a minute on the link is said again:\n%s\nwant:\n%s", got, want)
-		}
-	})
+	now = clock.Add(60 * time.Second)
+	want += tell(w, "c") + heldLinkLine
+	if got := w.stderr.String(); got != want {
+		t.Fatalf("a minute on the link is said again:\n%s\nwant:\n%s", got, want)
+	}
 }
 
 // ---- exec, end to end ----
@@ -1187,27 +855,17 @@ func holdingAPI(t *testing.T, h *harness) (seen string) {
 // said, instead of hanging it until the run's own timeout.
 var waitsFor = []string{"sh", "-c", `echo out; n=0; while [ ! -e "$1" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done; exit 7`, "sh"}
 
-// personAtAMac makes the next runs of h those of a person at a macOS
-// computer, whatever runs the tests.
-func personAtAMac(t *testing.T, h *harness) {
-	t.Helper()
-	h.goos = "darwin"
-	for _, name := range []string{"CI", "SSH_CONNECTION", "SSH_TTY"} {
-		t.Setenv(name, "")
-	}
-}
-
-// While its command runs, exec says the call the gateway holds and opens
-// the page, in each of its three ways, and the same with --hold, which
-// makes the gateway hold every call that needs approval. The command's
-// stdout and exit code are its own.
-func TestExecSaysAHeldCallAndOpensThePage(t *testing.T) {
+// While its command runs, exec says the call the gateway holds and the
+// link of the page, in each of its three ways, and the same with --hold,
+// which makes the gateway hold every call that needs approval. It opens
+// nothing. The command's stdout and exit code are its own.
+func TestExecSaysAHeldCallAndTheLink(t *testing.T) {
 	for name, hold := range map[string][]string{"a call that cannot be kept": nil, "with --hold": {"--hold"}} {
 		t.Run(name, func(t *testing.T) { execSaysAHeldCall(t, hold) })
 	}
 }
 
-// execSaysAHeldCall is TestExecSaysAHeldCallAndOpensThePage for an exec
+// execSaysAHeldCall is TestExecSaysAHeldCallAndTheLink for an exec
 // with flags.
 func execSaysAHeldCall(t *testing.T, flags []string) {
 	command := func(seen string, args ...string) []string {
@@ -1221,11 +879,11 @@ func execSaysAHeldCall(t *testing.T, flags []string) {
 		if h.stdout.String() != "out\n" {
 			t.Fatalf("stdout %q, want the command's alone", h.stdout)
 		}
-		if got := h.stderr.String(); got != before+heldRefundLine+heldOpenedLine {
+		if got := h.stderr.String(); got != before+heldRefundLine+heldLinkLine {
 			t.Fatalf("stderr:\n%s", got)
 		}
-		if len(h.opened) != 1 || h.opened[0] != testApproveLink {
-			t.Fatalf("opened %q", h.opened)
+		if len(h.opened) != 0 {
+			t.Fatalf("exec opened %q", h.opened)
 		}
 		asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals")
 		if len(asks) < 2 {
@@ -1242,14 +900,12 @@ func execSaysAHeldCall(t *testing.T, flags []string) {
 		t.Setenv(sessionenv.TokenVar, testToken)
 		shortHoldTimes(t)
 		h := newHarness(t)
-		personAtAMac(t, h)
 		seen := holdingAPI(t, h)
 		check(t, h, h.run(command(seen, "--no-ca")...), testToken, doorSession, "")
 	})
 	t.Run("with a sign-in's session", func(t *testing.T) {
 		h, _ := sessionHarness(t, sessionVaults[:1])
 		shortHoldTimes(t)
-		personAtAMac(t, h)
 		seen := holdingAPI(t, h)
 		check(t, h, h.run(command(seen, "--no-ca", "--vault", "team")...), testRunToken, doorPerson, "Using vault Team\n")
 	})
@@ -1262,44 +918,9 @@ func execSaysAHeldCall(t *testing.T, flags []string) {
 			t.Fatal(err)
 		}
 		shortHoldTimes(t)
-		personAtAMac(t, h)
 		seen := holdingAPI(t, h)
 		check(t, h, h.run(command(seen)...), testRunToken, doorPerson, "")
 	})
-}
-
-// The setting and the place decide the opening, not the notice.
-func TestExecPrintsTheLinkWhereItOpensNothing(t *testing.T) {
-	for name, set := range map[string]func(t *testing.T, h *harness){
-		"the variable is off": func(t *testing.T, _ *harness) { t.Setenv(config.BrowserVar, "off") },
-		"browser off in the config": func(t *testing.T, h *harness) {
-			h.ok("config", "set", "browser", "off")
-		},
-		"CI":       func(t *testing.T, _ *harness) { t.Setenv("CI", "true") },
-		"over SSH": func(t *testing.T, _ *harness) { t.Setenv("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22") },
-		"Linux with no display": func(t *testing.T, h *harness) {
-			h.goos = "linux"
-			t.Setenv("DISPLAY", "")
-			t.Setenv("WAYLAND_DISPLAY", "")
-		},
-		"the browser does not start": func(_ *testing.T, h *harness) { h.openErr = errors.New("no browser") },
-	} {
-		t.Run(name, func(t *testing.T) {
-			sessionHome(t)
-			t.Setenv(sessionenv.TokenVar, testToken)
-			shortHoldTimes(t)
-			h := newHarness(t)
-			personAtAMac(t, h)
-			set(t, h)
-			seen := holdingAPI(t, h)
-			if code := h.run(append([]string{"exec", "--no-ca", "--"}, append(waitsFor, seen)...)...); code != 7 {
-				t.Fatalf("exit %d: %s", code, h.stderr)
-			}
-			if h.stdout.String() != "out\n" || h.stderr.String() != heldRefundLine+heldLinkLine || len(h.opened) != 0 {
-				t.Fatalf("stdout %q\nstderr:\n%s\nopened %q", h.stdout, h.stderr, h.opened)
-			}
-		})
-	}
 }
 
 // exec says the call OneCLI kept for a command that failed, in each of
@@ -1335,8 +956,6 @@ func TestExecSaysAKeptCallAfterACommandThatFailed(t *testing.T) {
 				h, args, token, before := way.start(t)
 				shortHoldTimes(t)
 				holdWatchTimes.First = time.Hour
-				personAtAMac(t, h)
-				t.Setenv("CI", "true")
 				waitingRows(h, keptRow)
 				if code := h.run(append(args, "sh", "-c", "echo out; exit "+strconv.Itoa(tc.exit))...); code != tc.exit {
 					t.Fatalf("exit %d, want the command's %d: %s", code, tc.exit, h.stderr)
@@ -1408,7 +1027,6 @@ func TestExecInTheAddressFormAsksOnlyAfterACallThatNeedsApproval(t *testing.T) {
 			t.Cleanup(gw.Close)
 			h := newHarness(t)
 			h.detect = addressWay
-			t.Setenv("CI", "true")
 			h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
 				writeJSON(w, 200, sessionapi.Self{
 					ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
@@ -1465,7 +1083,6 @@ func TestExecIsQuietAgainstAnOlderAPI(t *testing.T) {
 	t.Setenv(sessionenv.TokenVar, testToken)
 	shortHoldTimes(t)
 	h := newHarness(t)
-	personAtAMac(t, h)
 	seen := filepath.Join(t.TempDir(), "seen")
 	h.api.on("GET /v2/agent-sessions/me/approvals", func(w http.ResponseWriter, _ *http.Request) {
 		if err := os.WriteFile(seen, nil, 0o600); err != nil {
@@ -1492,27 +1109,10 @@ func TestExecDryRunWatchesNothing(t *testing.T) {
 	shortHoldTimes(t)
 	holdWatchTimes.First = 0
 	h := newHarness(t)
-	personAtAMac(t, h)
 	holdingAPI(t, h)
 	h.ok("exec", "--dry-run", "--", "sleep", "5")
 	if n := len(h.api.callsTo("GET /v2/agent-sessions/me/approvals")); n != 0 || len(h.opened) != 0 {
 		t.Fatalf("a dry run asked %d times and opened %q", n, h.opened)
-	}
-}
-
-func TestConfigRefusesABrowserModeThatIsNot(t *testing.T) {
-	sessionHome(t)
-	h := newHarness(t)
-	h.fails(exitcode.CodeValidation, exitcode.Error, "config", "set", "browser", "always")
-	h.ok("config", "get", "browser")
-	if got := h.object(); got["value"] != "auto" {
-		t.Fatalf("default browser mode %v", got)
-	}
-	h.ok("config", "set", "browser", "off")
-	t.Setenv(config.BrowserVar, "auto")
-	h.ok("config", "get", "browser")
-	if got := h.object(); got["value"] != "auto" {
-		t.Fatalf("the variable did not win over the config: %v", got)
 	}
 }
 
@@ -1524,10 +1124,10 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Your person answers on a page of its own: the `url` of\n  `approval_pending`, which is the `approve_url` that `onecli status` and\n  `onecli approvals` print",
-		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run, and opens the\n  page in your person's browser when it runs on their computer. It looks",
+		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run. It looks",
 		"Before a\n  call you know will need approval, still tell them in one line what it\n  does.",
 		"It looks\n  after a command that exits non-zero. Where exec sends the calls to the\n  gateway's address it reads every answer itself, so there it looks after\n  an answer that said a call waits, whatever the exit code, and not\n  otherwise. Anywhere else it does not look after a command that exits 0,\n  and if a service answered 403 `approval_pending` anyway,\n  `onecli approvals` lists what waits.",
-		"A call sent another way opens nothing: show\n  them the link, as a bare URL on its own line",
+		"onecli opens no page: show\n  them the link, as a bare URL on its own line",
 		"A message in the chat is never an approval.",
 		// What agents are told about a kept call, point by point.
 		"`approval_pending` (403) means the call needs your person's approval.\n  Nothing is broken and nothing was sent yet: OneCLI kept the call",
@@ -1559,13 +1159,9 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	for _, want := range []string{"says on stderr each kept call of this session\nthat waits", "'onecli approvals wait <id>'",
 		"says on stderr each call the\ngateway holds", "It looks after a command that exits non-zero.",
 		"there it looks\nafter an answer that said a call waits, whatever the exit code", "Anywhere else a command that exits 0 costs no call",
-		"'onecli approvals' lists what waits", "config set browser off", config.BrowserVar + "=off"} {
+		"'onecli approvals' lists what waits", "onecli prints the link of the page where your person answers. It opens\nnothing: give the link to your person."} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)
 		}
-	}
-	h.ok("config", "--help")
-	if !strings.Contains(h.stdout.String(), "  browser    auto (default)") || !strings.Contains(h.stdout.String(), config.BrowserVar+" wins") {
-		t.Errorf("config --help does not list the key browser:\n%s", h.stdout)
 	}
 }

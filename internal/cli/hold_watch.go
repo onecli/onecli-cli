@@ -2,14 +2,9 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,8 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/config"
-	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
@@ -32,12 +25,12 @@ import (
 // until the person answers or the hold runs out. So `onecli exec` asks
 // the API which calls of its session wait, while its command runs and,
 // with a reason to think one was refused, once more when it ended. It says
-// each one on the command's stderr with the page where the person answers,
-// a kept call with the command that collects its answer, and opens that
-// page when a person can be at this computer. An agent that never ran
-// `onecli check` is covered too.
+// each one on the command's stderr with the link of the page where the
+// person answers, and a kept call with the command that collects its
+// answer. It opens nothing: the agent gives the link to its person. An
+// agent that never ran `onecli check` is covered too.
 
-// holdTimes are when the watcher asks and how long it remembers a page.
+// holdTimes are when the watcher asks and how often it says the link.
 type holdTimes struct {
 	// First is the wait before the first ask, so a command that ends fast
 	// asks nothing.
@@ -47,15 +40,13 @@ type holdTimes struct {
 	Fast, FastFor, Slow time.Duration
 	// Ask is the longest one ask may take.
 	Ask time.Duration
-	// Reopen is how long a page stays opened while a call it was opened
-	// for still waits: within it no onecli on this computer opens that
-	// page again. Burst is the part of it in which nothing opens the page
-	// again, whatever waits. Forget is when a page's entry is dropped.
-	Burst, Reopen, Forget time.Duration
+	// LinkAgain is the wait before one command says the link again, for
+	// a call that came after it was said.
+	LinkAgain time.Duration
 	// Leave is the longest exec waits, once the command ended, for a line
 	// the watcher is writing, and Last the longest the ask made then may
-	// take. An API that is slow, a lock or a browser never keeps exec
-	// alive for longer than Last and twice Leave.
+	// take. An API that is slow never keeps exec alive for longer than
+	// Last and twice Leave.
 	Leave, Last time.Duration
 }
 
@@ -63,20 +54,13 @@ type holdTimes struct {
 var holdWatchTimes = holdTimes{
 	First: 1500 * time.Millisecond,
 	Fast:  2 * time.Second, FastFor: 4 * time.Minute, Slow: 10 * time.Second,
-	Ask:   5 * time.Second,
-	Burst: 5 * time.Second, Reopen: time.Minute, Forget: 10 * time.Minute,
+	Ask: 5 * time.Second, LinkAgain: time.Minute,
 	Leave: 250 * time.Millisecond, Last: 2 * time.Second,
 }
 
 // maxHeldSaid bounds the calls one command is told about, so an API that
 // names new ones without end cannot fill a log.
 const maxHeldSaid = 50
-
-// The state file of the pages opened, and its lock, in config.UpdateDir.
-const (
-	holdPagesFile = "approve-pages.json"
-	holdPagesLock = "approve-pages.lock"
-)
 
 // heldAsk reads the calls that wait for the person of the session of one
 // command. errHoldAskSkipped says it had nothing to ask with this time.
@@ -94,21 +78,13 @@ type holdWatch struct {
 	// vault is the --vault of the command, "" for none: the command that
 	// collects a kept call's answer takes the same.
 	vault string
-	// open opens a link in the browser, and mode says whether it may.
-	open func(string) error
-	mode config.BrowserMode
-	// getenv and goos say whether a person can be at this computer.
-	getenv func(string) string
-	goos   string
-	// dir holds the state file. "" opens nothing.
-	dir   string
 	now   func() time.Time
 	times holdTimes
 
-	// said are the ids of the calls already told, and pageSaid is when
-	// this command last said the page. Only run touches them.
+	// said are the ids of the calls already told, and linkSaid is when
+	// this command last said the link. Only run and last touch them.
 	said     map[string]bool
-	pageSaid time.Time
+	linkSaid time.Time
 
 	// stopped is set when exec no longer waits for the watcher: no line is
 	// started after it. A line being written is not waited for longer than
@@ -170,11 +146,7 @@ func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string, seen *
 	if ask == nil {
 		return func(bool) {}
 	}
-	dir, _ := config.UpdateDir()
-	h := &holdWatch{
-		ask: ask, w: stderr, vault: vault, open: f.OpenBrowser, mode: config.Browser(),
-		getenv: f.Getenv, goos: f.GOOS, dir: dir, now: time.Now, times: holdWatchTimes,
-	}
+	h := &holdWatch{ask: ask, w: stderr, vault: vault, now: time.Now, times: holdWatchTimes}
 	ctx, cancel := context.WithCancel(context.Background())
 	ran, done := make(chan struct{}), make(chan struct{})
 	// commandFailed is written before ctx ends and read after run saw it end.
@@ -291,13 +263,13 @@ type waitingNote struct {
 }
 
 // tell says the waiting calls of one answer not said yet, and after the
-// first line the page where the person answers (tellPage). A kept call is
-// one line with the command that collects its answer. New held calls with
-// one METHOD host/path are one line with their number: commands that run
-// together hold the same call several times, and each would print the
-// same line for each. Once the command ended, its held calls are not
-// said: they ended with its connections. Lines come in the order the API
-// gave the calls.
+// first line the link of the page where the person answers (tellLink). A
+// kept call is one line with the command that collects its answer. New
+// held calls with one METHOD host/path are one line with their number:
+// commands that run together hold the same call several times, and each
+// would print the same line for each. Once the command ended, its held
+// calls are not said: they ended with its connections. Lines come in the
+// order the API gave the calls.
 func (h *holdWatch) tell(waiting sessionapi.Waiting, ended bool) {
 	if h.said == nil {
 		h.said = map[string]bool{}
@@ -331,37 +303,20 @@ func (h *holdWatch) tell(waiting sessionapi.Waiting, ended bool) {
 	for i, note := range notes {
 		h.say(note.line(h.vault))
 		if i == 0 && link != "" {
-			h.tellPage(link, spanOf(waiting.Calls))
+			h.tellLink(link)
 		}
 	}
 }
 
-// tellPage opens the page when it may, and says where it is. A browser
-// that does not start is not an error: the link is still there. Where
-// nothing opens, the link is said once a Reopen at most: the command's
-// output already holds it.
-func (h *holdWatch) tellPage(link string, span heldSpan) {
+// tellLink says where the person answers. One command says the link
+// once a LinkAgain at most: its output already holds it.
+func (h *holdWatch) tellLink(link string) {
 	now := h.now()
-	if h.mayOpen(link, span) && h.open(link) == nil {
-		h.pageSaid = now
-		h.say("onecli: opened the page where your person approves or denies: " + link)
+	if !h.linkSaid.IsZero() && now.Sub(h.linkSaid).Abs() < h.times.LinkAgain {
 		return
 	}
-	if !h.pageSaid.IsZero() && now.Sub(h.pageSaid).Abs() < h.times.Reopen {
-		return
-	}
-	h.pageSaid = now
+	h.linkSaid = now
 	h.say("onecli: your person approves or denies at: " + link)
-}
-
-// mayOpen reports whether this watcher opens link, a link that passed
-// approveLink, for calls that began to wait over span. The claim comes
-// last: it is the one check that writes.
-func (h *holdWatch) mayOpen(link string, span heldSpan) bool {
-	if h.open == nil || h.mode != config.BrowserAuto || !personHere(h.getenv, h.goos) {
-		return false
-	}
-	return !h.stopped.Load() && claimPage(h.dir, link, span, h.now(), h.times)
 }
 
 // say writes one line whole, in one write, never coloured: the command's
@@ -370,123 +325,6 @@ func (h *holdWatch) say(line string) {
 	if !h.stopped.Load() {
 		_, _ = io.WriteString(h.w, line+"\n")
 	}
-}
-
-// personHere reports whether a person can be at this computer to see a
-// browser: not in CI and not over SSH. Off macOS and Windows a display
-// is needed too: without one, xdg-open may start a browser inside the
-// terminal, over the command's own output.
-func personHere(getenv func(string) string, goos string) bool {
-	for _, name := range []string{"CI", "SSH_CONNECTION", "SSH_TTY"} {
-		if getenv(name) != "" {
-			return false
-		}
-	}
-	if goos == "darwin" || goos == "windows" {
-		return true
-	}
-	return getenv("DISPLAY") != "" || getenv("WAYLAND_DISPLAY") != ""
-}
-
-// heldSpan is when the calls of one answer began to wait, by the API's
-// clock: the oldest and the newest. Zero: no call of the answer says.
-type heldSpan struct{ oldest, newest time.Time }
-
-// spanOf reads the span of calls. A time that does not read is left out.
-func spanOf(calls []sessionapi.WaitingCall) heldSpan {
-	var span heldSpan
-	for _, call := range calls {
-		at, err := time.Parse(time.RFC3339, call.CreatedAt)
-		if err != nil {
-			continue
-		}
-		if span.oldest.IsZero() || at.Before(span.oldest) {
-			span.oldest = at
-		}
-		if at.After(span.newest) {
-			span.newest = at
-		}
-	}
-	return span
-}
-
-// pageNote is what the state file keeps of one page: when an onecli on
-// this computer last opened it, by this computer's clock, and the newest
-// call that waited when one last told of it, by the API's clock. The two
-// clocks are never compared.
-type pageNote struct {
-	At   time.Time `json:"at"`
-	Seen time.Time `json:"seen"`
-}
-
-// due reports whether the page of n is opened again at now, for calls
-// that began to wait over span.
-//
-// Never inside Burst of its last opening: commands that start together
-// see their calls a moment apart and open one page, and a person who
-// answered a moment ago still has the page in front of them. After that,
-// when every call that waits now began after the newest one the page was
-// last told of: what it showed was answered or ran out, and its person
-// may have closed it. And in any case a Reopen after its last opening,
-// though a call it was opened for still waits.
-func (n pageNote) due(span heldSpan, now time.Time, times holdTimes) bool {
-	// A command that waited for the lock reads a time just after its own,
-	// so a time ahead of the clock counts as much as one behind it.
-	since := now.Sub(n.At).Abs()
-	if since < times.Burst {
-		return false
-	}
-	if since >= times.Reopen {
-		return true
-	}
-	return !span.oldest.IsZero() && !n.Seen.IsZero() && span.oldest.After(n.Seen)
-}
-
-// claimPage reports whether the caller is the one to open link now, for
-// calls that began to wait over span (pageNote.due). It notes the opening
-// before the browser starts, under the file's lock, so commands that run
-// together open one page. A claim that is refused still notes the newest
-// call it saw: the page that is open shows it. An entry older than
-// times.Forget is dropped. Where the note cannot be kept nothing is
-// opened: a page for every command is worse than a link to follow.
-func claimPage(dir, link string, span heldSpan, now time.Time, times holdTimes) bool {
-	if dir == "" || os.MkdirAll(dir, 0o700) != nil {
-		return false
-	}
-	release, err := filelock.Acquire(filepath.Join(dir, holdPagesLock))
-	if err != nil {
-		return false
-	}
-	defer release()
-	pages := map[string]pageNote{}
-	if data, err := os.ReadFile(filepath.Join(dir, holdPagesFile)); err == nil {
-		// A file that does not read is started again.
-		if json.Unmarshal(data, &pages) != nil || pages == nil {
-			pages = map[string]pageNote{}
-		}
-	}
-	for key, note := range pages {
-		if now.Sub(note.At).Abs() > times.Forget {
-			delete(pages, key)
-		}
-	}
-	// The link names a vault and a session: the file keeps its hash.
-	sum := sha256.Sum256([]byte(link))
-	key := hex.EncodeToString(sum[:])
-	note, noted := pages[key]
-	opens := !noted || note.due(span, now, times)
-	if opens {
-		note = pageNote{At: now.UTC()}
-	}
-	if span.newest.After(note.Seen) {
-		note.Seen = span.newest.UTC()
-	}
-	pages[key] = note
-	data, err := json.Marshal(pages)
-	if err != nil {
-		return false
-	}
-	return filelock.WriteFile(dir, holdPagesFile, data) == nil && opens
 }
 
 // heldMethodRE is a method worth showing. Anything else is left out.

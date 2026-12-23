@@ -57,9 +57,8 @@ instead: while the command runs, onecli says on stderr each call the
 gateway holds. A call is held the same way while your organization's kept
 calls are at their size limit.
 
-On your person's own computer onecli opens the page in the browser too.
-'onecli config set browser off' (or ONECLI_BROWSER=off) stops the opening:
-the link is still printed.
+onecli prints the link of the page where your person answers. It opens
+nothing: give the link to your person.
 
 onecli exec ends with the command's own exit code.
 

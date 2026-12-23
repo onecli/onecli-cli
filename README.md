@@ -443,7 +443,7 @@ service answered 403 `approval_pending` and the command still exited 0,
 
 ```
 onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. Once they approve, get its answer: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
-onecli: opened the page where your person approves or denies: https://app.example.com/approve/...
+onecli: your person approves or denies at: https://app.example.com/approve/...
 ```
 
 With a sign-in, the command in the first line ends with `--vault` and the
@@ -467,17 +467,9 @@ cancel it first. While the command runs, `exec` says each held call too:
 onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/uploads
 ```
 
-`exec` opens the approve page in the browser too, when a person can be at
-the computer: not in CI (`CI` set), not over SSH, and on Linux only with a
-display. Commands that run together open one page. A later call opens it
-again once the earlier ones are answered, and while one still waits, once a
-minute at most. Anywhere else the second line reads `your person
-approves or denies at:` and nothing opens. Only an `http` or `https` link of
-the expected shape is printed or opened. To stop the opening, run
-`onecli config set browser off`. `ONECLI_BROWSER=auto|off` wins over the
-setting, and any other value turns it off. The setting does not change
-`onecli login` or `onecli connect`, which open a page you asked for. The
-command's stdout and exit code are never changed.
+`exec` prints the link of the approve page and opens nothing: the agent
+gives the link to its person. Only an `http` or `https` link of the expected
+shape is printed. The command's stdout and exit code are never changed.
 
 ## git and gh
 
@@ -542,7 +534,6 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 | Another folder for the sign-in, as an absolute path (default `~/.onecli/credentials`): for an app with a sign-in of its own, below | `ONECLI_CREDENTIALS_DIR` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
-| `onecli exec` opens the page where a call that waits for approval is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |
 
 The variable wins over the setting. A sign-in is stored in
 `~/.onecli/credentials` (mode 0700), each file mode 0600: `device-key`,
