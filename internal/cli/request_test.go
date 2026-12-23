@@ -12,7 +12,9 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
-const testAddLink = "https://app.example.com/connect/gmail?vault=vlt_1"
+// testAddLink is a link as the gateway sends it: the app to add, and the
+// session that asked. Its & must reach the person as it is.
+const testAddLink = "https://app.example.com/v/vlt_1?add=gmail&session=ses_1"
 
 // request asks the session about one app and answers ready, or the three
 // lines with the link the gateway gave. Either way it succeeds: the line
@@ -58,6 +60,11 @@ func TestRequest(t *testing.T) {
 			if (res["line"] == nil) != (tc.answer.URL == nil) {
 				t.Fatalf("line = %v with url %v", res["line"], tc.answer.URL)
 			}
+			// The bytes, not the decoded value: an agent may copy the link
+			// out of the JSON as it stands.
+			if tc.answer.URL != nil && !strings.Contains(h.stdout.String(), *tc.answer.URL) {
+				t.Fatalf("the JSON changes the link: %s", h.stdout)
+			}
 			calls := h.api.callsTo(routeCheck)
 			if len(calls) != 1 || calls[0].Body["service"] != tc.service || len(calls[0].Body) != 1 {
 				t.Fatalf("calls = %+v", calls)
@@ -70,6 +77,9 @@ func TestRequest(t *testing.T) {
 			h.ok("request", tc.service, "--fields", "ready,line")
 			if fields := h.object(); len(fields) != 2 {
 				t.Fatalf("fields = %v", fields)
+			}
+			if tc.answer.URL != nil && !strings.Contains(h.stdout.String(), *tc.answer.URL) {
+				t.Fatalf("--fields changes the link: %s", h.stdout)
 			}
 		})
 	}

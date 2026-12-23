@@ -161,6 +161,9 @@ func TestCheckShowsTheLinkAndTheApp(t *testing.T) {
 	if app, _ := res["app"].(map[string]any); res["url"] != testAddLink || app["name"] != "Gmail" {
 		t.Fatalf("result = %v", res)
 	}
+	if out := h.stdout.String(); !strings.Contains(out, testAddLink) {
+		t.Fatalf("the JSON changes the link: %s", out)
+	}
 	h.terminal().ok("check", "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
 	if out := h.stdout.String(); !strings.Contains(out, testAddLink) || !strings.Contains(out, "Gmail") {
 		t.Fatalf("text:\n%s", out)
