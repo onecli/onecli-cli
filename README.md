@@ -387,10 +387,18 @@ through without asking. Approved on a read, it covers reads only: the
 first change asks again. 15 minutes at most. Another run, or another
 command, asks again. Approved on a read, only that command's waiting
 reads end: a waiting change of the same command stays waiting for its own
-answer. For this, `onecli exec` tells the gateway the
+answer. A read is a request that only reads: a GET or HEAD, or git's
+clone or fetch. A GET that runs code or changes data, as a few services
+have, is not one. For this, `onecli exec` tells the gateway the
 command line with each call of the command, and the person sees it on the
-approve page. A command line longer than 512 bytes is not told: each of
-its calls is approved by itself.
+approve page. Values that look like credentials are shown as `***`. A
+command line longer than 512 bytes is not told: each of its calls is
+approved by itself.
+
+For a command that makes several calls, ask the person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave its answer: a new approval, and approving it does the
+write a second time.
 
 Every tool an agent has for a call that waits:
 
@@ -471,8 +479,8 @@ With a sign-in, the `onecli approvals wait` of the first line ends with
 `--vault` and the vault `exec` used, so it reaches the same session from
 any folder.
 
-A few calls cannot be kept: a body over 1 MiB, git, a call to a model
-provider, and a call whose answer carries a secret. Under `onecli exec`
+A few calls cannot be kept: a body over 1 MiB, git, and a call to a model
+provider. Under `onecli exec`
 they stop at once too, with `approval_pending` and the link. Nothing of
 them is stored, so your person can only approve the whole command or
 deny. When they approved, the agent runs the same command again, and its
@@ -491,7 +499,9 @@ onecli: your person approves or denies at: https://app.example.com/approve/...
 Such a call waits on its open connection instead, for up to 3 minutes,
 only when there is no command to approve (it was not run with
 `onecli exec`, or its command line is over 512 bytes), when it was sent
-with the header `X-OneCLI-Keep: false`, and for Postgres. The command that
+with the header `X-OneCLI-Keep: false`, for Postgres, and for a request
+whose answer carries a secret (GitHub's secret scanning alerts): only
+that one call can be approved, not its command. The command that
 made it only waits. (A WebSocket that needs approval is refused: it never
 waits.) The header applies to a new call only: while the same call of the
 session is still kept, it is answered as that kept call, with or without

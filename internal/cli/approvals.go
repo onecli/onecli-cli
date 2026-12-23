@@ -82,12 +82,15 @@ type waitingCallOut struct {
 	Kept bool `json:"kept"`
 	// CommandOnly is true for a call OneCLI could not keep, which stopped
 	// at once all the same: its person approves its whole command.
-	CommandOnly bool   `json:"command_only"`
-	Method      string `json:"method"`
-	Host        string `json:"host"`
-	Path        string `json:"path"`
-	CreatedAt   string `json:"created_at"`
-	ExpiresAt   string `json:"expires_at"`
+	CommandOnly bool `json:"command_only"`
+	// HasCommand is true for a call that came from a command run with
+	// onecli exec: its person can approve that whole command.
+	HasCommand bool   `json:"has_command"`
+	Method     string `json:"method"`
+	Host       string `json:"host"`
+	Path       string `json:"path"`
+	CreatedAt  string `json:"created_at"`
+	ExpiresAt  string `json:"expires_at"`
 	// ApproveURL is the page where the session's person answers the call.
 	ApproveURL string `json:"approve_url,omitempty"`
 }
@@ -122,7 +125,7 @@ func (f *Factory) listApprovals(ctx context.Context, vault string) error {
 	}
 	link := approveLink(waiting.ApproveURL)
 	return f.Printer().Print(mapRows(waiting.Calls, func(c sessionapi.WaitingCall) waitingCallOut {
-		return waitingCallOut{ID: c.ID, State: c.State, Kept: c.Kept, CommandOnly: c.CommandOnly,
+		return waitingCallOut{ID: c.ID, State: c.State, Kept: c.Kept, CommandOnly: c.CommandOnly, HasCommand: c.HasCommand,
 			Method: c.Method, Host: c.Host, Path: c.Path, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt, ApproveURL: link}
 	}), waitingCallsView)
 }
@@ -159,18 +162,31 @@ command covers one run of it: its calls to that service go through
 without asking. Approved on a read, it covers reads only: the first
 change asks again. 15 minutes at most. Another run, or another command,
 asks again. Approved on a read, only that command's waiting reads end: a
-waiting change of the same command stays waiting for its own answer.
+waiting change of the same command stays waiting for its own answer. A
+read is a request that only reads: a GET or HEAD, or git's clone or
+fetch. A GET that runs code or changes data, as a few services have, is
+not one.
+
+For a command that makes several calls, ask your person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave you its answer: a new approval, and approving it does
+the write a second time.
 
 For this, 'onecli exec' tells the gateway the command line
 with each call of the command, and your person sees it on the approve
-page. A command line longer than 512 bytes is not told: each of its calls
-is approved by itself.
+page. Values that look like credentials are shown as ***. A command line
+longer than 512 bytes is not told: each of its calls is approved by
+itself.
 
-A few calls cannot be kept: a body over 1 MiB, git, a model provider,
-an answer that carries a secret. Under 'onecli exec' they stop at once
-too. Nothing of them is stored, so your person can only approve the whole
-command or deny. A read whose answer is over 1 MiB: ask your person to
-approve the command. A clone or fetch is covered whole by one approval of
+A few calls cannot be kept: a body over 1 MiB, git, a model provider.
+Under 'onecli exec' they stop at once too. Nothing of them is stored, so
+your person can only approve the whole command or deny. A read whose
+answer is over 1 MiB: ask your person to approve the command. A clone or
+fetch is covered whole by one approval of its command.
+
+A request whose answer carries a secret (GitHub's secret scanning alerts)
+cannot be kept either, and waits on its open connection for up to 3
+minutes, under 'onecli exec' too: only that one call can be approved, not
 its command.
 
 Do not send the call again in another form: a changed call is a new
@@ -243,6 +259,10 @@ command_only says OneCLI could not keep the call, and nothing waits for
 it: it stopped at once, and nothing of it is stored. Your person approves
 the whole command, or denies. When they approved, run the same command
 again. Such a row says kept too, and it has no answer to collect.
+
+has_command says the call came from a command run with 'onecli exec',
+which told the gateway its command line: your person can approve that
+whole command in place of the one call.
 
 A call that has its outcome is no longer listed: 'onecli approvals wait
 <id>' still answers for it, for 15 minutes.`,

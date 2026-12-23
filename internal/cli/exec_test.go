@@ -216,6 +216,67 @@ func TestExecSaysTheRunAndTheCommandForEveryCall(t *testing.T) {
 	}
 }
 
+// A value of the command line that looks like a credential is never said:
+// the name words carry *** in its place, and the command itself still
+// gets the value.
+func TestExecMasksCredentialsInTheCommandItSays(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	h.ok("exec", "--no-ca", "--", "env", "API_TOKEN="+canary, "X=https://name:"+canary+"@example.com/x")
+	out := h.stdout.String()
+	if !strings.Contains(out, "API_TOKEN="+canary+"\n") {
+		t.Fatalf("the command did not get its own value:\n%s", strings.ReplaceAll(out, canary, "<secret>"))
+	}
+	proxy := envLookup(strings.Split(out, "\n"), "HTTPS_PROXY")
+	said, _ := saidBy(t, proxy)
+	if want := `env 'API_TOKEN=***' 'X=https://name:***@example.com/x'`; said.Command != want || said.Run == "" {
+		t.Fatalf("the command says %q, want %q", strings.ReplaceAll(said.Command, canary, "<secret>"), want)
+	}
+	if strings.Contains(h.stderr.String(), canary) {
+		t.Fatal("stderr shows the secret")
+	}
+	// A secret that alone makes the line too long is masked first, so the
+	// command is still said.
+	long := strings.Repeat("a", sessionenv.MaxCommandBytes)
+	if said := execSays(t, "--", "env", "API_TOKEN="+long); said.Command != `env 'API_TOKEN=***'` {
+		t.Errorf("a long secret: the command says a command of %d bytes", len(said.Command))
+	}
+}
+
+// In the address form the two headers carry the masked command line too.
+func TestExecInTheAddressFormMasksCredentialsInTheCommandHeader(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	var seen atomic.Value
+	gw := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen.Store(r.Header.Clone()) }))
+	t.Cleanup(gw.Close)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, sessionapi.Self{
+			ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
+			Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
+		})
+	}))
+	h.ok("exec", "--", "curl", "-s", "-u", "name:"+canary, "-H", "X-Api-Key: "+canary, "http://api.example.com/own")
+	got, _ := seen.Load().(http.Header)
+	if got == nil || len(got.Get(localproxy.RunHeader)) != 22 {
+		t.Fatalf("the gateway got the run %q", got.Get(localproxy.RunHeader))
+	}
+	command, ok := sessionenv.DecodeCommand(got.Get(localproxy.CommandHeader))
+	if want := `curl -s -u 'name:***' -H 'X-Api-Key: ***' http://api.example.com/own`; !ok || command != want {
+		t.Fatalf("the gateway got the command %q, want %q", strings.ReplaceAll(command, canary, "<secret>"), want)
+	}
+	// The command's own request is its own: it carries what it was given.
+	if got.Get("X-Api-Key") != canary {
+		t.Error("the command's own header did not reach the gateway as it was sent")
+	}
+	if strings.Contains(h.stderr.String(), canary) {
+		t.Fatal("stderr shows the secret")
+	}
+}
+
 // A command line over 512 bytes is not said, and its run is not either:
 // the calls say the service alone, or nothing.
 func TestExecSaysNeitherForACommandLineOver512Bytes(t *testing.T) {

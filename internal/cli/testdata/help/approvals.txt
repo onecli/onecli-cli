@@ -19,18 +19,31 @@ command covers one run of it: its calls to that service go through
 without asking. Approved on a read, it covers reads only: the first
 change asks again. 15 minutes at most. Another run, or another command,
 asks again. Approved on a read, only that command's waiting reads end: a
-waiting change of the same command stays waiting for its own answer.
+waiting change of the same command stays waiting for its own answer. A
+read is a request that only reads: a GET or HEAD, or git's clone or
+fetch. A GET that runs code or changes data, as a few services have, is
+not one.
+
+For a command that makes several calls, ask your person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave you its answer: a new approval, and approving it does
+the write a second time.
 
 For this, 'onecli exec' tells the gateway the command line
 with each call of the command, and your person sees it on the approve
-page. A command line longer than 512 bytes is not told: each of its calls
-is approved by itself.
+page. Values that look like credentials are shown as ***. A command line
+longer than 512 bytes is not told: each of its calls is approved by
+itself.
 
-A few calls cannot be kept: a body over 1 MiB, git, a model provider,
-an answer that carries a secret. Under 'onecli exec' they stop at once
-too. Nothing of them is stored, so your person can only approve the whole
-command or deny. A read whose answer is over 1 MiB: ask your person to
-approve the command. A clone or fetch is covered whole by one approval of
+A few calls cannot be kept: a body over 1 MiB, git, a model provider.
+Under 'onecli exec' they stop at once too. Nothing of them is stored, so
+your person can only approve the whole command or deny. A read whose
+answer is over 1 MiB: ask your person to approve the command. A clone or
+fetch is covered whole by one approval of its command.
+
+A request whose answer carries a secret (GitHub's secret scanning alerts)
+cannot be kept either, and waits on its open connection for up to 3
+minutes, under 'onecli exec' too: only that one call can be approved, not
 its command.
 
 Do not send the call again in another form: a changed call is a new

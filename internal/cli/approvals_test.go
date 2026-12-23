@@ -77,6 +77,10 @@ func waitingRows(h *harness, rows ...map[string]any) {
 var (
 	keptRow = map[string]any{"id": testApprovalID, "method": "POST", "host": "api.example.com", "path": "/v1/refunds",
 		"createdAt": "2026-12-17T14:28:05Z", "expiresAt": "2026-12-17T14:43:05Z", "kept": true, "state": "waiting"}
+	// keptCommandRow is keptRow for a call made by a command run with
+	// onecli exec: its person can approve the whole command.
+	keptCommandRow = map[string]any{"id": testApprovalID, "method": "POST", "host": "api.example.com", "path": "/v1/refunds",
+		"createdAt": "2026-12-17T14:28:05Z", "expiresAt": "2026-12-17T14:43:05Z", "kept": true, "hasCommand": true, "state": "waiting"}
 	heldRow = map[string]any{"id": "apr_2", "method": "GET", "host": "db.example.com", "path": "/",
 		"createdAt": nil, "expiresAt": nil, "kept": false, "commandOnly": false, "state": "waiting"}
 	// commandOnlyRow is a call OneCLI could not keep: only its command can
@@ -97,7 +101,7 @@ func TestApprovalsListsWhatWaits(t *testing.T) {
 			if len(list) != 3 {
 				t.Fatalf("list = %v", list)
 			}
-			want := map[string]any{"id": testApprovalID, "state": "waiting", "kept": true, "command_only": false, "method": "POST",
+			want := map[string]any{"id": testApprovalID, "state": "waiting", "kept": true, "command_only": false, "has_command": false, "method": "POST",
 				"host": "api.example.com", "path": "/v1/refunds", "created_at": "2026-12-17T14:28:05Z",
 				"expires_at": "2026-12-17T14:43:05Z", "approve_url": testApproveLink}
 			if !maps.Equal(list[0], want) {
@@ -112,6 +116,12 @@ func TestApprovalsListsWhatWaits(t *testing.T) {
 				t.Fatalf("command-only row = %v", list[2])
 			}
 			h.mustNotContain(testToken)
+			// A call that came from a command says so, in JSON only.
+			waitingRows(h, keptCommandRow)
+			h.ok(args...)
+			if list := h.list(); len(list) != 1 || list[0]["has_command"] != true {
+				t.Fatalf("list = %v", list)
+			}
 		})
 	}
 }

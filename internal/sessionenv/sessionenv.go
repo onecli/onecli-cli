@@ -190,10 +190,13 @@ func DecodeCommand(encoded string) (string, bool) {
 
 // CommandLine is argv as a person would type it: its arguments joined by
 // one space, each quoted only when a POSIX shell would not take it as it
-// is. It is text for a person to read, so it is the same on every system.
+// is. It is text for a person to read, so it is the same on every system,
+// and each value that looks like a credential is masked first
+// (MaskCredentials): the line is sent to the gateway and shown on the
+// approve page.
 func CommandLine(argv []string) string {
 	words := make([]string, len(argv))
-	for i, arg := range argv {
+	for i, arg := range MaskCredentials(argv) {
 		words[i] = ShellWord(arg)
 	}
 	return strings.Join(words, " ")

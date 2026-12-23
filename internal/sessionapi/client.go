@@ -343,6 +343,10 @@ type WaitingCall struct {
 	// for it: it stopped at once and none of it is stored. Its person
 	// approves its whole command or denies, and the command is run again.
 	CommandOnly bool `json:"commandOnly"`
+	// HasCommand says the call came from a command run with onecli exec,
+	// which told the gateway its command line: its person can approve the
+	// whole command. False when the API does not say.
+	HasCommand bool `json:"hasCommand"`
 	// State is StateWaiting or StateSending.
 	State string `json:"state"`
 }

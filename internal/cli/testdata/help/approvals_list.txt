@@ -12,6 +12,10 @@ it: it stopped at once, and nothing of it is stored. Your person approves
 the whole command, or denies. When they approved, run the same command
 again. Such a row says kept too, and it has no answer to collect.
 
+has_command says the call came from a command run with 'onecli exec',
+which told the gateway its command line: your person can approve that
+whole command in place of the one call.
+
 A call that has its outcome is no longer listed: 'onecli approvals wait
 <id>' still answers for it, for 15 minutes.
 

@@ -158,9 +158,12 @@ onecli disconnect                 # end the session when you are done
   the first change asks again. 15 minutes at most. Another run, or
   another command, asks again. Approved on a read, only that command's
   waiting reads end: a waiting change of the same command stays waiting
-  for its own answer. For this, `onecli exec` tells the gateway
+  for its own answer. A read is a request that only reads: a GET or HEAD,
+  or git's clone or fetch. A GET that runs code or changes data, as a few
+  services have, is not one. For this, `onecli exec` tells the gateway
   the command line with each call of the command, and your person sees it
-  on the approve page. A command line longer than 512 bytes is not told:
+  on the approve page. Values that look like credentials are shown as
+  `***`. A command line longer than 512 bytes is not told:
   each of its calls is approved by itself.
 - Do not send the call again in another form to get past the approval: a
   changed call is a new approval. To change it, cancel the old one first
@@ -225,10 +228,12 @@ onecli disconnect                 # end the session when you are done
 - A command that makes several calls, each needing approval, stops at
   the first call that waits. When your person approves the whole command,
   the next run goes through. When they approve the call alone, the next
-  run gets one call further: a read already answered is answered again
+  run gets that call's answer and stops at the next call that waits. In a
+  run after that, a read already answered is answered again
   from what was kept, but a write whose answer was told is sent as a new
   call, which asks your person to approve it a second time. So for such a
-  command, ask them to approve the whole command.
+  command, ask them to approve the whole command. A write approved a
+  second time is done a second time.
 - The same call sent again is told the same outcomes as answers, once
   each: after that it is a new call and a new approval.
   `manual_approval_denied` (403) with `reason` `declined` or `expired`,
@@ -261,8 +266,8 @@ onecli disconnect                 # end the session when you are done
   your person the `url`. Send it again once some of the waiting calls are
   answered, or cancel the ones you no longer need with
   `onecli approvals cancel <approval_id>`.
-- A few calls cannot be kept: a body over 1 MiB, git, a call to a model
-  provider, and a call whose answer carries a secret. Under `onecli exec`
+- A few calls cannot be kept: a body over 1 MiB, git, and a call to a model
+  provider. Under `onecli exec`
   they stop at once too, with `approval_pending` and the link. Nothing of
   them is stored, so your person can only approve the whole command or
   deny. When they approved, run the same command again: its calls then go
@@ -273,7 +278,9 @@ onecli disconnect                 # end the session when you are done
 - Such a call waits on its open connection instead, for up to 3 minutes,
   only when there is no command to approve (it was not run with
   `onecli exec`, or its command line is over 512 bytes), when it was sent
-  with the header `X-OneCLI-Keep: false`, and for Postgres. Its answer
+  with the header `X-OneCLI-Keep: false`, for Postgres, and for a request
+  whose answer carries a secret (GitHub's secret scanning alerts): only
+  that one call can be approved, not its command. Its answer
   comes back on that connection. Keep it open and do not open a second
   one: its approval ends with the connection. A WebSocket never waits: one
   that needs approval is refused.

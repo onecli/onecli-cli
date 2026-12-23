@@ -20,11 +20,11 @@ import (
 // A call that needs a person's approval is kept by OneCLI: the gateway
 // answers it at once with 403 approval_pending, and the command that made
 // it ends. A call that cannot be kept (a large body, git, a model
-// provider, an answer that carries a secret) is answered the same way
-// when it carries its command, and nothing of it is stored: its person
-// approves the whole command. With no command to approve, with the header
-// X-OneCLI-Keep: false, and for Postgres, it is held instead, and looks
-// from its command like a call that hangs: curl prints nothing until the
+// provider) is answered the same way when it carries its command, and
+// nothing of it is stored: its person approves the whole command. With no
+// command to approve, with the header X-OneCLI-Keep: false, for Postgres,
+// and for a request whose answer carries a secret, it is held instead,
+// and looks from its command like a call that hangs: curl prints nothing until the
 // person answers or the hold runs out. So `onecli exec` asks the API
 // which calls of its session wait, while its command runs and, with a
 // reason to think one was refused, once more when it ended. It says each
@@ -81,11 +81,8 @@ type holdWatch struct {
 	// vault is the --vault of the command, "" for none: the command that
 	// collects a kept call's answer takes the same.
 	vault string
-	// command says the command's calls carry its command line, so its
-	// person can approve the whole command.
-	command bool
-	now     func() time.Time
-	times   holdTimes
+	now   func() time.Time
+	times holdTimes
 
 	// said are the ids of the calls already told, and linkSaid is when
 	// this command last said the link. Only run and last touch them.
@@ -146,13 +143,13 @@ func (c *callsSeen) mayWait(failed bool) bool {
 // whether it failed: the watcher then asks one last time and says the
 // kept calls that wait, when seen gives a reason to (callsSeen.mayWait).
 // vault is the vault the command that collects an answer names
-// (execOptions.waitVault), and command whether the person can approve the
-// whole command. It never fails: a watcher that cannot ask says nothing.
-func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string, command bool, seen *callsSeen) (ended func(failed bool)) {
+// (execOptions.waitVault). It never fails: a watcher that cannot ask says
+// nothing.
+func (f *Factory) watchHolds(ask heldAsk, stderr io.Writer, vault string, seen *callsSeen) (ended func(failed bool)) {
 	if ask == nil {
 		return func(bool) {}
 	}
-	h := &holdWatch{ask: ask, w: stderr, vault: vault, command: command, now: time.Now, times: holdWatchTimes}
+	h := &holdWatch{ask: ask, w: stderr, vault: vault, now: time.Now, times: holdWatchTimes}
 	ctx, cancel := context.WithCancel(context.Background())
 	ran, done := make(chan struct{}), make(chan struct{})
 	// commandFailed is written before ctx ends and read after run saw it end.
@@ -269,6 +266,10 @@ type waitingNote struct {
 	// commandOnly says the call could not be kept: only its whole command
 	// can be approved, and there is no answer to collect.
 	commandOnly bool
+	// hasCommand says the kept call came from a command run with onecli
+	// exec, so its person can approve that whole command too. Each call
+	// says it for itself: the session's calls are not all this command's.
+	hasCommand bool
 }
 
 // tell says the waiting calls of one answer not said yet, and after the
@@ -299,7 +300,7 @@ func (h *holdWatch) tell(waiting sessionapi.Waiting, ended bool) {
 		case call.CommandOnly:
 			notes = append(notes, &waitingNote{what: what, commandOnly: true})
 		case call.Kept && approvalIDRE.MatchString(call.ID):
-			notes = append(notes, &waitingNote{what: what, id: call.ID, state: call.State})
+			notes = append(notes, &waitingNote{what: what, id: call.ID, state: call.State, hasCommand: call.HasCommand})
 		case call.Kept:
 			// An id no command takes: there is nothing to collect it with.
 		case ended:
@@ -313,7 +314,7 @@ func (h *holdWatch) tell(waiting sessionapi.Waiting, ended bool) {
 	}
 	link := approveLink(waiting.ApproveURL)
 	for i, note := range notes {
-		h.say(note.line(h.vault, h.command))
+		h.say(note.line(h.vault))
 		if i == 0 && link != "" {
 			h.tellLink(link)
 		}
@@ -374,11 +375,11 @@ func bareHost(host string) string {
 }
 
 // line is the note as one line. A kept call's ends with the command that
-// collects its answer, for an agent to run as it is. command says the
-// person can approve the whole command: the line then says so, and that
-// the command is run again. A call that could not be kept has that way
-// only.
-func (n waitingNote) line(vault string, command bool) string {
+// collects its answer, for an agent to run as it is. For a call that has
+// a command the line says the person can approve the whole command, and
+// that the command is run again. A call that could not be kept has that
+// way only.
+func (n waitingNote) line(vault string) string {
 	var head, tail string
 	switch {
 	case n.commandOnly:
@@ -391,7 +392,7 @@ func (n waitingNote) line(vault string, command bool) string {
 	case n.state == sessionapi.StateSending:
 		head = "onecli: your person approved a call, and OneCLI is sending it"
 		tail = ". Get its answer: " + approvalWaitCommand(n.id, vault)
-	case command:
+	case n.hasCommand:
 		head = "onecli: a call waits for your person's approval, and nothing was sent yet"
 		tail = ". They can approve the call or the whole command. Once they did, run the same command again." +
 			" For this call's answer alone: " + approvalWaitCommand(n.id, vault)

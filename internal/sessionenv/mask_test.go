@@ -1,0 +1,158 @@
+package sessionenv
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Each value that looks like a credential is masked, word by word, and
+// every other word stays as it is.
+func TestMaskCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want []string
+	}{
+		// The secret of a URL.
+		{"a URL's password", []string{"curl", "https://name:s3cr3t@example.com/x"}, []string{"curl", "https://name:***@example.com/x"}},
+		{"a URL's password with an @", []string{"git", "clone", "https://name:s3@cr3t@example.com/x.git"},
+			[]string{"git", "clone", "https://name:***@example.com/x.git"}},
+		{"a database URL", []string{"psql", "postgres://app:s3cr3t@db.example.com:5432/app?sslmode=require"},
+			[]string{"psql", "postgres://app:***@db.example.com:5432/app?sslmode=require"}},
+		{"a URL with a secret alone before its host", []string{"git", "clone", "https://s3cr3t@example.com/x.git"},
+			[]string{"git", "clone", "https://***@example.com/x.git"}},
+		{"a URL inside a word", []string{"--url=https://name:s3cr3t@example.com"}, []string{"--url=https://name:***@example.com"}},
+
+		// KEY=VALUE, --flag=VALUE, a form body, a query string.
+		{"a variable", []string{"env", "GH_TOKEN=s3cr3t", "gh", "pr", "list"}, []string{"env", "GH_TOKEN=***", "gh", "pr", "list"}},
+		{"a variable with & in its value", []string{"env", "DB_PASSWORD=s3&cr3t"}, []string{"env", "DB_PASSWORD=***"}},
+		{"a flag with its value", []string{"tool", "--api-key=s3cr3t", "--client-secret=s3cr3t"},
+			[]string{"tool", "--api-key=***", "--client-secret=***"}},
+		{"a form body", []string{"curl", "-d", "a=1&client_secret=s3cr3t&b=2"}, []string{"curl", "-d", "a=1&client_secret=***&b=2"}},
+		{"a form body that starts with a secret", []string{"curl", "-d", "password=s3cr3t&grant_type=password&refresh_token=s3cr3t"},
+			[]string{"curl", "-d", "password=***&grant_type=password&refresh_token=***"}},
+		{"a query string", []string{"curl", "https://example.com/x?page=2&access_key=s3cr3t#top"},
+			[]string{"curl", "https://example.com/x?page=2&access_key=***#top"}},
+		{"the whole name pin", []string{"tool", "PIN=1234", "--pin=1234", "--pin", "1234"}, []string{"tool", "PIN=***", "--pin=***", "--pin", "***"}},
+
+		// A flag, then its value.
+		{"a flag and its value", []string{"tool", "--password", "s3cr3t", "--token", "s3cr3t", "--api-key", "s3cr3t", "--client-secret", "s3cr3t", "next"},
+			[]string{"tool", "--password", "***", "--token", "***", "--api-key", "***", "--client-secret", "***", "next"}},
+		{"a short spelling", []string{"tool", "-password", "s3cr3t", "--apikey", "s3cr3t", "--private_key", "s3cr3t", "--two-factor", "123456"},
+			[]string{"tool", "-password", "***", "--apikey", "***", "--private_key", "***", "--two-factor", "***"}},
+		{"a flag followed by a flag", []string{"tool", "--password", "--verbose", "x"}, []string{"tool", "--password", "--verbose", "x"}},
+
+		// A header.
+		{"a header", []string{"curl", "-H", "Authorization: s3cr3t", "-H", "X-Api-Key: s3cr3t", "-H", "Cookie: a=1; b=2"},
+			[]string{"curl", "-H", "Authorization: ***", "-H", "X-Api-Key: ***", "-H", "Cookie: ***"}},
+		{"more headers", []string{"curl", "-H", "proxy-authorization: Basic czNjcjN0", "-H", "X-Auth-Token:s3cr3t", "-H", "X-Amz-Security-Token: s3cr3t"},
+			[]string{"curl", "-H", "proxy-authorization: ***", "-H", "X-Auth-Token: ***", "-H", "X-Amz-Security-Token: ***"}},
+		{"a header in its flag's word", []string{"curl", "--header=X-Api-Key: s3cr3t", "-HAuthorization: s3cr3t"},
+			[]string{"curl", "--header=X-Api-Key: ***", "-HAuthorization: ***"}},
+
+		// name:secret.
+		{"-u", []string{"curl", "-u", "name:s3cr3t", "https://example.com"}, []string{"curl", "-u", "name:***", "https://example.com"}},
+		{"--user and --proxy-user", []string{"curl", "--user", "name:s3cr3t", "--proxy-user", "name:s3:cr3t"},
+			[]string{"curl", "--user", "name:***", "--proxy-user", "name:***"}},
+		{"-U", []string{"curl", "-U", "name:s3cr3t"}, []string{"curl", "-U", "name:***"}},
+		{"the value in the flag's word", []string{"curl", "--user=name:s3cr3t", "-uname:s3cr3t"}, []string{"curl", "--user=name:***", "-uname:***"}},
+		{"a name alone", []string{"curl", "-u", "name", "--user", "name"}, []string{"curl", "-u", "name", "--user", "name"}},
+
+		// JSON.
+		{"JSON", []string{"curl", "-d", `{"name": "a", "password": "s3 \"cr3t", "apiKey":"s3cr3t","n":1}`},
+			[]string{"curl", "-d", `{"name": "a", "password": "***", "apiKey":"***","n":1}`}},
+		{"JSON with a number", []string{"curl", "-d", `{"pin": 1234, "twoFactorCode":123456}`},
+			[]string{"curl", "-d", `{"pin": "***", "twoFactorCode":"***"}`}},
+		{"JSON inside JSON", []string{`{"auth":{"client_secret":"s3cr3t"},"spinner":"dots"}`}, []string{`{"auth":{"client_secret":"***"},"spinner":"dots"}`}},
+
+		// Bearer and Basic.
+		{"Bearer", []string{"curl", "-H", "X-Forwarded: Bearer s3cr3t"}, []string{"curl", "-H", "X-Forwarded: Bearer ***"}},
+		{"Basic", []string{"tool", "--auth=Basic czNjcjN0", "bearer s3cr3t"}, []string{"tool", "--auth=Basic ***", "bearer ***"}},
+
+		// A whole command line in one word.
+		{"a script with -u", []string{"sh", "-c", "curl -u name:s3cr3t https://example.com | jq ."},
+			[]string{"sh", "-c", "curl -u name:*** https://example.com | jq ."}},
+		{"a script with a header", []string{"sh", "-c", `curl -H 'X-Api-Key: s3cr3t' -H "Authorization: Bearer s3cr3t" https://example.com`},
+			[]string{"sh", "-c", `curl -H 'X-Api-Key: ***' -H "Authorization: ***" https://example.com`}},
+		{"a script with a flag and a variable", []string{"sh", "-c", "GH_TOKEN=s3cr3t tool --password s3cr3t --token 's3 cr3t' --name x"},
+			[]string{"sh", "-c", "GH_TOKEN=*** tool --password *** --token *** --name x"}},
+		{"a script with JSON in escaped quotes", []string{"sh", "-c", `curl -d "{\"name\":\"a\",\"password\":\"s3cr3t\"}" https://example.com`},
+			[]string{"sh", "-c", `curl -d "{\"name\":\"a\",\"password\":\"***\"}" https://example.com`}},
+
+		// Words that must not change.
+		{"git push -u", []string{"git", "push", "-u", "origin", "main"}, nil},
+		{"sort -u", []string{"sort", "-u", "file"}, nil},
+		{"an s3 URL", []string{"aws", "s3", "cp", "s3://bucket/key", "."}, nil},
+		{"a plain header", []string{"curl", "-H", "Content-Type: application/json", "-H", "Accept: */*"}, nil},
+		{"a plain flag with its value", []string{"tool", "--output=file.json", "--output", "file.json", "-o", "x"}, nil},
+		{"a URL with a port and a query", []string{"curl", "https://example.com:8443/v1/items?page=2&sort=name", "http://127.0.0.1:8080/"}, nil},
+		{"a name that holds pin", []string{"tool", "--spinner=dots", "--mapping", "a:b", "PINNED=1"}, nil},
+		{"plain JSON", []string{"curl", "-d", `{"name": "a", "amount": 5, "keys": ["a"]}`}, nil},
+		{"a plain form body", []string{"curl", "-d", "a=1&b=2"}, nil},
+		{"a script with nothing secret", []string{"sh", "-c", "git push -u origin main && sort -u file > out; echo done: ok"}, nil},
+		{"an email address and a time", []string{"mail", "name@example.com", "--at", "12:30"}, nil},
+		{"nothing", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := tc.want
+			if want == nil {
+				want = tc.argv
+			}
+			before := slices.Clone(tc.argv)
+			got := MaskCredentials(tc.argv)
+			if !slices.Equal(got, want) && (len(got) != 0 || len(want) != 0) {
+				t.Errorf("MaskCredentials(%q)\n got %q\nwant %q", tc.argv, got, want)
+			}
+			if strings.Contains(strings.Join(got, " "), "cr3t") {
+				t.Errorf("MaskCredentials(%q) shows a secret: %q", tc.argv, got)
+			}
+			if !slices.Equal(tc.argv, before) {
+				t.Errorf("MaskCredentials changed its argument to %q", tc.argv)
+			}
+			// What is masked stays as it is when masked again.
+			if again := MaskCredentials(got); !slices.Equal(again, got) {
+				t.Errorf("masked again: %q, was %q", again, got)
+			}
+		})
+	}
+}
+
+// Every name of the list names a secret in any case and with "-", "_" or
+// a space between its words, and inside a longer name. "pin" does only as
+// a whole name.
+func TestNamesSecret(t *testing.T) {
+	for _, name := range []string{
+		"authorization", "Proxy-Authorization", "password", "DB_PASSWORD", "passwd", "secret", "client-secret", "token",
+		"X-Auth-Token", "api_key", "API-KEY", "api key", "apikey", "x-apikey", "access_key", "AWS_SECRET_ACCESS_KEY",
+		"accesskey", "private_key", "private-key", "client_secret", "refresh_token", "refresh-token", "twofactor",
+		"two_factor", "two-factor-code", "cookie", "Set-Cookie", "pin", "PIN", "--pin",
+	} {
+		if !namesSecret(name) {
+			t.Errorf("%q does not name a secret", name)
+		}
+	}
+	for _, name := range []string{"", "name", "user", "key", "output", "spinner", "pinned", "mapping", "content-type", "accept", "page", "author"} {
+		if namesSecret(name) {
+			t.Errorf("%q names a secret", name)
+		}
+	}
+}
+
+// The command line is masked before it is quoted, so its length is that
+// of what is sent.
+func TestCommandLineMasksBeforeItQuotes(t *testing.T) {
+	long := strings.Repeat("a", MaxCommandBytes)
+	for argv, want := range map[*[]string]string{
+		{"curl", "-u", "name:s3cr3t", "https://example.com"}:       `curl -u 'name:***' https://example.com`,
+		{"curl", "-H", "Authorization: Bearer " + long, "it's"}:    `curl -H 'Authorization: ***' 'it'\''s'`,
+		{"env", "API_TOKEN=" + long, "tool", "--password", "a b"}:  `env 'API_TOKEN=***' tool --password '***'`,
+		{"git", "push", "-u", "origin", "main"}:                    `git push -u origin main`,
+		{"curl", "-d", `{"client_secret":"s3cr3t"}`, "https://x/"}: `curl -d '{"client_secret":"***"}' https://x/`,
+	} {
+		got := CommandLine(*argv)
+		if got != want || !ValidCommand(got) {
+			t.Errorf("CommandLine(%q) = %s, want %s", *argv, got, want)
+		}
+	}
+}

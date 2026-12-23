@@ -109,12 +109,20 @@ go through without asking. Approved on a read, it covers reads only: the
 first change asks again. 15 minutes at most. Another run, or another
 command, asks again. Approved on a read, only that command's waiting
 reads end: a waiting change of the same command stays waiting for its own
-answer.
+answer. A read is a request that only reads: a GET or HEAD, or git's
+clone or fetch. A GET that runs code or changes data, as a few services
+have, is not one.
+
+For a command that makes several calls, ask your person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave you its answer: a new approval, and approving it does
+the write a second time.
 
 For this, onecli tells the gateway the command line with each call of the
-command, and your person sees it on the approve page. A command line
-longer than 512 bytes is not told: each of its calls is approved by
-itself. 'onecli approvals --help' lists every tool for a call that waits,
+command, and your person sees it on the approve page. Values that look
+like credentials are shown as ***. A command line longer than 512 bytes
+is not told: each of its calls is approved by itself.
+'onecli approvals --help' lists every tool for a call that waits,
 and every state of a call.
 
 When the command ended, onecli says on stderr each kept call of this
@@ -128,19 +136,20 @@ otherwise. Anywhere else a command that exits 0 costs no call: if a
 service answered 403 approval_pending and the command still exited 0,
 'onecli approvals' lists what waits.
 
-A call that cannot be kept (a body over 1 MiB, git, a model provider, an
-answer that carries a secret) stops the same way, with approval_pending
-and the link, and so does any call while your organization's kept calls
-are at their size limit. Nothing of it is stored, so your person can only
-approve the whole command or deny. When they approved, run the same
-command again. A read whose answer is over 1 MiB: ask your person to
-approve the command. A clone or fetch is covered whole by one approval of
-its command.
+A call that cannot be kept (a body over 1 MiB, git, a model provider)
+stops the same way, with approval_pending and the link, and so does any
+call while your organization's kept calls are at their size limit.
+Nothing of it is stored, so your person can only approve the whole
+command or deny. When they approved, run the same command again. A read
+whose answer is over 1 MiB: ask your person to approve the command. A
+clone or fetch is covered whole by one approval of its command.
 
 Such a call waits on its open connection instead only when there is no
 command to approve (a command line over 512 bytes), when it was sent with
-the header X-OneCLI-Keep: false, and for Postgres: while the command
-runs, onecli says on stderr each call the gateway holds. Your person
+the header X-OneCLI-Keep: false, for Postgres, and for a request whose
+answer carries a secret (GitHub's secret scanning alerts): only that one
+call can be approved, not its command. While the command runs,
+onecli says on stderr each call the gateway holds. Your person
 answers it while it waits, for up to 3 minutes. If nobody answers it
 fails with 403 manual_approval_denied, reason "expired", and the answer
 carries url, the approve link. Tell your person and give them the link
@@ -575,9 +584,14 @@ func signInHeldAsk(src *sessionSource, client *sessionapi.Client) heldAsk {
 // variable, changed to the one that says name. Inside a command that
 // already says something (an outer exec), the name says what it does
 // inside that one (sessionenv.ProxyName.Inside). A proxy variable that is
-// not the forwarder's is refused: the gateway would not be told.
+// not the forwarder's is refused: the gateway would not be told. A name
+// that says nothing changes nothing: the settings keep the user name they
+// have, which is the one the forwarder takes.
 func namedProxyEnv(env []string, name sessionenv.ProxyName) ([]string, error) {
 	out := slices.Clone(env)
+	if name == (sessionenv.ProxyName{}) {
+		return out, nil
+	}
 	changed := false
 	for i, kv := range out {
 		k, v, _ := strings.Cut(kv, "=")
@@ -607,9 +621,10 @@ func namedProxyEnv(env []string, name sessionenv.ProxyName) ([]string, error) {
 const actionSeeServices = "see your services and their ids: onecli services"
 
 // commandName is what the calls of one run of argv say: the service with
-// this id, "" for none, a new run id and the command line. A command line
-// a name cannot carry is left out with its run, and the calls say the
-// service alone.
+// this id, "" for none, a new run id and the command line, with each value
+// that looks like a credential masked (sessionenv.MaskCredentials). A
+// command line a name cannot carry is left out with its run, and the
+// calls say the service alone.
 func commandName(serviceID string, argv []string) sessionenv.ProxyName {
 	name := sessionenv.ProxyName{ServiceID: serviceID}
 	if command := sessionenv.CommandLine(argv); sessionenv.ValidCommand(command) {
@@ -731,7 +746,7 @@ func (o *execOptions) start(env []string) error {
 	ended, err := startChild(cmd)
 	if err == nil {
 		defer ended()
-		watched := o.f.watchHolds(o.held, cmd.Stderr, o.waitVault, o.says.Run != "", o.seen)
+		watched := o.f.watchHolds(o.held, cmd.Stderr, o.waitVault, o.seen)
 		err = cmd.Wait()
 		watched(err != nil)
 	}

@@ -471,6 +471,60 @@ func TestExecInsideARun(t *testing.T) {
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_none", "--", "env")
 
+	// A command line over 512 bytes with no service says nothing, so the
+	// proxy settings stay as they were: the forwarder takes its own user
+	// name, and refuses the plain one a name that says nothing would be.
+	t.Run("a command line over 512 bytes", func(t *testing.T) {
+		long := "A=" + strings.Repeat("a", sessionenv.MaxCommandBytes)
+		accepted := func(proxy string) bool {
+			t.Helper()
+			u, err := url.Parse(proxy)
+			if err != nil || u.User == nil {
+				t.Fatalf("the proxy is %q", proxy)
+			}
+			password, _ := u.User.Password()
+			conn, err := net.Dial("tcp", u.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			// A port nothing listens on: an accepted user gets past the
+			// forwarder and fails beyond it, never with a 407.
+			_, _ = fmt.Fprintf(conn, "GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: %s\r\nConnection: close\r\n\r\n",
+				localproxy.BasicAuth(u.User.Username(), password))
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			line, err := bufio.NewReader(conn).ReadString('\n')
+			if err != nil {
+				t.Fatalf("the forwarder gave no answer: %v", err)
+			}
+			return !strings.Contains(line, " 407 ")
+		}
+		if name := said("--", "env", long); name != (sessionenv.ProxyName{}) {
+			t.Fatalf("a command line over 512 bytes says %+v", name)
+		}
+		env := strings.Split(h.stdout.String(), "\n")
+		for _, k := range proxyVarNames() {
+			if got := envLookup(env, k); got != run.proxyURL {
+				t.Errorf("%s changed for a command that says nothing", k)
+			}
+		}
+		if !accepted(envLookup(env, "HTTPS_PROXY")) {
+			t.Fatal("the run's forwarder refuses the user name of a command line over 512 bytes")
+		}
+		// Inside a command that says something, that name stays too.
+		outer := sessionenv.ProxyName{ServiceID: "svc_1", Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+		outerURL := strings.Replace(run.proxyURL, "//onecli:", "//"+outer.String()+":", 1)
+		for _, kv := range sessionenv.ProxyPairs(outerURL, "localhost,127.0.0.1") {
+			t.Setenv(kv[0], kv[1])
+		}
+		if name := said("--", "env", long); name != outer {
+			t.Fatalf("inside %+v a command line over 512 bytes says %+v", outer, name)
+		}
+		if got := envLookup(strings.Split(h.stdout.String(), "\n"), "HTTPS_PROXY"); got != outerURL || !accepted(got) {
+			t.Fatal("the proxy of a command line over 512 bytes changed inside a command that says something, or is refused")
+		}
+	})
+
 	t.Run("inside a command that already says something", func(t *testing.T) {
 		outerRun := sessionenv.ProxyName{Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
 		withService := sessionenv.ProxyName{ServiceID: "svc_1", Run: outerRun.Run, Command: outerRun.Command}
