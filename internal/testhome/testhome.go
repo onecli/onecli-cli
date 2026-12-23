@@ -10,9 +10,29 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
-// Guard is one package's move to a throwaway home, from Move to Close.
+// Run is TestMain for a package whose tests may touch the home folder. It
+// runs them, with run, in a throwaway home, and returns the exit code. The
+// run fails when the real home is not as it was found (see Marks).
+func Run(run func(*Guard) int) int {
+	home, err := move()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	code := run(home)
+	if err := home.close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	return code
+}
+
+// Guard is one package's move to a throwaway home.
 type Guard struct {
 	real   string
 	temp   string
@@ -28,10 +48,10 @@ var goEnv = []string{"GOMODCACHE", "GOCACHE", "GOPATH", "GOENV"}
 // its precondition and runs.
 var folders = []string{"Library/LaunchAgents", ".onecli/credentials", ".ssh"}
 
-// Move records the real home folder and what the CLI could change in it,
+// move records the real home folder and what the CLI could change in it,
 // then points HOME and every other variable a home is read from at a new
-// temp folder. Call it first in TestMain, and Close after m.Run.
-func Move() (*Guard, error) {
+// temp folder.
+func move() (*Guard, error) {
 	real, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("no home folder: %w", err)
@@ -88,6 +108,29 @@ func Move() (*Guard, error) {
 	return g, nil
 }
 
+// Env is the variables that make home the home folder, as NAME=value, for
+// a program a test starts. Go and other tools read it from HOME on macOS
+// and Linux, and on Windows from USERPROFILE, with the settings folders
+// from APPDATA and LOCALAPPDATA.
+func Env(home string) []string {
+	return []string{
+		"HOME=" + home,
+		"USERPROFILE=" + home,
+		"APPDATA=" + filepath.Join(home, "AppData", "Roaming"),
+		"LOCALAPPDATA=" + filepath.Join(home, "AppData", "Local"),
+	}
+}
+
+// Set makes home the home folder for the rest of the test (see Env). A
+// test that set HOME alone would write to the real home on Windows.
+func Set(t testing.TB, home string) {
+	t.Helper()
+	for _, kv := range Env(home) {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
+}
+
 // Real is the home folder the tests were started in. Nothing may write
 // there.
 func (g *Guard) Real() string { return g.real }
@@ -95,9 +138,9 @@ func (g *Guard) Real() string { return g.real }
 // Temp is the throwaway home the tests run in.
 func (g *Guard) Temp() string { return g.temp }
 
-// Close removes the throwaway home and reports an error when the real
-// home is not as Move found it.
-func (g *Guard) Close() error {
+// close removes the throwaway home and reports an error when the real
+// home is not as move found it.
+func (g *Guard) close() error {
 	var errs []error
 	if err := os.RemoveAll(g.temp); err != nil {
 		errs = append(errs, err)

@@ -394,14 +394,17 @@ func TestPickService(t *testing.T) {
 }
 
 // A session's name follows the server's rule and no stricter one: 1 to 64
-// characters, no control character. A quote or a backslash is fine.
+// characters, no control or invisible character. A quote or a backslash is
+// fine, and so are the characters just outside each range it refuses.
 func TestSessionNameFollowsTheServersRule(t *testing.T) {
-	for _, ok := range []string{`Dana's "release" bot`, `a\b`, "ボット", strings.Repeat("x", 64)} {
+	for _, ok := range []string{`Dana's "release" bot`, `a\b`, "ボット", "🚀 bot", strings.Repeat("x", 64),
+		"a\u00acb", "a\u00aeb", "a\u200ab", "a\u2010b", "a\u2027b", "a\u202fb", "a\u205fb", "a\u206ab", "a\ufff8b", "a\ufffcb"} {
 		if err := checkSessionName(ok); err != nil {
 			t.Errorf("%q refused: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"   ", "a\tb", "a\nb", "a\x7fb", "a\u0085b", strings.Repeat("x", 65)} {
+	for _, bad := range []string{"   ", "a\tb", "a\nb", "a\x7fb", "a\u0085b", strings.Repeat("x", 65),
+		"a\u00adb", "a\u061cb", "a\u180eb", "a\u200bb", "a\u200fb", "a\u2028b", "a\u202eb", "a\u2060b", "a\u2069b", "a\ufeffb", "a\ufff9b", "a\ufffbb"} {
 		if err := checkSessionName(bad); err == nil {
 			t.Errorf("%q taken", bad)
 		}
@@ -440,7 +443,7 @@ func TestNameChecksSayTheirOwnLimit(t *testing.T) {
 		name  string
 		want  string
 	}{
-		{"a session name with a control character", checkSessionName, "a\tb", "invalid name: at most 64 characters, and no control character"},
+		{"a session name with a control character", checkSessionName, "a\tb", "invalid name: at most 64 characters, and no control or invisible character"},
 		{"a session name too long", checkSessionName, strings.Repeat("a", 65), "invalid name: at most 64 characters"},
 		{"a vault or service name with a control character", checkName, "a\tb", "invalid name: use 1 to 255 characters, and no control character"},
 		{"a vault or service name too long", checkName, strings.Repeat("a", 256), "invalid name: use 1 to 255 characters"},

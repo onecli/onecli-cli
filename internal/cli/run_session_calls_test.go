@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -442,7 +443,7 @@ func TestExecInsideARun(t *testing.T) {
 	// --service-id names the service in the user name the forwarder gets.
 	h.ok("exec", "--service-id", "svc_2", "--", "env")
 	want := strings.Replace(run.proxyURL, "//onecli:", "//service-svc_2:", 1)
-	if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || !strings.Contains(env, "http_proxy="+want+"\n") {
+	if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || (runtime.GOOS != "windows" && !strings.Contains(env, "http_proxy="+want+"\n")) {
 		t.Fatalf("proxy does not name the service:\n%s", env)
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_none", "--", "env")

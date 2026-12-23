@@ -10,8 +10,19 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
 )
+
+// onSystem is the path p as this system has one: under C: on Windows.
+func onSystem(p string) string {
+	if runtime.GOOS == "windows" {
+		return `C:` + filepath.FromSlash(p)
+	}
+	return p
+}
 
 func good() Settings {
 	return Settings{
@@ -20,8 +31,8 @@ func good() Settings {
 		Token:      "oc_agent_abc_DEF123",
 		Scheme:     "http",
 		Address:    "gateway.example.com:10255",
-		CAFile:     "/tmp/onecli/gateway-ca.pem",
-		BundleFile: "/tmp/onecli/ca-bundle.pem",
+		CAFile:     onSystem("/tmp/onecli/gateway-ca.pem"),
+		BundleFile: onSystem("/tmp/onecli/ca-bundle.pem"),
 	}
 }
 
@@ -43,8 +54,14 @@ func TestCheckRefusesUnsafeValues(t *testing.T) {
 		{"empty address", func(s *Settings) { s.Address = "" }},
 		{"session id with quote", func(s *Settings) { s.SessionID = "a'b" }},
 		{"vault id with newline", func(s *Settings) { s.VaultID = "a\nb" }},
-		{"ca path with quote", func(s *Settings) { s.CAFile = "/tmp/a'b" }},
-		{"ca path with space", func(s *Settings) { s.CAFile = "/tmp/a b" }},
+		{"ca path with quote", func(s *Settings) { s.CAFile = onSystem("/tmp/a'b") }},
+	}
+	// A home on Windows is often a person's full name, space included.
+	if runtime.GOOS != "windows" {
+		cases = append(cases, struct {
+			name string
+			edit func(*Settings)
+		}{"ca path with space", func(s *Settings) { s.CAFile = "/tmp/a b" }})
 	}
 	if err := good().Check(); err != nil {
 		t.Fatalf("good settings refused: %v", err)
@@ -66,13 +83,7 @@ func TestWriteIsMode0600AndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o, want 600", st.Mode().Perm())
-	}
+	ownerfstest.CheckMode(t, path, 0o600)
 	vals, err := Read(path)
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +95,8 @@ func TestWriteIsMode0600AndRoundTrips(t *testing.T) {
 		"HTTPS_PROXY":             "http://x:oc_agent_abc_DEF123@gateway.example.com:10255",
 		"http_proxy":              "http://x:oc_agent_abc_DEF123@gateway.example.com:10255",
 		"NO_PROXY":                "localhost,127.0.0.1",
-		"SSL_CERT_FILE":           "/tmp/onecli/ca-bundle.pem",
-		"NODE_EXTRA_CA_CERTS":     "/tmp/onecli/gateway-ca.pem",
+		"SSL_CERT_FILE":           good().BundleFile,
+		"NODE_EXTRA_CA_CERTS":     good().CAFile,
 		"NODE_USE_ENV_PROXY":      "1",
 	}
 	for k, v := range want {
@@ -107,21 +118,24 @@ func TestWriteRefusesAndLeavesNothing(t *testing.T) {
 	}
 }
 
-func TestWriteDoesNotFollowALinkAtTheTempName(t *testing.T) {
+// Commands that start at the same moment write the same files.
+func TestWriteFileFreshAtOnce(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(t.TempDir(), "stolen")
-	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
+	path := filepath.Join(dir, "file")
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := WriteFileFresh(path, []byte("whole"), 0o600); err != nil {
+				t.Error(err)
+			}
+		})
 	}
-	if err := os.Symlink(target, filepath.Join(dir, FileName+".new")); err != nil {
-		t.Skip("symlinks not available")
+	wg.Wait()
+	if data, err := os.ReadFile(path); err != nil || string(data) != "whole" {
+		t.Errorf("content = %q, %v", data, err)
 	}
-	if _, err := Write(dir, good()); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := os.ReadFile(target)
-	if string(data) != "x" {
-		t.Fatalf("the link target was written through: %q", data)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Errorf("the folder holds %v (%v), want the file alone", entries, err)
 	}
 }
 
@@ -168,14 +182,25 @@ func TestTokenPrefersEnvThenFile(t *testing.T) {
 }
 
 func TestDir(t *testing.T) {
-	cases := []struct {
+	type dirCase struct {
 		name, home string
 		ok         bool
-	}{
+	}
+	cases := []dirCase{
 		{"absolute", "/opt/onecli", true},
 		{"relative", "rel/dir", false},
-		{"quote", "/opt/one'cli", false},
-		{"space", "/opt/one cli", false},
+		{"quote", onSystem("/opt/one'cli"), false},
+		// A home on Windows is often a person's full name.
+		{"space", onSystem("/opt/one cli"), runtime.GOOS == "windows"},
+	}
+	if runtime.GOOS == "windows" {
+		cases = []dirCase{
+			{"absolute", `C:\onecli`, true},
+			{"relative", `rel\dir`, false},
+			{"no folder after the drive", `C:onecli`, false},
+			{"quote", `C:\one'cli`, false},
+			{"space", `C:\Users\Dana Levi דנה\.config\onecli`, true},
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,20 +336,20 @@ func TestProxyNameIsWordsJoinedByDots(t *testing.T) {
 }
 
 func TestWriteMakesANewDirPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not Unix modes on Windows")
+	}
 	dir := filepath.Join(t.TempDir(), "a", "b")
 	if _, err := Write(dir, good()); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode().Perm() != 0o700 {
-		t.Fatalf("new dir mode = %04o, want 0700", st.Mode().Perm())
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 func TestWriteRefusesAGroupOrWorldWritableDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no modes: TestWriteRefusesADirOtherUsersCanWrite covers the access list")
+	}
 	for _, mode := range []os.FileMode{0o770, 0o707, 0o777, os.ModeSticky | 0o777} {
 		dir := filepath.Join(t.TempDir(), "shared")
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -365,6 +390,9 @@ func TestWriteAcceptsAnExistingPrivateDir(t *testing.T) {
 // line was added through that link, and it is taken out through it: the
 // link stays, the file it names loses the line, and the mode is kept.
 func TestRemoveProfileLineKeepsALinkAndTheMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes and links differ on Windows, and it has no shell profile")
+	}
 	home := t.TempDir()
 	target := filepath.Join(t.TempDir(), "elsewhere")
 	env := "/x/agent.env"
@@ -389,15 +417,18 @@ func TestRemoveProfileLineKeepsALinkAndTheMode(t *testing.T) {
 	if data, _ := os.ReadFile(target); string(data) != "export A=1\n" {
 		t.Fatalf("the file the link names holds %q", data)
 	}
-	if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0o640 {
+	if st, err := os.Stat(target); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o640) {
 		t.Fatalf("the file's mode changed, want the original 0640 (%v)", err)
 	}
-	if _, err := os.Stat(profile + ".new"); !os.IsNotExist(err) {
-		t.Fatal("a file was left next to the profile")
+	if left, err := filepath.Glob(profile + ".*"); err != nil || len(left) != 0 {
+		t.Fatalf("%v (%v) was left next to the profile", left, err)
 	}
 }
 
 func TestPrivateDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no modes: TestWriteRefusesADirOtherUsersCanWrite covers the access list")
+	}
 	dir := filepath.Join(t.TempDir(), "d")
 	if PrivateDir(dir) {
 		t.Fatal("a missing dir counted as private")
@@ -407,6 +438,9 @@ func TestPrivateDir(t *testing.T) {
 	}
 	if !PrivateDir(dir) {
 		t.Fatal("a 0700 dir did not count as private")
+	}
+	if runtime.GOOS == "windows" {
+		return // a mode does not share a folder there: its access list does
 	}
 	for _, mode := range []os.FileMode{0o720, 0o702, 0o777} {
 		if err := os.Chmod(dir, mode); err != nil {
@@ -447,7 +481,11 @@ func TestPairsPointReplacingClientsAtTheBundle(t *testing.T) {
 }
 
 func TestCheckRefusesAnUnsafeBundlePath(t *testing.T) {
-	for _, p := range []string{"", "/tmp/a b", "/tmp/a'b"} {
+	bad := []string{"", "/tmp/a'b"}
+	if runtime.GOOS != "windows" {
+		bad = append(bad, "/tmp/a b")
+	}
+	for _, p := range bad {
 		s := good()
 		s.BundleFile = p
 		if s.Check() == nil {
@@ -479,9 +517,7 @@ func TestWriteCABundleHoldsTheRootsAndTheGatewayCertificate(t *testing.T) {
 	if string(data) != rootPEM+gatewayPEM {
 		t.Fatalf("bundle = %q, want roots then the gateway certificate", data)
 	}
-	if st, _ := os.Stat(dir); st.Mode().Perm() != 0o700 {
-		t.Fatalf("dir mode = %v", st.Mode())
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 func TestWriteCABundleFailsLoudWithNoSystemRoots(t *testing.T) {
@@ -634,8 +670,8 @@ fi
 	}
 }
 
-// The rewrites go after the settings an environment already passes git,
-// and an environment that has them gets none.
+// The rewrites go after the settings an environment already passes git. An
+// environment whose rewrites were changed since is left as it is.
 func TestGitConfigPairs(t *testing.T) {
 	rewrites := func(at int) [][2]string {
 		n := func(i int) string { return strconv.Itoa(at + i) }
@@ -664,7 +700,7 @@ func TestGitConfigPairs(t *testing.T) {
 		{"a leading zero", map[string]string{"GIT_CONFIG_COUNT": "08"}, rewrites(0)},
 		{"too many", map[string]string{"GIT_CONFIG_COUNT": "1000"}, rewrites(0)},
 		{"not a number", map[string]string{"GIT_CONFIG_COUNT": "x"}, rewrites(0)},
-		{"there already", map[string]string{"ONECLI_GIT_CONFIG_AT": "0", "GIT_CONFIG_COUNT": "4"}, nil},
+		{"changed since", map[string]string{"ONECLI_GIT_CONFIG_AT": "0", "GIT_CONFIG_COUNT": "4"}, nil},
 	} {
 		got := GitConfigPairs(func(key string) string { return tc.env[key] })
 		if !slices.Equal(got, tc.want) {

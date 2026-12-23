@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/sandbox"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 func TestLiveAgentCommandsInsideAnEnforcedRun(t *testing.T) {
@@ -39,7 +40,7 @@ func TestLiveAgentCommandsInsideAnEnforcedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	keyFile := filepath.Join(home, ".onecli", "credentials", "api-key")
 	writeFile(t, keyFile, testKey)
 	profile, err := sandbox.Materialize(uint16(run.ln.Addr().(*net.TCPAddr).Port))

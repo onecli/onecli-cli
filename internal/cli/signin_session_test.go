@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 var sessionVaults = []api.Vault{
@@ -310,7 +312,7 @@ func TestASessionNameThatIsTakenGetsANumber(t *testing.T) {
 		s.uniqueNames = true
 		for range 3 {
 			// A new home: no session file, so a session of its own.
-			t.Setenv("HOME", t.TempDir())
+			testhome.Set(t, t.TempDir())
 			h.ok("services")
 		}
 		if got := s.liveNames(); !slices.Equal(got, []string{host, host + " 2", host + " 3"}) {
@@ -384,7 +386,7 @@ func TestSessionIsReusedWithNoCall(t *testing.T) {
 		t.Fatal("the sessions file holds the key")
 	}
 	info, _ := os.Stat(filepath.Join(dir, sessionstore.FileName))
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode().Perm())
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -65,7 +66,6 @@ var (
 	plainRE   = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 	addressRE = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9_-]*$`)
-	dirRE     = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 	apiHostRE = regexp.MustCompile(`^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~/-]*)?$`)
 	lineRE    = regexp.MustCompile(`^export ([A-Za-z_][A-Za-z0-9_]*)='([^']*)'$`)
 	// serviceIDRE is a service id the gateway reads from a proxy user
@@ -165,7 +165,7 @@ func Dir() (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", errors.New("the folder for agent.env must be an absolute path")
 	}
-	if !dirRE.MatchString(filepath.ToSlash(dir)) {
+	if !safePath(dir) {
 		return "", errors.New("the folder for agent.env has a character that is not safe to write")
 	}
 	return dir, nil
@@ -203,10 +203,10 @@ func (s Settings) Check() error {
 	if !idRE.MatchString(s.SessionID) || !idRE.MatchString(s.VaultID) {
 		return errors.New("the server's answer had an id that is not safe to write")
 	}
-	if s.CAFile == "" || !dirRE.MatchString(filepath.ToSlash(s.CAFile)) {
+	if s.CAFile == "" || !safePath(s.CAFile) {
 		return errors.New("the certificate path is not safe to write")
 	}
-	if s.BundleFile == "" || !dirRE.MatchString(filepath.ToSlash(s.BundleFile)) {
+	if s.BundleFile == "" || !safePath(s.BundleFile) {
 		return errors.New("the certificate bundle path is not safe to write")
 	}
 	return nil
@@ -298,9 +298,24 @@ var GitRewrites = [][2]string{
 	{"url.https://gist.github.com/.insteadOf", "ssh://git@gist.github.com/"},
 }
 
+// gitSchannelSetting makes git trust the bundle GIT_SSL_CAINFO names when
+// it uses Windows' own TLS (http.sslBackend schannel): that git ignores the
+// bundle unless told to use it. Its checks stay as they are. The gateway's
+// certificates name no list of revoked ones, which Git for Windows lets
+// pass by default. git with OpenSSL ignores the setting.
+var gitSchannelSetting = [2]string{"http.schannelUseSSLCAInfo", "true"}
+
+// gitSettings are the settings git gets on the system goos: GitRewrites,
+// and on Windows gitSchannelSetting for a command that trusts the bundle.
+func gitSettings(goos string, trustsBundle bool) [][2]string {
+	if goos == "windows" && trustsBundle {
+		return append(slices.Clone(GitRewrites), gitSchannelSetting)
+	}
+	return GitRewrites
+}
+
 // GitConfigAtVar says where GitRewrites start among git's settings from the
 // environment (GIT_CONFIG_COUNT, _KEY_n and _VALUE_n, git 2.31 and later).
-// An environment that has it has the rewrites already.
 const GitConfigAtVar = "ONECLI_GIT_CONFIG_AT"
 
 // gitCountRE is a GIT_CONFIG_COUNT the rewrites go after. Any other count
@@ -310,22 +325,36 @@ var gitCountRE = regexp.MustCompile(`^[1-9][0-9]{0,2}$`)
 // GitConfigPairs are the variables that add GitRewrites to git's settings
 // from an environment whose values getenv reads, in the order agent.env
 // sets them. An environment may already pass settings this way, such as a
-// container's safe.directory, so the rewrites go after them. None when the
-// environment has the rewrites already.
+// container's safe.directory, so the rewrites go after them.
+//
+// On Windows, git's setting for the bundle goes after the rewrites when the
+// environment has GIT_SSL_CAINFO: set that first.
+//
+// An environment that has the rewrites already gets them again in the same
+// place, with the setting for the bundle as this command needs it. None
+// when they are not as they were added (see GitConfigUndo).
 func GitConfigPairs(getenv func(string) string) [][2]string {
+	return gitConfigPairs(getenv, gitSettings(runtime.GOOS, getenv("GIT_SSL_CAINFO") != ""))
+}
+
+func gitConfigPairs(getenv func(string) string, settings [][2]string) [][2]string {
+	count := getenv("GIT_CONFIG_COUNT")
 	if getenv(GitConfigAtVar) != "" {
-		return nil
+		var ok bool
+		if _, count, ok = GitConfigUndo(getenv); !ok {
+			return nil
+		}
 	}
 	at := 0
-	if count := getenv("GIT_CONFIG_COUNT"); gitCountRE.MatchString(count) {
+	if gitCountRE.MatchString(count) {
 		at, _ = strconv.Atoi(count)
 	}
 	out := [][2]string{{GitConfigAtVar, strconv.Itoa(at)}}
-	for i, kv := range GitRewrites {
+	for i, kv := range settings {
 		n := strconv.Itoa(at + i)
 		out = append(out, [2]string{"GIT_CONFIG_KEY_" + n, kv[0]}, [2]string{"GIT_CONFIG_VALUE_" + n, kv[1]})
 	}
-	return append(out, [2]string{"GIT_CONFIG_COUNT", strconv.Itoa(at + len(GitRewrites))})
+	return append(out, [2]string{"GIT_CONFIG_COUNT", strconv.Itoa(at + len(settings))})
 }
 
 // GitConfigUndo takes GitRewrites back out of settings that GitConfigPairs
@@ -335,13 +364,23 @@ func GitConfigPairs(getenv func(string) string) [][2]string {
 // GitConfigPairs left them, such as when a setting was added after them.
 // Then nothing should change, so no other setting is lost.
 func GitConfigUndo(getenv func(string) string) (remove []string, count string, ok bool) {
+	// GIT_SSL_CAINFO may be gone by now, so both lists are tried. The count
+	// tells them apart.
+	remove, count, ok = gitConfigUndo(getenv, gitSettings(runtime.GOOS, true))
+	if !ok {
+		remove, count, ok = gitConfigUndo(getenv, gitSettings(runtime.GOOS, false))
+	}
+	return remove, count, ok
+}
+
+func gitConfigUndo(getenv func(string) string, settings [][2]string) (remove []string, count string, ok bool) {
 	at := getenv(GitConfigAtVar)
-	added := GitConfigPairs(func(key string) string {
+	added := gitConfigPairs(func(key string) string {
 		if key == "GIT_CONFIG_COUNT" {
 			return at
 		}
 		return ""
-	})
+	}, settings)
 	for _, kv := range added {
 		if getenv(kv[0]) != kv[1] {
 			return nil, "", false
@@ -403,27 +442,13 @@ func ProxyPairs(proxy, noProxy string) [][2]string {
 	}
 }
 
-// SystemCAPaths are where the system's root certificates are looked for,
-// in order. SSL_CERT_FILE is never read for this: in a shell that read
-// agent.env it names the bundle itself.
-var SystemCAPaths = []string{
-	"/etc/ssl/cert.pem",                                 // macOS, Alpine, OpenBSD
-	"/etc/ssl/certs/ca-certificates.crt",                // Debian, Ubuntu, Alpine, Arch
-	"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", // RHEL, Fedora, CentOS (current)
-	"/etc/pki/tls/certs/ca-bundle.crt",                  // RHEL, Fedora, CentOS (older)
-	"/etc/ssl/ca-bundle.pem",                            // openSUSE
-}
-
-// ErrNoSystemRoots means no system root certificates were found. A bundle
-// is never written without them: one with the gateway's certificate alone
-// would break every client that replaces its roots with it.
-var ErrNoSystemRoots = errors.New("no system root certificates found (looked in " +
-	"/etc/ssl/cert.pem, /etc/ssl/certs/ca-certificates.crt and the RHEL and SUSE paths): " +
-	"install the ca-certificates package")
-
-// ReadSystemCAs returns the first file of SystemCAPaths that holds at
-// least one certificate.
+// ReadSystemCAs returns the system's root certificates as PEM: the first
+// file of SystemCAPaths that holds at least one certificate, or, on a system
+// that keeps its roots in no file (Windows), the ones in its store.
 func ReadSystemCAs() ([]byte, error) {
+	if len(SystemCAPaths) == 0 {
+		return readStoreRoots()
+	}
 	for _, p := range SystemCAPaths {
 		data, err := os.ReadFile(p)
 		if err == nil && HasCertificate(data) {
@@ -490,37 +515,6 @@ func (s Settings) Render() string {
 	return b.String()
 }
 
-// WriteFileFresh writes data to path through a fresh file made next to it
-// (never written through an existing file or link), then renames it in.
-func WriteFileFresh(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".new"
-	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clearing %s: %w", tmp, err)
-	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return fmt.Errorf("creating %s: %w", tmp, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("writing %s: %w", tmp, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("closing %s: %w", tmp, err)
-	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("setting mode on %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("moving %s into place: %w", path, err)
-	}
-	return nil
-}
-
 // Write checks s and writes agent.env in dir, mode 0600. dir must not be
 // writable by group or others: anyone who can write there could swap the
 // file for their own between writes. A dir this call creates is set to
@@ -538,41 +532,6 @@ func Write(dir string, s Settings) (string, error) {
 		return "", err
 	}
 	return path, nil
-}
-
-// EnsurePrivateDir makes dir 0700 if missing, and refuses an existing dir
-// (or a link to one) that group or others can write. Everything kept next
-// to agent.env (the gateway certificate too) goes through it: anyone who
-// can write the dir could swap those files for their own.
-func EnsurePrivateDir(dir string) error {
-	st, err := os.Stat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("creating %s: %w", dir, err)
-		}
-		// MkdirAll applies the umask. Set the mode the file's safety needs.
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("setting mode on %s: %w", dir, err)
-		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("checking %s: %w", dir, err)
-	}
-	if !st.IsDir() {
-		return fmt.Errorf("%s is not a directory", dir)
-	}
-	if st.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is writable by group or others (mode %04o): run chmod go-w %s, or pick another directory", dir, st.Mode().Perm(), dir)
-	}
-	return nil
-}
-
-// PrivateDir reports whether dir exists and group and others cannot write
-// it. A file read from a dir that fails this may have been planted.
-func PrivateDir(dir string) bool {
-	st, err := os.Stat(dir)
-	return err == nil && st.IsDir() && st.Mode().Perm()&0o022 == 0
 }
 
 // Read parses agent.env. Only lines of the form export NAME='value' count.

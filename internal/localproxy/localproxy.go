@@ -180,6 +180,11 @@ func (s *Server) handle(conn net.Conn) {
 	}
 	br := bufio.NewReader(conn)
 	_ = conn.SetReadDeadline(time.Now().Add(headerTimeout))
+	// A SOCKS client sends its version (4 or 5) and waits for an answer.
+	// Closing now tells it no; reading on would hold it to the timeout.
+	if v, err := br.Peek(1); err != nil || v[0] == 4 || v[0] == 5 {
+		return
+	}
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return

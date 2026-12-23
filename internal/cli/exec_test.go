@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -108,7 +109,11 @@ func TestExecServiceIDNamesTheServiceForEveryCall(t *testing.T) {
 	h := newHarness(t)
 	h.ok("exec", "--no-ca", "--service-id", "svc_2", "--", "env")
 	env := strings.Split(h.stdout.String(), "\n")
-	for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+	names := []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}
+	if runtime.GOOS == "windows" {
+		names = names[:2] // the other two are the same variables there
+	}
+	for _, k := range names {
 		want := k + "=http://service-svc_2:" + testToken + "@gw.example.com:10255"
 		if !slices.Contains(env, want) {
 			t.Errorf("child env lacks %q", want)
@@ -238,6 +243,14 @@ func TestEnvLookupReadsTheValueTheCommandGets(t *testing.T) {
 	}
 }
 
+func TestOneNameEach(t *testing.T) {
+	got := oneNameEach([]string{"Path=a", "https_proxy=one", "HTTPS_PROXY=two", `=C:=C:\x`, "HTTP_PROXY=one", "http_proxy=two", "Path=b", `=D:=D:\y`})
+	want := []string{"Path=b", "HTTPS_PROXY=two", `=C:=C:\x`, "HTTP_PROXY=two", `=D:=D:\y`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("env = %q, want %q", got, want)
+	}
+}
+
 // ---- the gateway certificate's folder ----
 
 // ---- the certificate bundle ----
@@ -266,7 +279,7 @@ func TestExecInTheAddressFormGivesTheCommandTheForwarderAndARunCA(t *testing.T) 
 	if envLookup(env, "CURL_CA_BUNDLE") != bundle || bundle == "" {
 		t.Errorf("the command does not trust the run's CA through every variable: %q", bundle)
 	}
-	if got := envLookup(env, "MODES"); got != "700 600" {
+	if got := envLookup(env, "MODES"); got != "700 600" && runtime.GOOS != "windows" { // no modes there
 		t.Errorf("the run's CA folder and file modes are %q, want 700 600", got)
 	}
 	if _, err := os.Stat(filepath.Dir(bundle)); !os.IsNotExist(err) {

@@ -65,8 +65,8 @@ func TestMarksSeeAChange(t *testing.T) {
 	}
 }
 
-// Move leaves no variable pointing at the real home, keeps go's caches,
-// and Close reports a real home that changed.
+// move leaves no variable pointing at the real home, keeps go's caches,
+// and close reports a real home that changed.
 func TestMoveAndClose(t *testing.T) {
 	fakeReal := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(fakeReal, ".onecli"), 0o700); err != nil {
@@ -81,9 +81,8 @@ func TestMoveAndClose(t *testing.T) {
 	}
 	modCache := filepath.Join(t.TempDir(), "mod")
 	t.Setenv("GOMODCACHE", modCache)
-	t.Setenv("HOME", fakeReal)
-	t.Setenv("USERPROFILE", fakeReal)
-	// Move runs the go command, which in a home it has not seen starts a
+	Set(t, fakeReal)
+	// move runs the go command, which in a home it has not seen starts a
 	// process that goes on writing its telemetry counters there after it
 	// returns, while this test's folders are removed. With telemetry off
 	// in this home it collects nothing (go.dev/doc/telemetry).
@@ -93,7 +92,7 @@ func TestMoveAndClose(t *testing.T) {
 		}
 	}
 
-	g, err := Move()
+	g, err := move()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,11 +116,38 @@ func TestMoveAndClose(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(fakeReal, ".onecli", "enforce-wrap.sb"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = g.Close()
+	err = g.close()
 	if err == nil || !strings.Contains(err.Error(), "REAL home folder") {
-		t.Fatalf("Close did not report the changed home: %v", err)
+		t.Fatalf("close did not report the changed home: %v", err)
 	}
 	if _, err := os.Stat(g.Temp()); err == nil {
-		t.Fatal("Close left the throwaway home behind")
+		t.Fatal("close left the throwaway home behind")
+	}
+}
+
+// Set moves every folder a program finds from the home, and puts each
+// variable back when the test ends.
+func TestSet(t *testing.T) {
+	names := []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}
+	before := map[string]string{}
+	for _, k := range names {
+		before[k] = os.Getenv(k)
+	}
+	t.Run("in the test", func(t *testing.T) {
+		home := t.TempDir()
+		Set(t, home)
+		for _, k := range names {
+			if v := os.Getenv(k); !strings.HasPrefix(v, home) {
+				t.Errorf("%s = %q, not inside %s", k, v, home)
+			}
+		}
+		if got, err := os.UserHomeDir(); err != nil || got != home {
+			t.Errorf("the home is %q (%v), want %q", got, err, home)
+		}
+	})
+	for _, k := range names {
+		if got := os.Getenv(k); got != before[k] {
+			t.Errorf("%s = %q after the test, want %q", k, got, before[k])
+		}
 	}
 }

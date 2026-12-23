@@ -28,9 +28,12 @@ On Windows, in PowerShell (no administrator rights needed):
 irm https://onecli.sh/cli/install.ps1 | iex
 ```
 
-There, onecli signs you in and manages your vaults and agent sessions. It
-cannot yet connect an agent that runs on Windows itself: run that agent in
-WSL.
+There, onecli signs you in, manages your vaults and agent sessions, and runs
+one command through the gateway with `onecli exec`. `onecli run` and
+`onecli connect` do not work on Windows itself yet: for those, use WSL.
+Use `curl.exe` there, not PowerShell's own `Invoke-WebRequest`: Windows
+PowerShell 5.1 sends its call past the gateway, with no key added, and
+PowerShell 7 does not trust the gateway's certificate.
 
 Or download a binary from [GitHub Releases](https://github.com/onecli/onecli-cli/releases),
 or build it:
@@ -155,9 +158,16 @@ OneCLI SDK cannot be used there: use the onecli commands. Under
 the OneCLI API at all.
 
 With `--enforce`, the agent runs in an OS sandbox whose only way out is
-the gateway, and where your OneCLI keys cannot be read. Without
-`--enforce`, the agent runs as you and can read your files, your OneCLI
-keys among them.
+the gateway, and where your OneCLI, SSH and AWS keys cannot be read.
+Without `--enforce`, the agent runs as you and can read your files, your
+OneCLI keys among them.
+
+For Claude Code, that is its own sandbox. It holds the commands Claude
+runs, and Claude's file tools cannot open your keys either. Outside it,
+and so not held by `--enforce`, are hooks, MCP servers, plugins, commands
+you type after `!`, and what your own Claude Code settings leave open.
+Under `--enforce`, Claude cannot edit its own settings, hooks, skills,
+commands or agents: a hook in one would run outside the sandbox.
 
 The sandbox walls the agent in. It does not wall others out: with
 `--enforce` the agent's way out is a local port with no password, so
@@ -529,6 +539,7 @@ where no one can answer (a script, CI, an agent, `--json`) they need
 | The folder for agent.env (default `~/.config/onecli`) | `ONECLI_HOME` | |
 | The one shell file that gets the line reading agent.env (default: `~/.profile`, `~/.zprofile` for zsh, and `~/.bash_profile` or `~/.bash_login` when one exists) | `ONECLI_PROFILE` | |
 | `dev`: keep a second sign-in and settings apart (`~/.onecli/credentials-dev`, `config-dev.json`) | `ONECLI_ENV` | |
+| Another folder for the sign-in, as an absolute path (default `~/.onecli/credentials`): for an app with a sign-in of its own, below | `ONECLI_CREDENTIALS_DIR` | |
 | Updates: `auto` (default), `notify` or `off` | `ONECLI_UPDATE` | `update` |
 | Keep the OneCLI skill in coding agents' skills folders: `auto` (default) or `off` | `ONECLI_SKILL` | `skill` |
 | `onecli exec` opens the page where a call that waits for approval is answered: `auto` (default) or `off` | `ONECLI_BROWSER` | `browser` |
@@ -540,6 +551,27 @@ The variable wins over the setting. A sign-in is stored in
 were made at, the only one they are sent to), and `sessions.json` (the
 sessions the sign-in's commands share). Settings are in
 `~/.onecli/config.json`.
+
+### An app with a sign-in of its own
+
+An app that runs `onecli` for itself can sign in apart from you on the same
+computer. It names a folder of its own in `ONECLI_CREDENTIALS_DIR`, on every
+command it runs, and is then another device of yours: signing one out leaves
+the other signed in.
+
+```bash
+export ONECLI_CREDENTIALS_DIR="$HOME/.my-app/onecli"
+onecli login --use-only --device-name "my-laptop · my-app"
+```
+
+- The folder must hold nothing else: a sign-in and a sign-out remove files
+  there.
+- The config file stays yours. The app names its API in `ONECLI_API_HOST` and
+  its vault with `--vault` or `ONECLI_VAULT`: it never uses or changes your
+  default vault.
+- `onecli run --enforce` is refused with the variable set. The sandbox hides
+  the default folders only, so an agent you start with `--enforce` yourself
+  can read the app's folder too.
 
 ## The OneCLI skill
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/spf13/cobra"
@@ -46,6 +47,9 @@ A command takes the first it finds: --vault, ONECLI_VAULT, the nearest
 uses that one.
 
 --unset removes the saved vault.
+
+With ONECLI_CREDENTIALS_DIR set, only --here works: the default is that of
+your own sign-in, and an app's own neither uses nor changes it.
 ` + vaultArgHelp,
 		Example: `  onecli vaults use Production
   onecli vaults use team-keys --here
@@ -95,6 +99,9 @@ uses that one.
 // vaultUsePath is the file the default vault is saved in.
 func vaultUsePath(here bool) (string, error) {
 	if !here {
+		if err := checkOwnDefaultVault(); err != nil {
+			return "", err
+		}
 		return config.ConfigFilePath()
 	}
 	wd, err := os.Getwd()
@@ -102,6 +109,19 @@ func vaultUsePath(here bool) (string, error) {
 		return "", fmt.Errorf("reading the working folder: %w", err)
 	}
 	return filepath.Join(wd, projectFileName), nil
+}
+
+// checkOwnDefaultVault refuses to change the default vault for a sign-in
+// kept in the folder ONECLI_CREDENTIALS_DIR names: the default is saved
+// for the person's own sign-in, and is not used with this one.
+func checkOwnDefaultVault() error {
+	if !config.CredentialsDirNamed() {
+		return nil
+	}
+	return &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
+		msg: "the default vault is saved for your own sign-in, and is not used with " + config.CredentialsDirVar + " set",
+		action: "name the vault with --vault or " + vaultEnvVar + ", or save it for this project: 'onecli vaults use <vault> --here'. " +
+			"To change your own default, unset " + config.CredentialsDirVar}
 }
 
 // saveVault saves ref as the default vault.

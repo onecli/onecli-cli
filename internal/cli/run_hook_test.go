@@ -65,7 +65,7 @@ func TestARunInstallsTheHookForAnAgentThatTakesOne(t *testing.T) {
 	if data, err := os.ReadFile(script); err != nil || string(data) != gatewayDetectHook {
 		t.Fatalf("the script = %q, %v", data, err)
 	}
-	if fi, err := os.Stat(script); err != nil || fi.Mode().Perm()&0o100 == 0 {
+	if fi, err := os.Stat(script); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm()&0o100 == 0) {
 		t.Fatalf("the script cannot be run: %v, %v", fi, err)
 	}
 	entries := hookEntries(t, settings)
@@ -87,7 +87,7 @@ func TestARunInstallsTheHookForAnAgentThatTakesOne(t *testing.T) {
 			t.Errorf("settings lost %s:\n%s", want, data)
 		}
 	}
-	if fi, _ := os.Stat(settings); fi.Mode().Perm() != 0o640 {
+	if fi, _ := os.Stat(settings); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o640 {
 		t.Errorf("settings mode = %v, want the one it had", fi.Mode().Perm())
 	}
 	if got := h.stderr.String(); got != "onecli: installed gateway hook for Claude Code.\n" {

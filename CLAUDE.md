@@ -58,8 +58,11 @@ internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prom
 internal/api/        # client for the person's calls (/v2, API key), one file per resource
 internal/sessionapi/ # client for a session's own calls (its token)
 internal/sessionenv/ # agent.env, the CA bundle, the shell profile line
-internal/auth/       # the stored sign-in (~/.onecli/credentials: device-key, device, api-key, auth-key, api-host, 0600)
+internal/auth/       # the stored sign-in (~/.onecli/credentials, or the folder ONECLI_CREDENTIALS_DIR names:
+                     #   device-key, device, api-key, auth-key, api-host, 0600)
 internal/filelock/   # the lock both stores of the credentials folder take around a read-then-write
+internal/ownerfs/    # folders and files for their owner alone: a mode, or an access list on Windows
+  ownerfstest/       #   the check of that, for tests
 internal/sessionstore/ # the sign-in's agent sessions (~/.onecli/credentials/sessions.json, 0600)
 internal/localproxy/ # the loopback forwarder that adds a session's token for a command
 internal/config/     # ~/.onecli/config.json and the ONECLI_* variables
@@ -68,6 +71,7 @@ internal/update/     # self-update: releases, signature and checksum checks, the
   keys/              #   the release public keys (Ed25519 PEM) a release must be signed by
   updatetest/        #   a fake release server for tests
 internal/validate/   # checks at the boundary: ids, URLs, keys, control characters
+internal/e2e/        # tests of the real binary with the system's curl, against a stand-in API and gateway
 ```
 
 ## Releases
@@ -145,6 +149,11 @@ request body and nowhere else (`h.mustNotContain`). For updates,
 `h.releases()` gives the run a stand-in 3.5.0 binary and a fake release
 server (`internal/update/updatetest`); `detached(t)` records the background
 check instead of starting it.
+
+A package whose tests may touch the home folder runs them in a throwaway
+one: `testhome.Run` in its `TestMain`. A test that needs another home calls
+`testhome.Set`, never `t.Setenv("HOME", ...)`: Windows reads other variables.
+The same tests run on Windows in `windows-tests.yml`.
 
 ## Skills
 

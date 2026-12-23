@@ -12,6 +12,7 @@ import (
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/filelock"
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 )
 
 // ErrNotSignedIn is returned when no key is stored.
@@ -77,8 +78,12 @@ func NewStore(dir string) *Store {
 	return &Store{dir: dir, writeFile: filelock.WriteFile}
 }
 
+// Dir is the credentials folder the store is over.
+func (s *Store) Dir() string { return s.dir }
+
 // Default returns the store over this machine's credentials folder,
-// ~/.onecli/credentials (credentials-dev with ONECLI_ENV=dev).
+// ~/.onecli/credentials (credentials-dev with ONECLI_ENV=dev), or the
+// folder ONECLI_CREDENTIALS_DIR names.
 func Default() (*Store, error) {
 	dir, err := config.CredentialsDir()
 	if err != nil {
@@ -232,7 +237,7 @@ var signInFiles = []string{apiKeyFile, authKeyFile, deviceKeyFile, deviceFile, o
 func (s *Store) remove(names ...string) error {
 	var errs []error
 	for _, name := range names {
-		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ownerfs.Remove(filepath.Join(s.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("removing the %s file: %w", name, err))
 		}
 	}

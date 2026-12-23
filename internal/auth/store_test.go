@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 const (
@@ -61,10 +64,7 @@ func TestStoreSaveAndLoad(t *testing.T) {
 			}
 			// Every file is for its owner alone, the id included.
 			for _, name := range files(t, dir) {
-				info, err := os.Stat(filepath.Join(dir, name))
-				if err != nil || info.Mode().Perm() != 0o600 {
-					t.Errorf("%s: mode %v, %v", name, info.Mode().Perm(), err)
-				}
+				ownerfstest.CheckMode(t, filepath.Join(dir, name), 0o600)
 			}
 			got, host, err := store.Read()
 			if err != nil || got != tt.in || host != testAPI {
@@ -215,10 +215,7 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(SignIn{APIKey: testAPIKey}, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, path, 0o600)
 	if got := strings.Join(files(t, dir), " "); got != "api-host api-key" {
 		t.Fatalf("files left: %q", got)
 	}
@@ -230,10 +227,7 @@ func TestStoreMakesTheFolderPrivate(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 // A folder that was there with a looser mode is tightened.
@@ -245,9 +239,7 @@ func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 // A sign-in printed by mistake shows no key.
@@ -283,5 +275,47 @@ func TestStoreRemovesTheOlderIdentityFile(t *testing.T) {
 	}
 	if got := files(t, dir); len(got) != 0 {
 		t.Fatalf("after a sign-out, files = %q", got)
+	}
+}
+
+// A folder named in ONECLI_CREDENTIALS_DIR holds a sign-in of its own:
+// what is stored there is not the home folder's, and the other way round.
+// So an app signs in beside a person, and signing one out leaves the other.
+func TestDefaultStoreInANamedFolderIsAnotherSignIn(t *testing.T) {
+	testhome.Set(t, t.TempDir())
+	t.Setenv("ONECLI_ENV", "")
+	t.Setenv("ONECLI_CREDENTIALS_DIR", "")
+	person, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := person.Replace(SignIn{DeviceKey: testDeviceKey, DeviceID: "dev_1"}, testAPI); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("ONECLI_CREDENTIALS_DIR", filepath.Join(t.TempDir(), "my-app", "onecli"))
+	app, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, host, err := app.Read(); !errors.Is(err, ErrNotSignedIn) || !in.Empty() || host != "" {
+		t.Fatalf("the app's folder read %+v at %q, %v: want no sign-in", in, host, err)
+	}
+	const appKey = "oc_device_zzz999yyy888_APPSECRET"
+	if _, _, err := app.Replace(SignIn{DeviceKey: appKey, DeviceID: "dev_2"}, testAPI); err != nil {
+		t.Fatal(err)
+	}
+	// Signing the app out leaves the person's sign-in as it was.
+	if _, err := app.Remove(SignIn{DeviceKey: appKey, DeviceID: "dev_2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("ONECLI_CREDENTIALS_DIR", "")
+	again, err := Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, _, err := again.Read(); err != nil || in.DeviceKey != testDeviceKey || in.DeviceID != "dev_1" {
+		t.Fatalf("the home folder's sign-in reads %+v, %v: want it untouched", in, err)
 	}
 }

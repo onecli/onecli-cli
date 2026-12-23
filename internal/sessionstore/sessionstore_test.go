@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
 )
 
 const testPEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
@@ -47,13 +49,7 @@ func TestGetReusesAFreshSession(t *testing.T) {
 	if n.Load() != 1 {
 		t.Fatalf("started %d times, want 1", n.Load())
 	}
-	info, err := os.Stat(filepath.Join(st.dir, FileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v, want 0600", info.Mode().Perm())
-	}
+	ownerfstest.CheckMode(t, filepath.Join(st.dir, FileName), 0o600)
 }
 
 func TestGetStartsWhenNearExpiryOrExpired(t *testing.T) {
@@ -414,10 +410,7 @@ func TestTheFolderIsMadePrivate(t *testing.T) {
 	if _, err := st.Get(t.Context(), k, Options{}, starter(&n, session("vlt_1", time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 // Forget removes a vault's session whatever its token, with what was

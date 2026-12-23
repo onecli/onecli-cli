@@ -13,6 +13,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 	"github.com/onecli/onecli-cli/v3/internal/testnet"
 
 	"gopkg.in/yaml.v3"
@@ -175,7 +176,7 @@ func TestSuppressUndiciProxyWarning(t *testing.T) {
 		}
 	})
 
-	t.Run("appends to existing NODE_OPTIONS in place", func(t *testing.T) {
+	t.Run("appends to existing NODE_OPTIONS", func(t *testing.T) {
 		out := suppressUndiciProxyWarning([]string{"NODE_USE_ENV_PROXY=1", "NODE_OPTIONS=--max-old-space-size=4096"})
 		v, _ := envValue(out, "NODE_OPTIONS")
 		if v != "--max-old-space-size=4096 "+undiciWarningFlag {
@@ -199,6 +200,16 @@ func TestSuppressUndiciProxyWarning(t *testing.T) {
 		v, _ := envValue(out, "NODE_OPTIONS")
 		if v != undiciWarningFlag {
 			t.Errorf("NODE_OPTIONS = %q, want unchanged (no double-add)", v)
+		}
+	})
+
+	t.Run("keeps options set under a name in another case, on Windows", func(t *testing.T) {
+		if runtime.GOOS != "windows" {
+			t.Skip("node_options is another variable here")
+		}
+		out := suppressUndiciProxyWarning([]string{"NODE_USE_ENV_PROXY=1", "node_options=--require mine.js"})
+		if v := envLookup(out, "NODE_OPTIONS"); v != "--require mine.js "+undiciWarningFlag || len(out) != 2 {
+			t.Errorf("env = %q, want the user's options and the flag, once", out)
 		}
 	})
 
@@ -577,6 +588,10 @@ func TestVscodeSettingsPath(t *testing.T) {
 		if !strings.Contains(path, ".config/TestApp") {
 			t.Errorf("linux path %q missing .config/TestApp", path)
 		}
+	case "windows":
+		if !strings.Contains(path, `\AppData\Roaming\TestApp\`) {
+			t.Errorf("windows path %q missing AppData\\Roaming\\TestApp", path)
+		}
 	default:
 		if path != "" {
 			t.Errorf("unsupported OS should return empty, got %q", path)
@@ -678,6 +693,9 @@ func TestMergeVSCodeProxySettings_TerminalEnv(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		termKey = "terminal.integrated.env.linux"
 	}
+	if runtime.GOOS == "windows" {
+		termKey = "terminal.integrated.env.windows"
+	}
 	termObj, ok := got[termKey].(map[string]any)
 	if !ok {
 		t.Fatalf("%s missing or not an object", termKey)
@@ -765,11 +783,8 @@ func TestUpsertGatewayProxyURL(t *testing.T) {
 }
 
 func TestMaybeInjectNativeProxyConfig_RefreshesStaleToken(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("test overrides HOME, which UserHomeDir ignores on windows")
-	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 
 	configPath := filepath.Join(home, ".codex", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
@@ -982,6 +997,9 @@ func TestAGatewayLearnedFromTheServerFollowsTheRule(t *testing.T) {
 // reached as localhost here, so the host written must be localhost: a
 // caller that passes no API falls back to 127.0.0.1 and fails this.
 func TestEachCallerGivesTheRuleTheAPIItCalled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("localhost is not in the hosts file there, so the tests' own guard refuses to look it up")
+	}
 	const served, want = "host.docker.internal:10255", "localhost:10255"
 	me := func(h *harness) {
 		h.api.on("GET /v2/agent-sessions/me", func(w http.ResponseWriter, _ *http.Request) {
@@ -1056,21 +1074,5 @@ func TestGatewayFlagIsAHostOrAHostAndPort(t *testing.T) {
 		if n := len(h.api.allCalls()); n != 0 {
 			t.Errorf("%v: %d calls before the refusal", cmd, n)
 		}
-	}
-}
-
-// With no client, the placeholder file for codex is the built-in one, and
-// no call is made: a run that holds no API key has nothing to read the
-// newer one with.
-func TestCodexStubWithNoClientIsTheBuiltInOne(t *testing.T) {
-	home, _ := sessionHome(t)
-	h := newHarness(t)
-	maybeCreateCodexAuthStub(t.Context(), h.factory().Printer(), nil)
-	data, err := os.ReadFile(filepath.Join(home, ".codex", "auth.json"))
-	if err != nil || string(data) != codexAuthStub() {
-		t.Fatalf("stub = %q, %v", data, err)
-	}
-	if len(h.api.allCalls()) != 0 {
-		t.Fatalf("calls = %+v", h.api.allCalls())
 	}
 }

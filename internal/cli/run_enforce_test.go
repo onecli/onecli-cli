@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // ── enforceUpstream ─────────────────────────────────────────────────────
@@ -65,7 +68,11 @@ func TestParseForwarderArgs(t *testing.T) {
 // ── writeEnforceSettings ────────────────────────────────────────────────
 
 func TestWriteEnforceSettings(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	if runtime.GOOS == "windows" {
+		t.Skip("'onecli run' does not work on Windows yet, and the rules name Unix paths")
+	}
+	testhome.Set(t, t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "/elsewhere/claude")
 	path, err := writeEnforceSettings(61234)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -92,9 +99,30 @@ func TestWriteEnforceSettings(t *testing.T) {
 		t.Errorf("allowedDomains = %v (host policy belongs to the gateway)", got.Sandbox.Network.AllowedDomains)
 	}
 
+	if got.Sandbox.Network.SOCKSProxyPort != 61234 {
+		t.Errorf("socks port = %d: Claude Code opens a way out of its own", got.Sandbox.Network.SOCKSProxyPort)
+	}
+	want := []string{
+		"Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.onecli/credentials/**)", "Read(~/.onecli/credentials-dev/**)",
+		"Edit(//**/.claude/settings*.json)", "Edit(//**/.claude/hooks/**)", "Edit(//**/.claude/skills/**)",
+		"Edit(//**/.claude/commands/**)", "Edit(//**/.claude/agents/**)", "Edit(//**/.claude/dev-mods/**)",
+		"Edit(//elsewhere/claude/settings*.json)", "Edit(//elsewhere/claude/hooks/**)", "Edit(//elsewhere/claude/skills/**)",
+		"Edit(//elsewhere/claude/commands/**)", "Edit(//elsewhere/claude/agents/**)", "Edit(//elsewhere/claude/dev-mods/**)",
+	}
+	if !slices.Equal(got.Permissions.Deny, want) {
+		t.Errorf("deny = %q, want %q", got.Permissions.Deny, want)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if deny, err := claudeDenyRules(); err != nil || !slices.Equal(deny, want[:10]) {
+		t.Errorf("without CLAUDE_CONFIG_DIR, deny = %q, %v, want %q", deny, err, want[:10])
+	}
+
 	// Serialized keys must match Claude Code's schema exactly.
 	for _, key := range []string{`"sandbox"`, `"enabled"`, `"failIfUnavailable"`,
-		`"allowUnsandboxedCommands"`, `"httpProxyPort"`, `"allowedDomains"`} {
+		`"allowUnsandboxedCommands"`, `"httpProxyPort"`, `"socksProxyPort"`, `"allowedDomains"`,
+		`"permissions"`, `"deny"`,
+		// Written even though false: it overrides a person's own true.
+		`"disabled": false`} {
 		if !strings.Contains(string(data), key) {
 			t.Errorf("settings JSON missing key %s", key)
 		}
@@ -106,9 +134,21 @@ func TestWriteEnforceSettings(t *testing.T) {
 }
 
 func TestEnforceAgentArgs(t *testing.T) {
-	args := enforceAgentArgs("/home/u/.onecli/enforce-sandbox-settings.json")
-	if len(args) != 2 || args[0] != "--settings" {
-		t.Errorf("args = %v", args)
+	for _, tc := range []struct{ args, want []string }{
+		{[]string{"claude"}, []string{"claude", "--settings", "S"}},
+		{[]string{"claude", "-p", "hi"}, []string{"claude", "-p", "hi", "--settings", "S"}},
+		// The last --settings is the one Claude Code reads.
+		{[]string{"claude", "--settings", "mine"}, []string{"claude", "--settings", "mine", "--settings", "S"}},
+		// After a "--" it would be part of the prompt.
+		{[]string{"claude", "-p", "--", "hi", "--"}, []string{"claude", "-p", "--settings", "S", "--", "hi", "--"}},
+	} {
+		given := slices.Clone(tc.args)
+		if got := enforceAgentArgs(tc.args, "S"); !slices.Equal(got, tc.want) {
+			t.Errorf("enforceAgentArgs(%q) = %q, want %q", given, got, tc.want)
+		}
+		if !slices.Equal(tc.args, given) {
+			t.Errorf("the person's argv changed: %q, was %q", tc.args, given)
+		}
 	}
 }
 

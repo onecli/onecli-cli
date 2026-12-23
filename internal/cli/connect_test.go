@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -424,6 +425,9 @@ func TestAnAgentEnvWithNoTokenIsNoSession(t *testing.T) {
 // ---- disconnect ----
 
 func TestConnectRefusesASharedDirBeforeWritingTheCertificate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a mode does not share a folder on Windows: its access list does")
+	}
 	_, dir := sessionHome(t)
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -460,6 +464,9 @@ func TestGatewayPEMIgnoresACertificateInASharedDir(t *testing.T) {
 	got, err := f.gatewayPEM(t.Context(), client, dir)
 	if err != nil || string(got) != planted {
 		t.Fatalf("private dir: got %q, %v; want the local file", got, err)
+	}
+	if runtime.GOOS == "windows" {
+		return // a mode does not share a folder there: its access list does
 	}
 	// Shared dir: the file may be planted, so the server's is fetched.
 	if err := os.Chmod(dir, 0o777); err != nil {

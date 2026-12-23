@@ -93,6 +93,11 @@ func newConfigSetCmd(f *Factory) *cobra.Command {
 		Args:      exactArgs("<key>", "<value>"),
 		ValidArgs: configKeys,
 		RunE: func(_ *cobra.Command, args []string) error {
+			if args[0] == "vault" {
+				if err := checkOwnDefaultVault(); err != nil {
+					return err
+				}
+			}
 			if err := config.SetConfigValue(args[0], args[1]); err != nil {
 				return configFail(err, args[0])
 			}
