@@ -288,8 +288,9 @@ onecli disconnect                 # end the session when you are done
   those 3 minutes it fails with 403 `manual_approval_denied`,
   `reason: "expired"`, and the answer carries `url`, the approve link.
   Tell your person and give them the link first, and send the call again
-  when they are ready. Do not send it again before they know. Under
-  `onecli exec` they can approve the whole command on that page.
+  when they are ready. Do not send it again before they know. For a call
+  sent with the header under `onecli exec`, they can approve the whole
+  command on that page.
 - A kept answer holds up to 1 MiB. A read whose answer is over 1 MiB:
   ask your person to approve the command. Run the read's
   command again with `onecli exec -- <command>` and ask your person to

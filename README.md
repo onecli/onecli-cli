@@ -511,8 +511,9 @@ The person answers a held call while it waits. If nobody answers in those
 3 minutes it fails with 403 `manual_approval_denied`, `reason: "expired"`,
 and the answer carries `url`, the approve link. The agent tells its person
 and gives them the link first, and sends the call again when they are
-ready. Under `onecli exec` they can approve the whole command on that
-page. While the command runs, `exec` says each held call too:
+ready. For a call sent with the header under `onecli exec`, they can
+approve the whole command on that page. While the command runs, `exec`
+says each held call too:
 
 ```
 onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/uploads

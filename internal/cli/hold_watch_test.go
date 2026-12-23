@@ -1207,7 +1207,7 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"Such a call waits on its open connection instead, for up to 3 minutes,\n  only when there is no command to approve (it was not run with\n  `onecli exec`, or its command line is over 512 bytes), when it was sent\n  with the header `X-OneCLI-Keep: false`, for Postgres, and for a request\n  whose answer carries a secret (GitHub's secret scanning alerts): only\n  that one call can be approved, not its command.",
 		// Such a call is answered while it waits, and says where when nobody did.
 		"If nobody answers in\n  those 3 minutes it fails with 403 `manual_approval_denied`,\n  `reason: \"expired\"`, and the answer carries `url`, the approve link.",
-		"Tell your person and give them the link first, and send the call again\n  when they are ready. Do not send it again before they know. Under\n  `onecli exec` they can approve the whole command on that page.",
+		"Tell your person and give them the link first, and send the call again\n  when they are ready. Do not send it again before they know. For a call\n  sent with the header under `onecli exec`, they can approve the whole\n  command on that page.",
 		"A WebSocket never waits: one\n  that needs approval is refused.",
 		// An outcome that is not the service's answer is told once, and a
 		// larger answer has its own ways in.
