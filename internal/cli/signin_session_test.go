@@ -581,7 +581,7 @@ func TestExecSessionCallReachesTheGatewayWithTheToken(t *testing.T) {
 	if h.stdout.String() != "through-gateway" {
 		t.Fatalf("stdout %q", h.stdout)
 	}
-	if seen.Load() != localproxy.BasicAuth(gatewayUser, testRunToken) {
+	if _, token := saidToGateway(t, seen.Load()); token != testRunToken {
 		t.Fatalf("gateway saw %v", seen.Load())
 	}
 }
@@ -595,40 +595,31 @@ func TestExecSessionServiceIDReachesTheGatewayAsTheService(t *testing.T) {
 	if h.stdout.String() != "through-gateway" {
 		t.Fatalf("stdout %q", h.stdout)
 	}
-	if seen.Load() != localproxy.BasicAuth("service-svc_1", testRunToken) {
-		t.Fatalf("gateway saw %v", seen.Load())
+	said, token := saidToGateway(t, seen.Load())
+	if want := "curl -s http://example.com/x"; said.ServiceID != "svc_1" || said.Command != want || len(said.Run) != 22 || token != testRunToken {
+		t.Fatalf("the gateway was told %+v", said)
 	}
 
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_9", "--", "curl", "-s", "http://example.com/x")
 }
 
-// With --hold and a sign-in, the forwarder sends the session's token with
-// the hold word as the proxy user name, before the service's when
-// --service-id names one.
-func TestExecSessionHoldReachesTheGatewayAsAHold(t *testing.T) {
-	for user, flags := range map[string][]string{
-		"hold":               {"--hold"},
-		"hold.service-svc_1": {"--hold", "--service-id", "svc_1"},
-	} {
-		h, seen := stubGatewaySession(t)
-		h.ok(append(append([]string{"exec"}, flags...), "--", "curl", "-s", "http://example.com/x")...)
-		if h.stdout.String() != "through-gateway" {
-			t.Fatalf("%v: stdout %q", flags, h.stdout)
-		}
-		if seen.Load() != localproxy.BasicAuth(user, testRunToken) {
-			t.Fatalf("%v: gateway saw %v", flags, seen.Load())
-		}
+// With a sign-in, the forwarder sends the session's token with a proxy
+// user name that says the run and the command, and says neither for a
+// command line over 512 bytes.
+func TestExecSessionSaysTheRunAndTheCommand(t *testing.T) {
+	h, seen := stubGatewaySession(t)
+	h.ok("exec", "--", "curl", "-s", "-H", "Accept: text/plain", "http://example.com/x")
+	first, token := saidToGateway(t, seen.Load())
+	if want := "curl -s -H 'Accept: text/plain' http://example.com/x"; first.Command != want || len(first.Run) != 22 || first.ServiceID != "" || token != testRunToken {
+		t.Fatalf("the gateway was told %+v", first)
 	}
-}
-
-func TestExecSessionHoldDryRunSaysSo(t *testing.T) {
-	h, s := sessionHarness(t, sessionVaults)
-	h.ok("exec", "--dry-run", "--vault", "Production", "--hold", "--", "true")
-	if s.count() != 0 {
-		t.Fatal("a dry run started a session")
+	h.ok("exec", "--", "curl", "-s", "-H", "Accept: text/plain", "http://example.com/x")
+	if again, _ := saidToGateway(t, seen.Load()); again.Run == first.Run || again.Command != first.Command {
+		t.Fatalf("a second run said %+v after %+v", again, first)
 	}
-	if payload, _ := h.object()["payload"].(map[string]any); payload["hold"] != true {
-		t.Fatalf("payload %v", payload)
+	h.ok("exec", "--", "curl", "-s", "-H", "X-Long: "+strings.Repeat("a", sessionenv.MaxCommandBytes), "http://example.com/x")
+	if seen.Load() != localproxy.BasicAuth(gatewayUser, testRunToken) {
+		t.Fatal("a command line over 512 bytes was told to the gateway")
 	}
 }
 

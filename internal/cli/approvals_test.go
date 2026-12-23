@@ -277,6 +277,7 @@ func TestApprovalsWaitOutcomes(t *testing.T) {
 		{"expired", exitcode.CodeApprovalExpired, 11},
 		{"cancelled", exitcode.CodeApprovalCancelled, 12},
 		{"unknown", exitcode.CodeApprovalUnknown, 13},
+		{"command_approved", exitcode.CodeApprovalCommandApproved, 15},
 		{"a state of a newer API", exitcode.CodeError, 1},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
@@ -612,21 +613,4 @@ func sum(pauses []time.Duration) time.Duration {
 		total += d
 	}
 	return total
-}
-
-func TestShellWord(t *testing.T) {
-	for in, want := range map[string]string{
-		"team":         "team",
-		"vlt_1":        "vlt_1",
-		"My Vault":     "'My Vault'",
-		"it's":         `'it'\''s'`,
-		"$(id)":        "'$(id)'",
-		"":             "''",
-		"a;rm -rf /":   "'a;rm -rf /'",
-		"Ünïcode name": "'Ünïcode name'",
-	} {
-		if got := shellWord(in); got != want {
-			t.Errorf("shellWord(%q) = %s, want %s", in, got, want)
-		}
-	}
 }

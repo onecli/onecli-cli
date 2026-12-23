@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 const addrToken = "oc_agent_addr_TOKEN"
@@ -112,7 +114,7 @@ func addressClient(t *testing.T, g *addressGateway) *http.Client {
 
 func addressClientFor(t *testing.T, g *addressGateway, serviceID string) *http.Client {
 	t.Helper()
-	return addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{ServiceID: serviceID}})
+	return addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{Says: sessionenv.ProxyName{ServiceID: serviceID}}})
 }
 
 // addressClientWith is addressClientFor with the forwarder s, given its
@@ -359,31 +361,38 @@ func TestAddressFormKeepsTheCommandsOwnServiceHeader(t *testing.T) {
 	}
 }
 
-// A held command's requests each say X-OneCLI-Keep: false, whatever the
-// command sent itself. With no hold the command's own header goes on.
-func TestAddressFormSaysKeepFalseForAHeldCommand(t *testing.T) {
+// The forwarder says the run and the command of exec on each request,
+// the command as base64url with no padding, in place of what the command
+// sent under those names itself. With neither to say, the command's own
+// headers go on, and its own X-OneCLI-Keep goes on either way.
+func TestAddressFormSaysTheRunAndTheCommand(t *testing.T) {
+	const run, encoded = "AAAAAAAAAAAAAAAAAAAAAA", "ZWNobyA-Pz8_"
 	for _, tc := range []struct {
-		hold      bool
-		own, want string
+		says         sessionenv.ProxyName
+		run, command string
 	}{
-		{hold: true, want: "false"},
-		{hold: true, own: "true", want: "false"},
-		{own: "false", want: "false"},
-		{},
+		{says: sessionenv.ProxyName{Run: run, Command: "echo >???"}, run: run, command: encoded},
+		{says: sessionenv.ProxyName{ServiceID: "svc_1", Run: run, Command: "echo >???"}, run: run, command: encoded},
+		{says: sessionenv.ProxyName{ServiceID: "svc_1"}, run: "own-run", command: "b3du"},
+		{run: "own-run", command: "b3du"},
 	} {
 		g := newAddressGateway(t)
-		c := addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{Hold: tc.hold}})
+		c := addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{Says: tc.says}})
 		req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/models", nil)
-		if tc.own != "" {
-			req.Header.Set(KeepHeader, tc.own)
-		}
+		req.Header.Set(RunHeader, "own-run")
+		req.Header.Set(CommandHeader, "b3du")
+		req.Header.Set("X-OneCLI-Keep", "false")
 		resp, err := c.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = resp.Body.Close()
-		if got := g.last(t).header.Values(KeepHeader); strings.Join(got, ",") != tc.want {
-			t.Errorf("hold %v, the command's own %q: the gateway got %s %q, want %q", tc.hold, tc.own, KeepHeader, got, tc.want)
+		got := g.last(t).header
+		if r, c := got.Values(RunHeader), got.Values(CommandHeader); len(r) != 1 || r[0] != tc.run || len(c) != 1 || c[0] != tc.command {
+			t.Errorf("%+v: the gateway got %s %q and %s %q, want %q and %q", tc.says, RunHeader, r, CommandHeader, c, tc.run, tc.command)
+		}
+		if got.Get(ServiceIDHeader) != tc.says.ServiceID || got.Get("X-OneCLI-Keep") != "false" {
+			t.Errorf("%+v: the gateway got %v", tc.says, got)
 		}
 	}
 }

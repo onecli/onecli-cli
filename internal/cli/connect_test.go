@@ -778,7 +778,7 @@ func TestAGatewayNameWithAnUnderscoreIsWrittenAndReadBack(t *testing.T) {
 	t.Setenv(sessionenv.TokenVar, "")
 	h = newHarness(t)
 	h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)
-	if got := h.stdout.String(); got != "http://x:"+testToken+"@onecli_gateway:10255" {
+	if got := unnamed(t, h.stdout.String()); got != "http://x:"+testToken+"@onecli_gateway:10255" {
 		t.Fatalf("exec: the proxy is %q", strings.ReplaceAll(got, testToken, "<token>"))
 	}
 }

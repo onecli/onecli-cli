@@ -10,6 +10,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/spf13/cobra"
 )
 
@@ -56,28 +57,9 @@ func approvalCancelCommand(id, vault string) string { return approvalCommand("ca
 func approvalCommand(verb, id, vault string) string {
 	command := "onecli approvals " + verb + " " + id
 	if vault != "" {
-		command += " --vault " + shellWord(vault)
+		command += " --vault " + sessionenv.ShellWord(vault)
 	}
 	return command
-}
-
-// plainShellWordRE is a word every shell takes as it is.
-var plainShellWordRE = regexp.MustCompile(`^[A-Za-z0-9_./:@-]+$`)
-
-// shellWord is s as one word of a POSIX shell command line.
-func shellWord(s string) string {
-	if plainShellWordRE.MatchString(s) {
-		return s
-	}
-	quoted := []byte{'\''}
-	for i := range len(s) {
-		if s[i] == '\'' {
-			quoted = append(quoted, `'\''`...)
-			continue
-		}
-		quoted = append(quoted, s[i])
-	}
-	return string(append(quoted, '\''))
 }
 
 // approvalFail maps an error of the approval routes onto a CLI error. A
@@ -155,11 +137,30 @@ func newApprovalsCmd(f *Factory) *cobra.Command {
 		Long: `The calls of this agent session that need your person's approval.
 
 A call that needs approval is answered at once with 403 approval_pending:
-nothing is broken and nothing was sent. OneCLI kept the call. Give your
-person the answer's url and say what the call does. When they approve,
-OneCLI sends the kept call itself, once, and keeps the answer for you for
-15 minutes. Collect it with 'onecli approvals wait <approval_id>', or by
-sending the very same call again (run the same command again).
+nothing is broken and nothing was sent. OneCLI kept the call. Then:
+
+  1. Run the command with 'onecli exec -- <command>'.
+  2. It stops with approval_pending and a link. Give your person the
+     link. They approve the call, or the whole command.
+  3. When they approved, run the same command again. If it stops again,
+     repeat.
+
+Say to your person what the call does. When they approve the call, OneCLI
+sends the kept call itself, once, and keeps the answer for you for 15
+minutes. The same command run again gets it, and so does 'onecli
+approvals wait <approval_id>'.
+
+When they approve the whole command, nothing was sent. One approval of a
+command covers one run of it: its calls to that service go through
+without asking. Approved on a read, it covers reads only: the first
+change asks again. 15 minutes at most. Another run, or another command,
+asks again. Approved on a read, only that command's waiting reads end: a
+waiting change of the same command stays waiting for its own answer.
+
+For this, 'onecli exec' tells the gateway the command line
+with each call of the command, and your person sees it on the approve
+page. A command line longer than 512 bytes is not told: each of its calls
+is approved by itself.
 
 Do not send the call again in another form: a changed call is a new
 approval. To change it, cancel the old one first.
@@ -170,9 +171,35 @@ service answered with no error gets that same kept answer every time for
 those 15 minutes: 'onecli approvals cancel <approval_id>' drops it, so
 the read is asked for again.
 
-A command that makes several calls that need approval gets one call
-further each time you run it again. 'onecli exec --hold -- <command>'
-waits for your person on each of them, in one run.
+Every tool you have for a call that waits:
+
+  onecli approvals               list the calls that wait, and the approve
+                                 page
+  onecli approvals wait <id>     wait for a call's outcome, and print its
+                                 answer
+  onecli approvals cancel <id>   take a waiting call back, or drop a read's
+                                 kept answer
+  X-OneCLI-Replaces: <id>        a header of a new call: it takes the place
+                                 of the waiting call with this id
+  X-OneCLI-Keep: false           a header of a call: it is not kept, and
+                                 waits on its open connection for up to 3
+                                 minutes
+  onecli status                  prints the approve page as approve_url
+
+The states of a call, and what to do:
+
+  waiting            nobody answered yet. Give your person the link
+  sending            approved, and OneCLI is sending it. Wait for it
+  answered           sent, and its answer is kept. Run the same command
+                     again, or 'onecli approvals wait <id>'
+  command_approved   your person approved the whole command. Nothing was
+                     sent. Run the same command again
+  denied             nothing was sent. Do not send it again on your own
+  expired            nobody answered in 15 minutes. Nothing was sent. Run
+                     the command again when your person is there
+  cancelled          the call was taken back. Nothing was sent
+  unknown            approved and sent, and no answer came back. It may
+                     have run: check before you send it again
 
 Alone, 'onecli approvals' lists what waits, as 'onecli approvals list'
 does. Only a person approves or denies: no command here does.`,
@@ -313,6 +340,8 @@ The exit code says how the wait ended:
   13  unknown: approved and sent, and no answer came back. It may have
       run: check before sending it again
   14  still waiting when --timeout passed. Run it again
+  15  your person approved the whole command. Nothing was sent. Run the
+      same command again
 
 An agent's own limit on one command is often shorter than 15 minutes:
 give a shorter --timeout and run it again on exit 14.`,
@@ -484,6 +513,10 @@ func (o *approvalWaitOptions) outcome(call sessionapi.Approval, id string) error
 		return &cliError{code: exitcode.CodeApprovalUnknown, exit: exitcode.ApprovalUnknown,
 			msg:    "the call was approved and sent, and no answer came back: it may have run",
 			action: "check whether it took effect before sending it again"}
+	case sessionapi.StateCommandApproved:
+		return &cliError{code: exitcode.CodeApprovalCommandApproved, exit: exitcode.ApprovalCommandApproved,
+			msg:    "your person approved the whole command: nothing was sent",
+			action: "run the same command again"}
 	case sessionapi.StateWaiting, sessionapi.StateSending:
 		action := "run it again, it sends nothing: '" + approvalWaitCommand(id, o.Vault) + "'"
 		if link := approveLink(call.ApproveURL); link != "" && call.State == sessionapi.StateWaiting {

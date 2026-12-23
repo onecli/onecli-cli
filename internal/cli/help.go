@@ -207,6 +207,8 @@ call, 3 for a call this session does not have, and else with:
   13   approved and sent, and no answer came back: it may have run
        (APPROVAL_UNKNOWN)
   14   the call still waits when --timeout passed (APPROVAL_PENDING)
+  15   your person approved the whole command. Nothing was sent
+       (APPROVAL_COMMAND_APPROVED)
 
 Error codes, the "code" of a JSON error:
 
@@ -246,6 +248,10 @@ Error codes, the "code" of a JSON error:
                           again
   APPROVAL_PENDING        'approvals wait': still waiting when --timeout
                           passed. Run it again: it sends nothing
+  APPROVAL_COMMAND_APPROVED
+                          'approvals wait': your person approved the whole
+                          command. Nothing was sent. Run the same command
+                          again
   ERROR                   anything else
 `,
 	"environment": `Environment variables

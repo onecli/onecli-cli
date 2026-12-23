@@ -7,6 +7,9 @@ package sessionenv
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -48,10 +52,11 @@ const (
 	// ProxyUser is the proxy user name a session's token goes with. It
 	// names nothing: the token, sent as the password, says who calls.
 	ProxyUser = "x"
-	// holdWord and serviceWordPrefix are the words of a proxy user name
-	// that says something of its calls (see ProxyName).
-	holdWord          = "hold"
+	// The words of a proxy user name that says something of its calls
+	// (see ProxyName) start with these.
 	serviceWordPrefix = "service-"
+	runWordPrefix     = "run-"
+	commandWordPrefix = "cmd-"
 	// SetupCommand is the one line that sets a place up from the token and
 	// the API in its environment when onecli is not there: it fetches the
 	// API's connect script and runs it, which writes agent.env and the
@@ -71,6 +76,8 @@ var (
 	// serviceIDRE is a service id the gateway reads from a proxy user
 	// name: 1 to 128 letters, digits, underscores or hyphens.
 	serviceIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	// runIDRE is a run id the gateway reads the same way.
+	runIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 )
 
 // ValidServiceID reports whether id is a service id a ProxyName can
@@ -78,28 +85,31 @@ var (
 func ValidServiceID(id string) bool { return serviceIDRE.MatchString(id) }
 
 // ProxyName is what a proxy user name tells the gateway of every call
-// made with it. The gateway reads the name as words joined by ".":
-// "hold", "service-<id>", or "hold.service-<id>". The zero value says
-// nothing and is ProxyUser.
+// made with it. The gateway reads the name as words joined by ".", in
+// this order: "service-<id>", then "run-<id>" and "cmd-<text>" together.
+// The zero value says nothing and is ProxyUser.
 type ProxyName struct {
-	// Hold makes each call that needs approval wait on its open
-	// connection, as the X-OneCLI-Keep: false header does for one request.
-	Hold bool
 	// ServiceID names the service to use where more than one could serve
 	// a call, as the x-onecli-service-id header does for one request.
 	// Elsewhere the gateway ignores it. "" names none, and any other must
 	// pass ValidServiceID.
 	ServiceID string
+	// Run is the id of one run of a command (NewRunID), and Command its
+	// command line as a person would type it (CommandLine): the gateway
+	// shows the command to the person who approves, and tells one run of
+	// it from the next. Both are set or neither, and each must pass
+	// ValidRunID and ValidCommand.
+	Run, Command string
 }
 
-// String is the proxy user name: the hold word first, then the service's.
+// String is the proxy user name.
 func (n ProxyName) String() string {
 	var words []string
-	if n.Hold {
-		words = append(words, holdWord)
-	}
 	if n.ServiceID != "" {
 		words = append(words, serviceWordPrefix+n.ServiceID)
+	}
+	if n.Run != "" {
+		words = append(words, runWordPrefix+n.Run, commandWordPrefix+EncodeCommand(n.Command))
 	}
 	if len(words) == 0 {
 		return ProxyUser
@@ -110,15 +120,94 @@ func (n ProxyName) String() string {
 // ParseProxyName reads a name String makes that says something. It
 // reports false for ProxyUser and for any other name.
 func ParseProxyName(user string) (ProxyName, bool) {
-	if user == holdWord {
-		return ProxyName{Hold: true}, true
+	var name ProxyName
+	words := strings.Split(user, ".")
+	if id, ok := strings.CutPrefix(words[0], serviceWordPrefix); ok {
+		if !ValidServiceID(id) {
+			return ProxyName{}, false
+		}
+		name.ServiceID, words = id, words[1:]
 	}
-	rest, hold := strings.CutPrefix(user, holdWord+".")
-	id, ok := strings.CutPrefix(rest, serviceWordPrefix)
-	if !ok || !ValidServiceID(id) {
-		return ProxyName{}, false
+	switch len(words) {
+	case 0:
+		return name, true
+	case 2:
+		run, isRun := strings.CutPrefix(words[0], runWordPrefix)
+		encoded, isCommand := strings.CutPrefix(words[1], commandWordPrefix)
+		command, read := DecodeCommand(encoded)
+		if isRun && isCommand && read && ValidRunID(run) {
+			name.Run, name.Command = run, command
+			return name, true
+		}
 	}
-	return ProxyName{Hold: hold, ServiceID: id}, true
+	return ProxyName{}, false
+}
+
+// Inside is what a command that says n says when it runs inside one that
+// says outer: the outer run and command when there are any, and the outer
+// service unless n names one.
+func (n ProxyName) Inside(outer ProxyName) ProxyName {
+	said := ProxyName{ServiceID: cmp.Or(n.ServiceID, outer.ServiceID), Run: n.Run, Command: n.Command}
+	if outer.Run != "" {
+		said.Run, said.Command = outer.Run, outer.Command
+	}
+	return said
+}
+
+// MaxCommandBytes is the longest command line a ProxyName can carry.
+const MaxCommandBytes = 512
+
+// NewRunID makes the id of one run of a command: 16 random bytes.
+func NewRunID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+// ValidRunID reports whether run is a run id a ProxyName can carry.
+func ValidRunID(run string) bool { return runIDRE.MatchString(run) }
+
+// ValidCommand reports whether command is a command line a ProxyName can
+// carry: 1 to MaxCommandBytes bytes of UTF-8.
+func ValidCommand(command string) bool {
+	return command != "" && len(command) <= MaxCommandBytes && utf8.ValidString(command)
+}
+
+// EncodeCommand is command as a proxy user name and a header carry it.
+func EncodeCommand(command string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(command))
+}
+
+// DecodeCommand reads what EncodeCommand made. It reports false for
+// anything else, and for a command that does not pass ValidCommand.
+func DecodeCommand(encoded string) (string, bool) {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || !ValidCommand(string(b)) {
+		return "", false
+	}
+	return string(b), true
+}
+
+// CommandLine is argv as a person would type it: its arguments joined by
+// one space, each quoted only when a POSIX shell would not take it as it
+// is. It is text for a person to read, so it is the same on every system.
+func CommandLine(argv []string) string {
+	words := make([]string, len(argv))
+	for i, arg := range argv {
+		words[i] = ShellWord(arg)
+	}
+	return strings.Join(words, " ")
+}
+
+// plainShellWordRE is a word every shell takes as it is.
+var plainShellWordRE = regexp.MustCompile(`^[A-Za-z0-9_%+=,./:@-]+$`)
+
+// ShellWord is s as one word of a POSIX shell command line.
+func ShellWord(s string) string {
+	if plainShellWordRE.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // IsProxyName reports whether user is a name ParseProxyName reads.
@@ -255,7 +344,7 @@ var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRM
 func (s Settings) Pairs() [][2]string { return s.PairsAs(ProxyName{}) }
 
 // PairsAs is Pairs with the proxy URLs sent under name, for one command
-// that holds its calls or names a service. agent.env always holds Pairs.
+// that says something of its calls. agent.env always holds Pairs.
 func (s Settings) PairsAs(name ProxyName) [][2]string {
 	proxy := s.ProxyURL(name.String())
 	noProxy := s.NoProxy()

@@ -434,6 +434,7 @@ func TestSettled(t *testing.T) {
 	for state, want := range map[string]bool{
 		StateWaiting: false, StateSending: false,
 		StateAnswered: true, StateDenied: true, StateExpired: true, StateCancelled: true, StateUnknown: true,
+		StateCommandApproved: true,
 	} {
 		if Settled(state) != want {
 			t.Errorf("Settled(%q) = %v", state, !want)

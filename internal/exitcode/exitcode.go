@@ -25,6 +25,9 @@ const (
 	ApprovalUnknown = 13
 	// ApprovalPending: the wait's time ran out, and the call still waits.
 	ApprovalPending = 14
+	// ApprovalCommandApproved: the person approved the whole command, and
+	// the call was not sent: the command is run again.
+	ApprovalCommandApproved = 15
 )
 
 // String codes, the "code" of a JSON error.
@@ -62,4 +65,6 @@ const (
 	CodeApprovalCancelled = "APPROVAL_CANCELLED"
 	CodeApprovalUnknown   = "APPROVAL_UNKNOWN"
 	CodeApprovalPending   = "APPROVAL_PENDING"
+	// CodeApprovalCommandApproved goes with ApprovalCommandApproved.
+	CodeApprovalCommandApproved = "APPROVAL_COMMAND_APPROVED"
 )

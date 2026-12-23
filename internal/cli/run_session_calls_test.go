@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -430,7 +429,9 @@ func TestExecInsideARun(t *testing.T) {
 	t.Setenv(config.APIKeyVar, testKey)
 	h.ok("exec", "--", "env")
 	env := h.stdout.String()
-	if !strings.Contains(env, "HTTPS_PROXY="+run.proxyURL+"\n") || !strings.Contains(env, runSessionVar+"="+run.handle+"\n") {
+	// The proxy is the run's, under a user name that says the command.
+	proxy := envLookup(strings.Split(env, "\n"), "HTTPS_PROXY")
+	if !strings.HasSuffix(proxy, strings.TrimPrefix(run.proxyURL, "http://"+localproxy.Username)) || !strings.Contains(env, runSessionVar+"="+run.handle+"\n") {
 		t.Fatalf("the command's environment changed:\n%s", env)
 	}
 	if strings.Contains(env, testKey) || strings.Contains(env, testToken) || strings.Contains(env, testRunToken) {
@@ -440,57 +441,77 @@ func TestExecInsideARun(t *testing.T) {
 		t.Fatal("a session was started with the sign-in")
 	}
 
-	// --service-id names the service in the user name the forwarder gets.
-	h.ok("exec", "--service-id", "svc_2", "--", "env")
-	want := strings.Replace(run.proxyURL, "//onecli:", "//service-svc_2:", 1)
-	if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || (runtime.GOOS != "windows" && !strings.Contains(env, "http_proxy="+want+"\n")) {
-		t.Fatalf("proxy does not name the service:\n%s", env)
+	// What the command says of its calls changes only the user name the
+	// forwarder gets: the run and the command, and the service of
+	// --service-id.
+	said := func(args ...string) sessionenv.ProxyName {
+		t.Helper()
+		h.ok(append([]string{"exec"}, args...)...)
+		env := strings.Split(h.stdout.String(), "\n")
+		first := envLookup(env, "HTTPS_PROXY")
+		name, password := saidBy(t, first)
+		if _, runs := saidBy(t, run.proxyURL); password != runs {
+			t.Fatalf("%v: the proxy is not the run's", args)
+		}
+		for _, k := range proxyVarNames() {
+			if !slices.Contains(env, k+"="+first) {
+				t.Errorf("%v: child env lacks %s as HTTPS_PROXY has it", args, k)
+			}
+		}
+		return name
+	}
+	if name := said("--", "env"); name.Command != "env" || len(name.Run) != 22 || name.ServiceID != "" {
+		t.Fatalf("the command says %+v", name)
+	}
+	if name := said("--service-id", "svc_2", "--", "env"); name.Command != "env" || name.ServiceID != "svc_2" {
+		t.Fatalf("the command says %+v", name)
+	}
+	if name := said("--service-id", "svc_2", "--", "env", "A="+strings.Repeat("a", sessionenv.MaxCommandBytes)); name != (sessionenv.ProxyName{ServiceID: "svc_2"}) {
+		t.Fatalf("a command line over 512 bytes says %+v", name)
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_none", "--", "env")
 
-	// --hold names the hold the same way, before the service's.
-	for user, flags := range map[string][]string{
-		"hold":               {"--hold"},
-		"hold.service-svc_2": {"--hold", "--service-id", "svc_2"},
-	} {
-		h.ok(append(append([]string{"exec"}, flags...), "--", "env")...)
-		want := strings.Replace(run.proxyURL, "//onecli:", "//"+user+":", 1)
-		if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || (runtime.GOOS != "windows" && !strings.Contains(env, "http_proxy="+want+"\n")) {
-			t.Fatalf("%v: proxy does not say %s:\n%s", flags, user, env)
-		}
-	}
 	t.Run("inside a command that already says something", func(t *testing.T) {
+		outerRun := sessionenv.ProxyName{Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+		withService := sessionenv.ProxyName{ServiceID: "svc_1", Run: outerRun.Run, Command: outerRun.Command}
 		for _, tc := range []struct {
-			outer string
+			outer sessionenv.ProxyName
 			flags []string
-			want  string
+			want  sessionenv.ProxyName
 		}{
-			{outer: "hold", flags: []string{"--service-id", "svc_2"}, want: "hold.service-svc_2"},
-			{outer: "service-svc_1", flags: []string{"--hold"}, want: "hold.service-svc_1"},
-			{outer: "hold.service-svc_1", flags: []string{"--service-id", "svc_2"}, want: "hold.service-svc_2"},
-			{outer: "hold", want: "hold"},
+			{outer: outerRun, want: outerRun},
+			{outer: outerRun, flags: []string{"--service-id", "svc_2"},
+				want: sessionenv.ProxyName{ServiceID: "svc_2", Run: outerRun.Run, Command: outerRun.Command}},
+			{outer: withService, want: withService},
+			{outer: withService, flags: []string{"--service-id", "svc_2"},
+				want: sessionenv.ProxyName{ServiceID: "svc_2", Run: outerRun.Run, Command: outerRun.Command}},
 		} {
-			for _, kv := range sessionenv.ProxyPairs(strings.Replace(run.proxyURL, "//onecli:", "//"+tc.outer+":", 1), "localhost,127.0.0.1") {
+			for _, kv := range sessionenv.ProxyPairs(strings.Replace(run.proxyURL, "//onecli:", "//"+tc.outer.String()+":", 1), "localhost,127.0.0.1") {
 				t.Setenv(kv[0], kv[1])
 			}
-			h.ok(append(append([]string{"exec"}, tc.flags...), "--", "env")...)
-			want := strings.Replace(run.proxyURL, "//onecli:", "//"+tc.want+":", 1)
-			if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") {
-				t.Errorf("inside %s with %v: proxy does not say %s:\n%s", tc.outer, tc.flags, tc.want, env)
+			if got := said(append(tc.flags, "--", "env")...); got != tc.want {
+				t.Errorf("inside %+v with %v the command says %+v, want %+v", tc.outer, tc.flags, got, tc.want)
 			}
+		}
+		// An outer service alone: the run and the command are this exec's.
+		for _, kv := range sessionenv.ProxyPairs(strings.Replace(run.proxyURL, "//onecli:", "//service-svc_1:", 1), "localhost,127.0.0.1") {
+			t.Setenv(kv[0], kv[1])
+		}
+		if got := said("--", "env"); got.ServiceID != "svc_1" || got.Command != "env" || len(got.Run) != 22 {
+			t.Errorf("inside a service the command says %+v", got)
 		}
 	})
 	t.Run("a proxy that is not the run's", func(t *testing.T) {
 		t.Setenv("HTTPS_PROXY", "http://corp-proxy:3128")
-		for flag, flags := range map[string][]string{
-			"--service-id":             {"--service-id", "svc_2"},
-			"--hold":                   {"--hold"},
-			"--hold with --service-id": {"--hold", "--service-id", "svc_2"},
-		} {
-			e := h.fails(exitcode.CodeValidation, exitcode.Error, append(append([]string{"exec"}, flags...), "--", "env")...)
-			if want := flag + " needs the proxy settings onecli run made, and HTTPS_PROXY is not one of them"; e.Error != want {
-				t.Errorf("error %q, want %q", e.Error, want)
-			}
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, "exec", "--service-id", "svc_2", "--", "env")
+		if want := "--service-id needs the proxy settings onecli run made, and HTTPS_PROXY is not one of them"; e.Error != want {
+			t.Errorf("error %q, want %q", e.Error, want)
+		}
+		// With no service to name the command runs as it is: nothing is
+		// said, and nothing is refused.
+		h.ok("exec", "--", "env")
+		if env := strings.Split(h.stdout.String(), "\n"); envLookup(env, "HTTPS_PROXY") != "http://corp-proxy:3128" {
+			t.Errorf("the proxy of the command changed: %q", envLookup(env, "HTTPS_PROXY"))
 		}
 	})
 
@@ -642,7 +663,7 @@ func TestTheAgentsOwnCommandsInsideAnEnforcedRun(t *testing.T) {
 }
 
 // The run's forwarder passes on its own user name and one that names a
-// hold, a service or both, and no other: a command cannot make up a user
+// service, a run with its command, or all three, and no other: a command cannot make up a user
 // name for the gateway.
 func TestTheRunsForwarderTakesOnlyItsOwnUsersNames(t *testing.T) {
 	_, run := startTestRun(t, nil)
@@ -652,18 +673,18 @@ func TestTheRunsForwarderTakesOnlyItsOwnUsersNames(t *testing.T) {
 	}
 	password, _ := u.User.Password()
 	for user, refused := range map[string]bool{
-		localproxy.Username:  false,
-		"service-svc_1":      false,
-		"hold":               false,
-		"hold.service-svc_1": false,
-		"someone":            true,
-		"service-":           true,
-		"service-svc 1":      true,
-		"hold.":              true,
-		"hold.someone":       true,
-		"service-svc_1.hold": true,
-		"open":               true,
-		sessionenv.ProxyUser: true,
+		localproxy.Username: false,
+		"service-svc_1":     false,
+		"run-AAAAAAAAAAAAAAAAAAAAAA.cmd-Z2ggcHIgbGlzdA":               false,
+		"service-svc_1.run-AAAAAAAAAAAAAAAAAAAAAA.cmd-Z2ggcHIgbGlzdA": false,
+		"run-AAAAAAAAAAAAAAAAAAAAAA":                                  true,
+		"cmd-Z2ggcHIgbGlzdA":                                          true,
+		"someone":                                                     true,
+		"service-":                                                    true,
+		"service-svc 1":                                               true,
+		"service-svc_1.someone":                                       true,
+		"open":                                                        true,
+		sessionenv.ProxyUser:                                          true,
 	} {
 		conn, err := net.Dial("tcp", u.Host)
 		if err != nil {

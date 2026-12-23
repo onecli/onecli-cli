@@ -207,7 +207,7 @@ func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
 	h := newHarness(t)
 	f := h.factory()
 	began := time.Now()
-	f.watchHolds(ask, f.Streams.Err, vault, nil)(true)
+	f.watchHolds(ask, f.Streams.Err, vault, false, nil)(true)
 	if took := time.Since(began); took > holdTestWait {
 		t.Fatalf("the end of the command took %v", took)
 	}
@@ -218,6 +218,11 @@ func endsFast(t *testing.T, ask heldAsk, vault string) *harness {
 const (
 	keptWaitsLine = "onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds" +
 		". Once they approve, get its answer: onecli approvals wait " + testApprovalID + "\n"
+	// keptCommandLine is keptWaitsLine for a command whose person can
+	// approve the whole command.
+	keptCommandLine = "onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds" +
+		". They can approve the call or the whole command. Once they did, run the same command again." +
+		" For this call's answer alone: onecli approvals wait " + testApprovalID + "\n"
 	keptSendingLine = "onecli: your person approved a call, and OneCLI is sending it: POST api.example.com/v1/refunds" +
 		". Get its answer: onecli approvals wait " + testApprovalID + "\n"
 )
@@ -250,7 +255,7 @@ func TestHoldWatchSaysNoHeldCallOnceTheCommandEnded(t *testing.T) {
 	}
 	// With no way to ask there is no watcher at all.
 	f := h.factory()
-	f.watchHolds(nil, f.Streams.Err, "", nil)(true)
+	f.watchHolds(nil, f.Streams.Err, "", false, nil)(true)
 }
 
 // The ask made when the command ended is made only with a reason to think
@@ -293,7 +298,7 @@ func TestHoldWatchAsksAtTheEndOnlyWithAReason(t *testing.T) {
 			api := newHoldAPI(t, holding(keptRefund))
 			h := newHarness(t)
 			f := h.factory()
-			f.watchHolds(api.ask, f.Streams.Err, "", tc.seen())(tc.failed)
+			f.watchHolds(api.ask, f.Streams.Err, "", false, tc.seen())(tc.failed)
 			want := ""
 			if tc.asks > 0 {
 				want = keptWaitsLine + heldLinkLine
@@ -362,7 +367,7 @@ func TestHoldWatchLastAskMayFail(t *testing.T) {
 	h := newHarness(t)
 	f := h.factory()
 	began := time.Now()
-	f.watchHolds(slow, f.Streams.Err, "", nil)(true)
+	f.watchHolds(slow, f.Streams.Err, "", false, nil)(true)
 	if took := time.Since(began); took > holdTestWait/2 || h.stderr.Len() != 0 {
 		t.Fatalf("an API that does not answer kept exec for %v, stderr %q", took, h.stderr)
 	}
@@ -407,7 +412,7 @@ func TestHoldWatchStopDoesNotWaitForAStuckStderr(t *testing.T) {
 	api := newHoldAPI(t, holding(heldRefund))
 	stuck := &stuckWriter{began: make(chan struct{}), free: make(chan struct{})}
 	t.Cleanup(func() { close(stuck.free) })
-	stop := newHarness(t).factory().watchHolds(api.ask, stuck, "", nil)
+	stop := newHarness(t).factory().watchHolds(api.ask, stuck, "", false, nil)
 	select {
 	case <-stuck.began:
 	case <-time.After(holdTestWait):
@@ -598,7 +603,7 @@ func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
 		}
 	})
 	t.Run("calls that name nothing", func(t *testing.T) {
-		if got := (waitingNote{n: 2}).line(""); got != "onecli: the gateway holds 2 calls for your person's approval" {
+		if got := (waitingNote{n: 2}).line("", false); got != "onecli: the gateway holds 2 calls for your person's approval" {
 			t.Fatalf("line %q", got)
 		}
 	})
@@ -757,7 +762,7 @@ func TestHeldLineCannotBeBroken(t *testing.T) {
 		{"only control characters", sessionapi.WaitingCall{Method: "\n", Host: "\r\n", Path: "\x1b"}, head},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := waitingNote{what: heldWhat(tc.call), n: 1}.line("")
+			got := waitingNote{what: heldWhat(tc.call), n: 1}.line("", false)
 			if got != tc.want {
 				t.Fatalf("line %q\nwant %q", got, tc.want)
 			}
@@ -856,20 +861,11 @@ func holdingAPI(t *testing.T, h *harness) (seen string) {
 var waitsFor = []string{"sh", "-c", `echo out; n=0; while [ ! -e "$1" ] && [ "$n" -lt 1000 ]; do sleep 0.01; n=$((n + 1)); done; exit 7`, "sh"}
 
 // While its command runs, exec says the call the gateway holds and the
-// link of the page, in each of its three ways, and the same with --hold,
-// which makes the gateway hold every call that needs approval. It opens
-// nothing. The command's stdout and exit code are its own.
+// link of the page, in each of its three ways. It opens nothing. The
+// command's stdout and exit code are its own.
 func TestExecSaysAHeldCallAndTheLink(t *testing.T) {
-	for name, hold := range map[string][]string{"a call that cannot be kept": nil, "with --hold": {"--hold"}} {
-		t.Run(name, func(t *testing.T) { execSaysAHeldCall(t, hold) })
-	}
-}
-
-// execSaysAHeldCall is TestExecSaysAHeldCallAndTheLink for an exec
-// with flags.
-func execSaysAHeldCall(t *testing.T, flags []string) {
 	command := func(seen string, args ...string) []string {
-		return slices.Concat([]string{"exec"}, flags, args, []string{"--"}, waitsFor, []string{seen})
+		return slices.Concat([]string{"exec"}, args, []string{"--"}, waitsFor, []string{seen})
 	}
 	check := func(t *testing.T, h *harness, code int, token, door, before string) {
 		t.Helper()
@@ -923,6 +919,23 @@ func execSaysAHeldCall(t *testing.T, flags []string) {
 	})
 }
 
+// A command line over 512 bytes is not told to the gateway, so its person
+// cannot approve the whole command, and the line does not say they can.
+func TestExecSaysNoCommandToApproveForALongCommandLine(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	shortHoldTimes(t)
+	holdWatchTimes.First = time.Hour
+	waitingRows(h, keptRow)
+	if code := h.run("exec", "--no-ca", "--", "sh", "-c", "exit 22", strings.Repeat("a", sessionenv.MaxCommandBytes)); code != 22 {
+		t.Fatalf("exit %d: %s", code, h.stderr)
+	}
+	if got := h.stderr.String(); got != keptWaitsLine+heldLinkLine {
+		t.Fatalf("stderr:\n%s", got)
+	}
+}
+
 // exec says the call OneCLI kept for a command that failed, in each of
 // its ways with no forwarder that reads answers: the id in the command
 // that collects its answer, and the page. A command that exits 0 costs no
@@ -962,7 +975,7 @@ func TestExecSaysAKeptCallAfterACommandThatFailed(t *testing.T) {
 				}
 				want := before
 				if tc.asks > 0 {
-					want += keptWaitsLine + heldLinkLine
+					want += keptCommandLine + heldLinkLine
 				}
 				if h.stdout.String() != "out\n" || h.stderr.String() != want || len(h.opened) != 0 {
 					t.Fatalf("stdout %q\nstderr:\n%s\nopened %q", h.stdout, h.stderr, h.opened)
@@ -1008,7 +1021,7 @@ func TestExecInTheAddressFormAsksOnlyAfterACallThatNeedsApproval(t *testing.T) {
 		name, path, stderr string
 		asks               int
 	}{
-		{"a call that needs approval", "/v1/refunds", addressFormNote + "\n" + keptWaitsLine + heldLinkLine, 1},
+		{"a call that needs approval", "/v1/refunds", addressFormNote + "\n" + keptCommandLine + heldLinkLine, 1},
 		{"calls the gateway let through", "/v1/items; exit 22", addressFormNote + "\n", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1127,25 +1140,28 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"Send a call that may need approval with\n  `onecli exec`: onecli then says each call that waits on stderr, with\n  that link and the `onecli approvals wait` command to run. It looks",
 		"Before a\n  call you know will need approval, still tell them in one line what it\n  does.",
 		"It looks\n  after a command that exits non-zero. Where exec sends the calls to the\n  gateway's address it reads every answer itself, so there it looks after\n  an answer that said a call waits, whatever the exit code, and not\n  otherwise. Anywhere else it does not look after a command that exits 0,\n  and if a service answered 403 `approval_pending` anyway,\n  `onecli approvals` lists what waits.",
-		"onecli opens no page: show\n  them the link, as a bare URL on its own line",
+		"onecli opens no page, and you open none: give\n  them the link, as a bare URL on its own line. When another",
 		"A message in the chat is never an approval.",
 		// What agents are told about a kept call, point by point.
 		"`approval_pending` (403) means the call needs your person's approval.\n  Nothing is broken and nothing was sent yet: OneCLI kept the call",
-		"Give your person the `url`, as a bare URL on its own line, and say\n     in one line what the call does.",
-		"Run `onecli approvals wait <approval_id>`.",
-		"Or send the very same call again once they have approved, by running\n     the same command again: it gets the answer. Sent before that, it\n     answers `approval_pending` again at once, with the same id, so never\n     send it in a loop to wait. Do one or the other, not both.",
-		"a changed call is a new approval. To change it, cancel the old one\n     first with `onecli approvals cancel <approval_id>`, or send the new\n     call with the header `X-OneCLI-Replaces: <approval_id>`.",
+		"Give your person the\n     link, as a bare URL on its own line, and say in one line what the\n     command does.",
+		"so does `onecli approvals wait <approval_id>`, which waits\n  for your person and prints the service's answer on stdout. Do one or\n  the other, not both.",
+		"Run before they approved, the command answers\n  `approval_pending` again at once, with the same id, so never run it in\n  a loop to wait.",
+		"a\n  changed call is a new approval. To change it, cancel the old one first\n  with `onecli approvals cancel <approval_id>`, or send the new call with\n  the header `X-OneCLI-Replaces: <approval_id>`.",
 		"13 (`APPROVAL_UNKNOWN`): it was sent and no\n  answer came back, so it may have run: check before sending it again.",
 		"Lost the id? `onecli approvals` lists the calls of your session that\n  wait",
 		"Many writes at once: still send them in parallel, with the\n  `X-OneCLI-Batch` headers. Each answers `approval_pending` with its own\n  id. Once all of them are sent, wait on each.",
 		// What cannot be kept, as the served skill lists it. A WebSocket is
 		// not one of them: it is refused.
-		"A few calls cannot be kept: a body over 1 MiB, git, a call to a model\n  provider, a call whose answer carries a secret, and Postgres.",
-		"A WebSocket never\n  waits: one that needs approval is refused.",
+		"A few calls cannot be kept: a body over 1 MiB, git, a call to a model\n  provider, a call whose answer carries a secret, Postgres, and a call\n  sent with the header `X-OneCLI-Keep: false`.",
+		// Such a call is answered while it waits, and says where when nobody did.
+		"If nobody answers in\n  those 3 minutes it fails with 403 `manual_approval_denied`,\n  `reason: \"expired\"`, and the answer carries `url`, the approve link.",
+		"Tell your person and give them the link first, and send the call again\n  when they are ready. Do not send it again before they know. Under\n  `onecli exec` they can approve the whole command on that page.",
+		"A WebSocket never waits: one that\n  needs approval is refused.",
 		// An outcome that is not the service's answer is told once, and a
 		// larger answer has its own ways in.
 		"The same call sent again is told the same outcomes as answers, once\n  each: after that it is a new call and a new approval.",
-		"To read a larger one, send the call\n  with the header `X-OneCLI-Keep: false`, or run its command under\n  `onecli exec --hold`: it is not kept, it waits on its open connection\n  the same way, and its answer comes back whole.",
+		"To read a larger one, run the read's\n  command again with `onecli exec -- <command>` and ask your person to\n  approve the whole command: its calls then go straight to the service,\n  and the answer comes to you whole. Or send the read with the header\n  `X-OneCLI-Keep: false`: it is not kept, it waits on its open connection\n  the same way, and its answer comes back whole.",
 		// An organization's kept calls have a size limit, and nothing fails at it.
 		"Your organization's kept calls also share one size limit. Past it, a\n  call waits on its open connection the same way, and an answer is kept\n  without its body (`approval_answer_too_large`).",
 		"`too_many_pending_approvals` (429) means 50 calls of your session\n  already wait for approval, so this one was not kept and not sent.",
@@ -1156,10 +1172,12 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 	}
 	h := newHarness(t)
 	h.ok("exec", "--help")
-	for _, want := range []string{"says on stderr each kept call of this session\nthat waits", "'onecli approvals wait <id>'",
+	for _, want := range []string{"says on stderr each kept call of this\nsession that waits", "'onecli approvals wait <id>'",
 		"says on stderr each call the\ngateway holds", "It looks after a command that exits non-zero.",
 		"there it looks\nafter an answer that said a call waits, whatever the exit code", "Anywhere else a command that exits 0 costs no call",
-		"'onecli approvals' lists what waits", "onecli prints the link of the page where your person answers. It opens\nnothing: give the link to your person."} {
+		"'onecli approvals' lists what waits",
+		"If nobody answers it fails with 403\nmanual_approval_denied, reason \"expired\", and the answer carries url, the\napprove link.",
+		"onecli prints the link of the page where your person answers. It opens\nnothing: give the link to your person."} {
 		if !strings.Contains(h.stdout.String(), want) {
 			t.Errorf("exec --help is missing %q", want)
 		}

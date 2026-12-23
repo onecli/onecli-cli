@@ -2,15 +2,18 @@ package cli
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
@@ -38,8 +41,10 @@ func TestExecSetsTheProxyForTheCommandOnly(t *testing.T) {
 	if strings.Contains(env, config.APIKeyVar) || strings.Contains(env, testKey) {
 		t.Error("the command got the person's key")
 	}
+	if got := unnamed(t, envLookup(strings.Split(env, "\n"), "HTTPS_PROXY")); got != "http://x:"+testToken+"@gw.example.com:10255" {
+		t.Errorf("the command's proxy is not the gateway's")
+	}
 	for _, want := range []string{
-		"HTTPS_PROXY=http://x:" + testToken + "@gw.example.com:10255",
 		"SSL_CERT_FILE=", "NODE_EXTRA_CA_CERTS=", "ONECLI_AGENT_TOKEN=" + testToken,
 	} {
 		if !strings.Contains(env, want) {
@@ -111,6 +116,69 @@ func proxyVarNames() []string {
 
 // ---- exec --service-id ----
 
+// saidBy is what the user name of a proxy URL says, and its password.
+func saidBy(t *testing.T, proxyURL string) (sessionenv.ProxyName, string) {
+	t.Helper()
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.User == nil {
+		t.Fatalf("%q is not a proxy URL with a user name", proxyURL)
+	}
+	name, _ := sessionenv.ParseProxyName(u.User.Username())
+	password, _ := u.User.Password()
+	return name, password
+}
+
+// unnamed is proxyURL with the plain user name in place of one that says
+// something of a command's calls: the proxy as agent.env holds it.
+func unnamed(t *testing.T, proxyURL string) string {
+	t.Helper()
+	u, err := url.Parse(proxyURL)
+	if err != nil || u.User == nil {
+		t.Fatalf("%q is not a proxy URL with a user name", proxyURL)
+	}
+	if !sessionenv.IsProxyName(u.User.Username()) {
+		return proxyURL
+	}
+	password, _ := u.User.Password()
+	u.User = url.UserPassword(sessionenv.ProxyUser, password)
+	return u.String()
+}
+
+// saidToGateway is what the user name of a Proxy-Authorization the
+// gateway got says, and its password.
+func saidToGateway(t *testing.T, auth any) (sessionenv.ProxyName, string) {
+	t.Helper()
+	raw, _ := auth.(string)
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(raw, "Basic "))
+	user, password, ok := strings.Cut(string(decoded), ":")
+	if err != nil || !ok {
+		t.Fatalf("the gateway got Proxy-Authorization %q", raw)
+	}
+	name, _ := sessionenv.ParseProxyName(user)
+	return name, password
+}
+
+// execSays runs `onecli exec --no-ca <args>` with a session's token, for
+// a command that prints its environment, and returns what its proxy
+// variables say: every one the same, with the token, at the gateway.
+func execSays(t *testing.T, args ...string) sessionenv.ProxyName {
+	t.Helper()
+	h := newHarness(t)
+	h.ok(append([]string{"exec", "--no-ca"}, args...)...)
+	env := strings.Split(h.stdout.String(), "\n")
+	first := envLookup(env, "HTTPS_PROXY")
+	name, token := saidBy(t, first)
+	if token != testToken || !strings.HasSuffix(first, "@gw.example.com:10255") {
+		t.Fatalf("%v: the proxy is %q", args, strings.ReplaceAll(first, testToken, "<token>"))
+	}
+	for _, k := range proxyVarNames() {
+		if !slices.Contains(env, k+"="+first) {
+			t.Errorf("%v: child env lacks %s as HTTPS_PROXY has it", args, k)
+		}
+	}
+	return name
+}
+
 // The proxy variables of a command run with --service-id: every one
 // carries the service's proxy user name, so every call the command makes
 // names the service.
@@ -119,67 +187,86 @@ func TestExecServiceIDNamesTheServiceForEveryCall(t *testing.T) {
 	t.Setenv(sessionenv.TokenVar, testToken)
 	h := newHarness(t)
 	h.ok("exec", "--no-ca", "--service-id", "svc_2", "--", "env")
-	env := strings.Split(h.stdout.String(), "\n")
-	for _, k := range proxyVarNames() {
-		want := k + "=http://service-svc_2:" + testToken + "@gw.example.com:10255"
-		if !slices.Contains(env, want) {
-			t.Errorf("child env lacks %q", want)
-		}
+	if said, _ := saidBy(t, envLookup(strings.Split(h.stdout.String(), "\n"), "HTTPS_PROXY")); said.ServiceID != "svc_2" {
+		t.Errorf("the proxy names the service %q", said.ServiceID)
 	}
 	if len(h.api.callsTo("GET /v2/agent-sessions/me/services")) == 0 {
 		t.Fatal("the service was not looked for among the session's services")
 	}
 }
 
-// ---- exec --hold ----
+// ---- the run and the command ----
 
-// The proxy variables of a command run with --hold: every one carries the
-// hold word, before the service's when --service-id names one, so the
-// gateway holds every call the command makes.
-func TestExecHoldNamesHoldForEveryCall(t *testing.T) {
-	for user, flags := range map[string][]string{
-		"hold":               {"--hold"},
-		"hold.service-svc_2": {"--hold", "--service-id", "svc_2"},
-	} {
-		sessionHome(t)
-		t.Setenv(sessionenv.TokenVar, testToken)
-		h := newHarness(t)
-		h.ok(append(append([]string{"exec", "--no-ca"}, flags...), "--", "env")...)
-		env := strings.Split(h.stdout.String(), "\n")
-		for _, k := range proxyVarNames() {
-			want := k + "=http://" + user + ":" + testToken + "@gw.example.com:10255"
-			if !slices.Contains(env, want) {
-				t.Errorf("%v: child env lacks %q", flags, want)
-			}
-		}
+// Every call of a command says a run id, new for each run, and the
+// command line as a person would type it, with the service's word first
+// when --service-id names one.
+func TestExecSaysTheRunAndTheCommandForEveryCall(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	first := execSays(t, "--", "env")
+	if first.Command != "env" || len(first.Run) != 22 || first.ServiceID != "" {
+		t.Fatalf("the command says %+v", first)
+	}
+	if again := execSays(t, "--", "env"); again.Run == first.Run || again.Command != "env" {
+		t.Errorf("a second run says %+v after %+v", again, first)
+	}
+	quoted := execSays(t, "--service-id", "svc_2", "--", "env", "A=it's a b", "B=")
+	if want := `env 'A=it'\''s a b' B=`; quoted.Command != want || quoted.ServiceID != "svc_2" || !sessionenv.ValidRunID(quoted.Run) {
+		t.Errorf("the command says %+v, want the command %s", quoted, want)
 	}
 }
 
-// A dry run says when the command's calls would be held, and only then.
-func TestExecHoldDryRun(t *testing.T) {
+// A command line over 512 bytes is not said, and its run is not either:
+// the calls say the service alone, or nothing.
+func TestExecSaysNeitherForACommandLineOver512Bytes(t *testing.T) {
 	sessionHome(t)
 	t.Setenv(sessionenv.TokenVar, testToken)
-	for _, tc := range []struct {
-		flags   []string
-		hold    any
-		service any
-	}{
-		{flags: nil},
-		{flags: []string{"--hold"}, hold: true},
-		{flags: []string{"--hold", "--service-id", "svc_2"}, hold: true, service: "svc_2"},
-	} {
-		h := newHarness(t)
-		h.ok(append(append([]string{"exec", "--dry-run"}, tc.flags...), "--", "true")...)
-		payload, _ := h.object()["payload"].(map[string]any)
-		if payload["hold"] != tc.hold || payload["service_id"] != tc.service {
-			t.Errorf("%v: payload %v", tc.flags, payload)
-		}
+	fits := "A=" + strings.Repeat("a", sessionenv.MaxCommandBytes-len("env A="))
+	if said := execSays(t, "--", "env", fits); said.Command != "env "+fits || said.Run == "" {
+		t.Errorf("a command line of 512 bytes says a command of %d bytes", len(said.Command))
 	}
+	if said := execSays(t, "--", "env", fits+"a"); said != (sessionenv.ProxyName{}) {
+		t.Errorf("a command line of 513 bytes says a command of %d bytes", len(said.Command))
+	}
+	if said := execSays(t, "--service-id", "svc_2", "--", "env", fits+"a"); said != (sessionenv.ProxyName{ServiceID: "svc_2"}) {
+		t.Errorf("a command line of 513 bytes says the service %q and a command of %d bytes", said.ServiceID, len(said.Command))
+	}
+	// Bytes, not characters.
+	if said := execSays(t, "--", "env", "A="+strings.Repeat("é", 254)); said != (sessionenv.ProxyName{}) {
+		t.Errorf("a command line of 514 bytes says a command of %d bytes", len(said.Command))
+	}
+}
+
+// An exec inside an exec keeps the outer run and command, and the outer
+// service unless it names one. Proxy settings that are not an exec's of
+// this session say nothing.
+func TestExecInsideAnExecKeepsTheOuterRunAndCommand(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	outer := sessionenv.ProxyName{ServiceID: "svc_1", Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+	t.Setenv("HTTPS_PROXY", "http://"+outer.String()+":"+testToken+"@gw.example.com:10255")
+	if said := execSays(t, "--", "env"); said != outer {
+		t.Errorf("inside an exec the command says %+v, want %+v", said, outer)
+	}
+	want := sessionenv.ProxyName{ServiceID: "svc_2", Run: outer.Run, Command: outer.Command}
+	if said := execSays(t, "--service-id", "svc_2", "--", "env"); said != want {
+		t.Errorf("inside an exec the command says %+v, want %+v", said, want)
+	}
+	t.Setenv("HTTPS_PROXY", "http://"+outer.String()+":oc_agent_another@gw.example.com:10255")
+	if said := execSays(t, "--", "env"); said.Command != "env" || said.Run == outer.Run || said.ServiceID != "" {
+		t.Errorf("with another session's proxy the command says %+v", said)
+	}
+}
+
+// A dry run prints the command as before, and no run.
+func TestExecDryRunSaysNoRun(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
 	h := newHarness(t)
-	h.terminal()
-	h.ok("exec", "--dry-run", "--hold", "--", "true")
-	if !strings.Contains(h.stdout.String(), `"hold": true`) {
-		t.Errorf("a person is not told the calls are held:\n%s", h.stdout)
+	h.ok("exec", "--dry-run", "--service-id", "svc_2", "--", "true")
+	payload, _ := h.object()["payload"].(map[string]any)
+	if payload["service_id"] != "svc_2" || payload["run"] != nil || payload["command"] != nil {
+		t.Errorf("payload %v", payload)
 	}
 }
 
@@ -339,31 +426,29 @@ func TestExecInTheAddressFormGivesATokenSessionsHandle(t *testing.T) {
 	}
 }
 
-// In the address form the forwarder says what exec was told on each
-// request: the service in its header, and hold as X-OneCLI-Keep: false. A
-// nested `onecli exec` inside a token session's command reaches this
-// forwarder by a proxy user name that says something (namedProxyEnv):
-// its requests carry the service it names in place of the command's, and
-// are held when either says so. The command's own requests keep the user
-// name onecli.
-func TestExecInTheAddressFormSaysTheServiceAndTheHold(t *testing.T) {
-	type said struct{ service, keep string }
+// In the address form the forwarder says what exec says on each request,
+// in headers: the service, the run and the command. A nested `onecli
+// exec` inside a token session's command reaches this forwarder by a
+// proxy user name that says something (namedProxyEnv): its requests keep
+// the run and the command of the outer exec, and carry the service it
+// names in place of the outer one. The command's own requests keep the
+// user name onecli.
+func TestExecInTheAddressFormSaysTheServiceTheRunAndTheCommand(t *testing.T) {
+	nestedRun := sessionenv.ProxyName{Run: "BBBBBBBBBBBBBBBBBBBBBB", Command: "gh pr list"}
 	for _, tc := range []struct {
-		name   string
-		flags  []string
-		nested sessionenv.ProxyName
-		own    said
-		inner  said
+		name       string
+		flags      []string
+		nested     sessionenv.ProxyName
+		own, inner string
 	}{
-		{name: "a nested service", nested: sessionenv.ProxyName{ServiceID: "svc_2"}, inner: said{service: "svc_2"}},
-		{name: "a nested hold", nested: sessionenv.ProxyName{Hold: true}, inner: said{keep: "false"}},
-		{name: "a nested hold and service", nested: sessionenv.ProxyName{Hold: true, ServiceID: "svc_2"},
-			inner: said{service: "svc_2", keep: "false"}},
-		{name: "held with a nested service", flags: []string{"--hold"}, nested: sessionenv.ProxyName{ServiceID: "svc_2"},
-			own: said{keep: "false"}, inner: said{service: "svc_2", keep: "false"}},
-		{name: "held for a service with a nested hold", flags: []string{"--hold", "--service-id", "svc_1"},
-			nested: sessionenv.ProxyName{Hold: true},
-			own:    said{service: "svc_1", keep: "false"}, inner: said{service: "svc_1", keep: "false"}},
+		{name: "a nested service", nested: sessionenv.ProxyName{ServiceID: "svc_2"}, inner: "svc_2"},
+		{name: "a nested run and command", nested: nestedRun},
+		{name: "a nested service, run and command",
+			nested: sessionenv.ProxyName{ServiceID: "svc_2", Run: nestedRun.Run, Command: nestedRun.Command}, inner: "svc_2"},
+		{name: "for a service with a nested run and command", flags: []string{"--service-id", "svc_1"}, nested: nestedRun,
+			own: "svc_1", inner: "svc_1"},
+		{name: "for a service with a nested service", flags: []string{"--service-id", "svc_1"},
+			nested: sessionenv.ProxyName{ServiceID: "svc_2"}, own: "svc_1", inner: "svc_2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sessionHome(t)
@@ -385,10 +470,10 @@ func TestExecInTheAddressFormSaysTheServiceAndTheHold(t *testing.T) {
 					Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
 				})
 			}))
-			h.ok(append(append([]string{"exec"}, tc.flags...), "--", "sh", "-c",
-				`curl -s -w ' %{http_code}\n' http://api.example.com/own; `+
-					`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//`+localproxy.Username+`:#//`+tc.nested.String()+`:#'); `+
-					`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`)...)
+			script := `curl -s -w ' %{http_code}\n' http://api.example.com/own; ` +
+				`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//` + localproxy.Username + `:#//` + tc.nested.String() + `:#'); ` +
+				`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`
+			h.ok(append(append([]string{"exec"}, tc.flags...), "--", "sh", "-c", script)...)
 			if out := h.stdout.String(); out != "from /r/api.example.com/own 200\nfrom /r/api.example.com/nested 200\n" {
 				t.Fatalf("the command got:\n%s", out)
 			}
@@ -397,15 +482,43 @@ func TestExecInTheAddressFormSaysTheServiceAndTheHold(t *testing.T) {
 			if len(seen) != 2 {
 				t.Fatalf("the gateway got %v", seen)
 			}
-			for i, want := range []said{tc.own, tc.inner} {
-				got := said{service: seen[i].Get(localproxy.ServiceIDHeader), keep: seen[i].Get(localproxy.KeepHeader)}
-				if got != want {
-					t.Errorf("request %d said %+v, want %+v", i, got, want)
+			command := sessionenv.EncodeCommand(sessionenv.CommandLine([]string{"sh", "-c", script}))
+			for i, service := range []string{tc.own, tc.inner} {
+				if got := seen[i].Get(localproxy.ServiceIDHeader); got != service {
+					t.Errorf("request %d said the service %q, want %q", i, got, service)
+				}
+				if got := seen[i].Get(localproxy.CommandHeader); got != command {
+					t.Errorf("request %d said another command than the one exec ran", i)
+				}
+				if got := seen[i].Get(localproxy.RunHeader); len(got) != 22 || got != seen[0].Get(localproxy.RunHeader) || got == nestedRun.Run {
+					t.Errorf("request %d said the run %q, and the first %q", i, got, seen[0].Get(localproxy.RunHeader))
 				}
 				if seen[i].Get("Authorization") != "Bearer "+testToken {
 					t.Errorf("the gateway got Authorization %q", seen[i].Get("Authorization"))
 				}
 			}
 		})
+	}
+}
+
+// In the address form a command line over 512 bytes sends neither header.
+func TestExecInTheAddressFormSaysNeitherForALongCommandLine(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	var seen atomic.Value
+	gw := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen.Store(r.Header.Clone()) }))
+	t.Cleanup(gw.Close)
+	h := newHarness(t)
+	h.detect = addressWay
+	h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, sessionapi.Self{
+			ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
+			Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
+		})
+	}))
+	h.ok("exec", "--", "curl", "-s", "-H", "X-Long: "+strings.Repeat("a", sessionenv.MaxCommandBytes), "http://api.example.com/own")
+	got, _ := seen.Load().(http.Header)
+	if got == nil || len(got.Values(localproxy.RunHeader)) != 0 || len(got.Values(localproxy.CommandHeader)) != 0 {
+		t.Fatalf("the gateway got %v", got)
 	}
 }

@@ -941,7 +941,7 @@ func TestAGatewayInAgentEnvIsUsedAsWritten(t *testing.T) {
 			}
 			h = newHarness(t)
 			h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)
-			if got := h.stdout.String(); got != want {
+			if got := unnamed(t, h.stdout.String()); got != want {
 				t.Errorf("exec: the command's proxy is %q, want it as written", shown(got))
 			}
 
@@ -1026,7 +1026,7 @@ func TestEachCallerGivesTheRuleTheAPIItCalled(t *testing.T) {
 		h.apiAs = "localhost"
 		me(h)
 		h.ok("exec", "--", "sh", "-c", `printf %s "$HTTPS_PROXY"`)
-		if got := h.stdout.String(); got != "http://x:"+testToken+"@"+want {
+		if got := unnamed(t, h.stdout.String()); got != "http://x:"+testToken+"@"+want {
 			t.Fatalf("exec: the proxy is %q", strings.ReplaceAll(got, testToken, "<token>"))
 		}
 	})

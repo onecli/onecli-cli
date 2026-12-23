@@ -315,6 +315,9 @@ const (
 	// StateUnknown: approved and sent, and no answer came back. The call
 	// may have run.
 	StateUnknown = "unknown"
+	// StateCommandApproved: the person approved the whole command the
+	// call came from. The call was not sent: its command is run again.
+	StateCommandApproved = "command_approved"
 )
 
 // Settled reports whether state is an outcome: nothing is left to wait for.

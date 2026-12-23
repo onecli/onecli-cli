@@ -34,6 +34,8 @@ The exit code says how the wait ended:
   13  unknown: approved and sent, and no answer came back. It may have
       run: check before sending it again
   14  still waiting when --timeout passed. Run it again
+  15  your person approved the whole command. Nothing was sent. Run the
+      same command again
 
 An agent's own limit on one command is often shorter than 15 minutes:
 give a shorter --timeout and run it again on exit 14.

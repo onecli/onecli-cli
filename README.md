@@ -369,14 +369,52 @@ which way it would use (`"way": "proxy"` or `"address"`).
 A rule can make a call need a person's approval. OneCLI then keeps the
 call and answers it at once with `403 approval_pending`: nothing was sent
 yet. The answer holds an `approval_id` and the `url` of the page where the
-person approves or denies. When they approve, OneCLI sends the kept call
-itself, once, and keeps the service's answer for 15 minutes.
+person approves or denies. What an agent does:
 
-```
-onecli approvals                        The calls of this session that wait, and the approve page
-onecli approvals wait <id>              Wait for the outcome, and print the service's answer
-onecli approvals cancel <id>            Take a waiting call back, or drop a read's kept answer
-```
+1. Run the command with `onecli exec -- <command>`.
+2. It stops with `approval_pending` and a link. Give your person the link.
+   They approve the call, or the whole command.
+3. When they approved, run the same command again. If it stops again,
+   repeat.
+
+When the person approves the call, OneCLI sends the kept call itself,
+once, and keeps the service's answer for 15 minutes: the same command run
+again gets it.
+
+When the person approves the whole command, nothing was sent. One
+approval of a command covers one run of it: its calls to that service go
+through without asking. Approved on a read, it covers reads only: the
+first change asks again. 15 minutes at most. Another run, or another
+command, asks again. Approved on a read, only that command's waiting
+reads end: a waiting change of the same command stays waiting for its own
+answer. For this, `onecli exec` tells the gateway the
+command line with each call of the command, and the person sees it on the
+approve page. A command line longer than 512 bytes is not told: each of
+its calls is approved by itself.
+
+Every tool an agent has for a call that waits:
+
+| Tool | What it does |
+| --- | --- |
+| `onecli approvals` | Lists the calls of this session that wait, and the approve page |
+| `onecli approvals wait <id>` | Waits for a call's outcome, and prints the service's answer |
+| `onecli approvals cancel <id>` | Takes a waiting call back, or drops a read's kept answer |
+| `X-OneCLI-Replaces: <id>` | A header of a new call: it takes the place of the waiting call with this id |
+| `X-OneCLI-Keep: false` | A header of a call: it is not kept, and waits on its open connection for up to 3 minutes |
+| `onecli status` | Prints the approve page as `approve_url` |
+
+The states of a call, and what to do:
+
+| State | What it means | What to do |
+| --- | --- | --- |
+| `waiting` | Nobody answered yet | Give your person the link |
+| `sending` | Approved, and OneCLI is sending it | Wait for it |
+| `answered` | Sent, and its answer is kept | Run the same command again, or `onecli approvals wait <id>` |
+| `command_approved` | The person approved the whole command. Nothing was sent | Run the same command again |
+| `denied` | Nothing was sent | Do not send it again on your own |
+| `expired` | Nobody answered in 15 minutes. Nothing was sent | Run the command again when your person is there |
+| `cancelled` | The call was taken back. Nothing was sent | Send it again if it is still wanted |
+| `unknown` | Approved and sent, and no answer came back. It may have run | Check before you send it again |
 
 `onecli approvals wait` writes the answer's body to stdout, byte for byte
 as the service sent it, and everything else to stderr, so it pipes. It
@@ -392,6 +430,7 @@ ended:
 | 12 | `APPROVAL_CANCELLED` | was cancelled. Nothing was sent |
 | 13 | `APPROVAL_UNKNOWN` | was sent, and no answer came back: it may have run |
 | 14 | `APPROVAL_PENDING` | still waits when `--timeout` (default 15m) passed |
+| 15 | `APPROVAL_COMMAND_APPROVED` | was not sent: the person approved the whole command. Run the same command again |
 
 `--json` prints one object instead: the call, its state, and the answer's
 status, headers and body.
@@ -413,24 +452,6 @@ answer too. What it gets after that depends on the call:
 - **Everything else** is told once, for a read too: denied, expired, an
   error from the service, and an answer whose body was not kept.
 
-A command that makes several calls, each needing approval, stops at the
-first one that waits. `aws s3 cp` from a bucket makes two reads: run
-again after each approval, it gets one call further each time, because
-the reads already answered are answered again from what was kept. To do
-it in one run, hold the calls instead:
-
-```
-onecli exec --hold -- aws s3 cp s3://<bucket>/<key> .
-```
-
-With `--hold` no call of the command is kept. Each one that needs
-approval waits on its open connection until the person answers, for up
-to 3 minutes, and the command goes on with the answer. Use it also for a
-command that makes several calls that change something: without it, the
-command run again sends its first write again, which asks for a second
-approval. The cost: the command waits for a person, and a tool that gives
-up on a silent connection ends with a timeout.
-
 A call sent with `onecli exec` ends at once with that 403, so when its
 command ended `exec` says on stderr each kept call of the session that
 waits, with the command that collects its answer, and the approve page.
@@ -442,26 +463,33 @@ service answered 403 `approval_pending` and the command still exited 0,
 `onecli approvals` lists what waits.
 
 ```
-onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. Once they approve, get its answer: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
+onecli: a call waits for your person's approval, and nothing was sent yet: POST api.example.com/v1/refunds. They can approve the call or the whole command. Once they did, run the same command again. For this call's answer alone: onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
 onecli: your person approves or denies at: https://app.example.com/approve/...
 ```
 
-With a sign-in, the command in the first line ends with `--vault` and the
-vault `exec` used, so it reaches the same session from any folder.
+With a sign-in, the `onecli approvals wait` of the first line ends with
+`--vault` and the vault `exec` used, so it reaches the same session from
+any folder.
 
 A few calls cannot be kept: a body over 1 MiB, git, a call to a model
 provider, a call whose answer carries a secret, and Postgres. The gateway
 holds such a call on its open connection instead, for up to 3 minutes, and
 the command that made it only waits. (A WebSocket that needs approval is
 refused: it never waits.) A call sent with the header `X-OneCLI-Keep: false`
-is held the same way, as every call of a command under `onecli exec --hold`
-is: that is how to read an answer over 1 MiB, which a
+is held the same way: that is how to read an answer over 1 MiB, which a
 kept call does not keep. An organization's kept calls also share one size
 limit: past it, a call is held the same way, and an answer is kept without
-its body (`approval_answer_too_large`). The header and `--hold` apply to a new call
+its body (`approval_answer_too_large`). The header applies to a new call
 only: while the same call of the session is still kept, it is answered as
-that kept call, with or without them, so collect its outcome or
-cancel it first. While the command runs, `exec` says each held call too:
+that kept call, with or without it, so collect its outcome or
+cancel it first.
+
+The person answers a held call while it waits. If nobody answers in those
+3 minutes it fails with 403 `manual_approval_denied`, `reason: "expired"`,
+and the answer carries `url`, the approve link. The agent tells its person
+and gives them the link first, and sends the call again when they are
+ready. Under `onecli exec` they can approve the whole command on that
+page. While the command runs, `exec` says each held call too:
 
 ```
 onecli: the gateway holds a call for your person's approval: POST api.example.com/v1/uploads
