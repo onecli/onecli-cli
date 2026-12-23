@@ -111,9 +111,10 @@ var (
 	hereRE = regexp.MustCompile(`<<[^\n]*\n`)
 	// stringRE is a string of a JSON text.
 	stringRE = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-	// queryRE is a URL, or an address with no scheme, up to its query's
-	// "?", then all that follows up to the next space (query).
-	queryRE = regexp.MustCompile(`([^\s?#]+\?)(\S*)`)
+	// queryRE is a URL, or an address with no scheme, up to the "?" of its
+	// query or the "#" of its fragment, then all that follows up to the
+	// next space (query).
+	queryRE = regexp.MustCompile(`([^\s?#]+[?#])(\S*)`)
 	// quotedRE is the end of the text in front of a query whose URL was
 	// written inside quotes: the quote, with its backslash when it has
 	// one, right in front of the URL's scheme.
@@ -121,16 +122,16 @@ var (
 	// userinfoRE is the part of a URL before its host that names who asks.
 	// The secret may hold an "@": the last one before the path ends it.
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/?#\s:@]*)(:[^/?#\s]*)?@`)
-	// jsonRE is a JSON member whose value is a string, a number or a word.
-	jsonRE = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"(\s*:\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|[^\s,}\]"\[{]+)`)
+	// jsonRE is the name of a JSON member, up to its value.
+	jsonRE = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"\s*:\s*`)
 	// schemeRE is a token behind the scheme of an Authorization header.
 	schemeRE = regexp.MustCompile(`(?i)\b(Bearer|Basic)(\s+)[^\s"',;]+`)
 
 	// The same inside one word that holds spaces, as the script of
-	// `sh -c` does: name:secret behind its flag, and "name: value" up to
-	// the quote or the line's end. Quotes may be escaped there.
-	innerUserRE   = regexp.MustCompile(`(^|\s)(-u|-U|--user|--proxy-user)(\s+|=)("[^"]*"|'[^']*'|\S+)`)
-	innerHeaderRE = regexp.MustCompile(`(?i)(` + innerName + `[\\"']*:\s*[\\"']*)[^"'\\\n]+`)
+	// `sh -c` does: up to the value of the flag that takes name:secret, and
+	// up to the value of "name: value", whose name may stand in quotes.
+	innerUserRE   = regexp.MustCompile(`(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)`)
+	innerHeaderRE = regexp.MustCompile(`(?i)` + innerName + `([\\"']*):\s*`)
 )
 
 // innerName is a name that names a secret, as a pattern: secretNames with
@@ -237,16 +238,10 @@ func maskWord(before, word string, read syntax) string {
 		}
 		return m[1] + m[2] + ":" + Masked + "@"
 	})
-	word = jsonRE.ReplaceAllStringFunc(word, func(member string) string {
-		m := jsonRE.FindStringSubmatch(member)
-		if !namesSecret(m[1]) {
-			return member
-		}
-		return `"` + m[1] + `"` + m[2] + `"` + Masked + `"`
-	})
+	word = maskJSON(word)
 	word = schemeRE.ReplaceAllString(word, "${1}${2}"+Masked)
 	if strings.ContainsAny(word, " \t\n") {
-		word = maskInner(word)
+		word = maskInner(word, read)
 	}
 	return word
 }
@@ -475,14 +470,112 @@ func endOf(word string, value, last int, ends string) int {
 	return last
 }
 
+// maskJSON is word with the value of each JSON member masked whose name
+// names a secret: a string, a number, a word, a list or an object.
+func maskJSON(word string) string {
+	return replaceBehind(jsonRE, word, func(at []int) (int, string) {
+		if !namesSecret(word[at[2]:at[3]]) {
+			return at[1], ""
+		}
+		return jsonEnd(word, at[1]), `"` + Masked + `"`
+	})
+}
+
+// jsonEnd is where the JSON value ends that starts at value in text, and
+// the end of text for one that was cut.
+func jsonEnd(text string, value int) int {
+	depth := 0
+	for at := value; at < len(text); at++ {
+		switch text[at] {
+		case '"':
+			for at++; at < len(text) && text[at] != '"'; at++ {
+				if text[at] == '\\' {
+					at++
+				}
+			}
+			if depth == 0 {
+				return min(at+1, len(text))
+			}
+		case '[', '{':
+			depth++
+		case ']', '}':
+			if depth == 0 {
+				return at
+			}
+			if depth--; depth == 0 {
+				return at + 1
+			}
+		case ',', ' ', '\t', '\n':
+			if depth == 0 {
+				return at
+			}
+		}
+	}
+	return len(text)
+}
+
 // maskInner masks inside a word that holds spaces: name:secret behind its
 // flag, and headers.
-func maskInner(word string) string {
-	word = innerUserRE.ReplaceAllStringFunc(word, func(found string) string {
-		m := innerUserRE.FindStringSubmatch(found)
-		return m[1] + m[2] + m[3] + maskUser(m[4])
+func maskInner(word string, read syntax) string {
+	word = replaceBehind(innerUserRE, word, func(at []int) (int, string) {
+		end, closing := scriptEnd(word, at[1], shell)
+		return end, maskUser(word[at[1]:end-len(closing)]) + closing
 	})
-	return innerHeaderRE.ReplaceAllString(word, "${1}"+Masked)
+	return replaceBehind(innerHeaderRE, word, func(at []int) (int, string) {
+		value, quote := at[1], word[at[2]:at[3]]
+		if quote != "" && read != code && strings.HasPrefix(word[value:], quote) {
+			return quotedEnd(word, value, quote), quote + Masked + quote
+		}
+		end, closing := headerEnd(word, value, read)
+		if end == value+len(closing) {
+			return value, ""
+		}
+		return end, Masked + closing
+	})
+}
+
+// quotedEnd is where the value ends that starts at value in word with
+// quote, as it is written there (\" in escaped JSON), and ends with it.
+func quotedEnd(word string, value int, quote string) int {
+	for at := value + len(quote); at < len(word); at++ {
+		if strings.HasPrefix(word[at:], quote) && word[at-1] != '\\' {
+			return at + len(quote)
+		}
+	}
+	return len(word)
+}
+
+// headerEnd is where the value of a header ends that starts at value in
+// word. It may hold spaces: in an argument, and in no quotes in a script,
+// it ends with its line. Else it ends as scriptEnd says.
+func headerEnd(word string, value int, read syntax) (end int, closing string) {
+	if read == argument {
+		return endOf(word, value, argumentEnd(word, value), "\n"), ""
+	}
+	end, closing = scriptEnd(word, value, read)
+	if closing == "" && read == shell {
+		end = endOf(word, end, len(word), "\n")
+	}
+	return end, closing
+}
+
+// replaceBehind is word with what follows each match of re replaced: value
+// is given the match's indexes and says where the value ends that starts
+// where the match does, and what to put in its place. A match inside a
+// value that was replaced is skipped.
+func replaceBehind(re *regexp.Regexp, word string, value func(at []int) (end int, with string)) string {
+	var out strings.Builder
+	shown := 0
+	for _, at := range re.FindAllStringSubmatchIndex(word, -1) {
+		if at[1] < shown {
+			continue
+		}
+		end, with := value(at)
+		out.WriteString(word[shown:at[1]] + with)
+		shown = end
+	}
+	out.WriteString(word[shown:])
+	return out.String()
 }
 
 // maskUser is a value name:secret with its secret masked. A value with no

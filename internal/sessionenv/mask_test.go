@@ -1,6 +1,7 @@
 package sessionenv
 
 import (
+	"cmp"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -91,6 +92,8 @@ func TestMaskCredentials(t *testing.T) {
 		{"a secret behind a semicolon", []string{"curl", "https://example.com/?a=1;key=s3cr3t"}, []string{"curl", "https://example.com/?a=1;key=***"}},
 		{"a credential in a URL's fragment", []string{"open", "https://example.com/cb?state=a#access_token=s3cr3t&code=s3cr3t", "https://example.com/cb#access_token=s3cr3t"},
 			[]string{"open", "https://example.com/cb?state=a#access_token=***&code=***", "https://example.com/cb#access_token=***"}},
+		{"a credential in a fragment with no query before it", []string{"open", "https://example.com/cb#code=s3cr3t&state=a", "example.com/cb#session_id=s3cr3t", `{"url":"https://example.com/cb#key=s3cr3t","n":1}`},
+			[]string{"open", "https://example.com/cb#code=***&state=a", "example.com/cb#session_id=***", `{"url":"https://example.com/cb#key=***","n":1}`}},
 		// What was typed is never taken for masked.
 		{"a secret that starts like a masked value", []string{"curl", "-d", "a=1&password=***s3cr3t&b=2", "https://example.com/?key=***s3cr3t&page=2"},
 			[]string{"curl", "-d", "a=1&password=***&b=2", "https://example.com/?key=***&page=2"}},
@@ -128,6 +131,13 @@ func TestMaskCredentials(t *testing.T) {
 			[]string{"curl", "-d", `{"pin": "***", "twoFactorCode":"***"}`}},
 		{"JSON inside JSON", []string{`{"auth":{"client_secret":"s3cr3t"},"spinner":"dots"}`}, []string{`{"auth":{"client_secret":"***"},"spinner":"dots"}`}},
 
+		{"JSON with a list and an object", []string{"curl", "-d", `{"tokens":["s3cr3t","s3 ]\" cr3t"],"secret":{"value":"s3cr3t","more":[{"a":"}s3cr3t"}]},"n":1}`},
+			[]string{"curl", "-d", `{"tokens":"***","secret":"***","n":1}`}},
+		{"JSON that was cut", []string{"curl", "-d", `{"n":1,"tokens":["s3cr3t`, `{"n":1,"token":"s3cr3t`},
+			[]string{"curl", "-d", `{"n":1,"tokens":"***"`, `{"n":1,"token":"***"`}},
+		{"JSON with spaces, in code", []string{"python3", "-c", `post(json={"tokens": ["s3cr3t"], "n": 1}); run()`},
+			[]string{"python3", "-c", `post(json={"tokens": ***, "n": 1}); run()`}},
+
 		// Bearer and Basic.
 		{"Bearer", []string{"curl", "-H", "X-Forwarded: Bearer s3cr3t"}, []string{"curl", "-H", "X-Forwarded: Bearer ***"}},
 		{"Basic", []string{"tool", "--auth=Basic czNjcjN0", "bearer s3cr3t"}, []string{"tool", "--auth=Basic ***", "bearer ***"}},
@@ -137,6 +147,18 @@ func TestMaskCredentials(t *testing.T) {
 			[]string{"sh", "-c", "curl -u name:*** https://example.com | jq ."}},
 		{"a script with a header", []string{"sh", "-c", `curl -H 'X-Api-Key: s3cr3t' -H "Authorization: Bearer s3cr3t" https://example.com`},
 			[]string{"sh", "-c", `curl -H 'X-Api-Key: ***' -H "Authorization: ***" https://example.com`}},
+		{"a script with the other quote in a header", []string{"sh", "-c", `curl -H "X-Api-Key: s3'cr3t" -H 'X-Api-Key: s3"cr3t' https://example.com`},
+			[]string{"sh", "-c", `curl -H "X-Api-Key: ***" -H 'X-Api-Key: ***' https://example.com`}},
+		{"a script with an escaped quote in a header", []string{"sh", "-c", `curl -H "X-Api-Key: s3\" cr3t" -H 'X-Api-Key: s3'\''cr3t' https://example.com`},
+			[]string{"sh", "-c", `curl -H "X-Api-Key: ***" -H 'X-Api-Key: ***' https://example.com`}},
+		{"a script with quotes in name:secret", []string{"sh", "-c", `curl -u "name:s3\" cr3t" https://a.example.com; curl -u 'name:s3'\'' cr3t' --user=name:'s3 cr3t' https://b.example.com`},
+			[]string{"sh", "-c", `curl -u "name:***" https://a.example.com; curl -u 'name:***' --user=name:*** https://b.example.com`}},
+		{"a header in code", []string{"python3", "-c", `get(u, headers={"X-Api-Key": "s3' cr3t", "Accept": "a"}); run()`},
+			[]string{"python3", "-c", `get(u, headers={"X-Api-Key": ***, "Accept": "a"}); run()`}},
+		{"a header in code, single quotes", []string{"python3", "-c", `get(u, headers={'X-Api-Key': 's3" cr3t', 'Accept': 'a'}); run()`},
+			[]string{"python3", "-c", `get(u, headers={'X-Api-Key': ***, 'Accept': 'a'}); run()`}},
+		{"a header in a text", []string{"tool", "--note", "send Authorization: Bearer s3 cr3t\nto https://example.com"},
+			[]string{"tool", "--note", "send Authorization: ***\nto https://example.com"}},
 		{"a script with a flag and a variable", []string{"sh", "-c", "GH_TOKEN=s3cr3t tool --password s3cr3t --token 's3 cr3t' --name x"},
 			[]string{"sh", "-c", "GH_TOKEN=*** tool --password *** --token *** --name x"}},
 		{"a script with JSON in escaped quotes", []string{"sh", "-c", `curl -d "{\"name\":\"a\",\"password\":\"s3cr3t\"}" https://example.com`},
@@ -323,6 +345,8 @@ func TestMaskCredentialsHidesARandomSecretWhole(t *testing.T) {
 			return quote + strings.NewReplacer(`\`, `\\`, quote, `\`+quote, "\n", `\n`).Replace(s) + quote
 		}
 	}
+	// The spaces behind a header's ":" are not the secret's.
+	header := func(s string) string { return "X-Api-Key: " + cmp.Or(strings.TrimLeft(s, " \t\n"), "s3cr3t") }
 	argument := func(format string) func(string) []string {
 		return func(s string) []string { return []string{"tool", "-x", fmt.Sprintf(format, s)} }
 	}
@@ -342,6 +366,14 @@ func TestMaskCredentialsHidesARandomSecretWhole(t *testing.T) {
 		{"a form body", argument("a=1&password=%s&b=2"), "a=1&password=***&b=2"},
 		{"a script, single quotes", script("PASSWORD=%s; curl https://example.com", single), "PASSWORD=***; curl https://example.com"},
 		{"a script, double quotes", script("PASSWORD=%s curl https://example.com", double), "PASSWORD=*** curl https://example.com"},
+		{"a script, a header in single quotes", script("curl -H %s https://example.com", func(s string) string { return single(header(s)) }),
+			"curl -H 'X-Api-Key: ***' https://example.com"},
+		{"a script, a header in double quotes", script("curl -H %s https://example.com", func(s string) string { return double(header(s)) }),
+			`curl -H "X-Api-Key: ***" https://example.com`},
+		{"a script, name:secret in single quotes", script("curl -u %s https://example.com", func(s string) string { return single("name:" + s) }),
+			"curl -u 'name:***' https://example.com"},
+		{"a script, name:secret in double quotes", script("curl -u %s https://example.com", func(s string) string { return double("name:" + s) }),
+			`curl -u "name:***" https://example.com`},
 		{"a script, a flag", script("tool --password %s | jq .", single), "tool --password *** | jq ."},
 		{"a script, the name in single quotes", script("env %s curl https://example.com", func(s string) string { return single("PASSWORD=" + s) }),
 			"env 'PASSWORD=***' curl https://example.com"},
