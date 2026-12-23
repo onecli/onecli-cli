@@ -98,6 +98,17 @@ func TestExecRefusals(t *testing.T) {
 	})
 }
 
+// proxyVarNames are the proxy variables a command gets, each a variable of
+// its own. On Windows the names in small letters are the same variables as
+// the ones in capitals.
+func proxyVarNames() []string {
+	names := []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}
+	if runtime.GOOS == "windows" {
+		return names[:2]
+	}
+	return names
+}
+
 // ---- exec --service-id ----
 
 // The proxy variables of a command run with --service-id: every one
@@ -109,11 +120,7 @@ func TestExecServiceIDNamesTheServiceForEveryCall(t *testing.T) {
 	h := newHarness(t)
 	h.ok("exec", "--no-ca", "--service-id", "svc_2", "--", "env")
 	env := strings.Split(h.stdout.String(), "\n")
-	names := []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"}
-	if runtime.GOOS == "windows" {
-		names = names[:2] // the other two are the same variables there
-	}
-	for _, k := range names {
+	for _, k := range proxyVarNames() {
 		want := k + "=http://service-svc_2:" + testToken + "@gw.example.com:10255"
 		if !slices.Contains(env, want) {
 			t.Errorf("child env lacks %q", want)
@@ -139,7 +146,7 @@ func TestExecHoldNamesHoldForEveryCall(t *testing.T) {
 		h := newHarness(t)
 		h.ok(append(append([]string{"exec", "--no-ca"}, flags...), "--", "env")...)
 		env := strings.Split(h.stdout.String(), "\n")
-		for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+		for _, k := range proxyVarNames() {
 			want := k + "=http://" + user + ":" + testToken + "@gw.example.com:10255"
 			if !slices.Contains(env, want) {
 				t.Errorf("%v: child env lacks %q", flags, want)

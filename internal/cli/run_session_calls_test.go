@@ -455,7 +455,7 @@ func TestExecInsideARun(t *testing.T) {
 	} {
 		h.ok(append(append([]string{"exec"}, flags...), "--", "env")...)
 		want := strings.Replace(run.proxyURL, "//onecli:", "//"+user+":", 1)
-		if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || !strings.Contains(env, "http_proxy="+want+"\n") {
+		if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || (runtime.GOOS != "windows" && !strings.Contains(env, "http_proxy="+want+"\n")) {
 			t.Fatalf("%v: proxy does not say %s:\n%s", flags, user, env)
 		}
 	}
