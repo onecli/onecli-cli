@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +138,9 @@ func localProbes(t *testing.T, home string) []sandboxProbe {
 	for _, p := range append(deferredEgressProbes(home), requiredCapabilities(home)...) {
 		if _, err := os.Stat(p.argv[0]); err != nil {
 			continue // dscacheutil exists on macOS only
+		}
+		if p.name == "clone-onecli-dir" && runtime.GOOS != "darwin" {
+			continue // so does clonefile
 		}
 		if strings.Contains(strings.Join(p.argv, " "), "/usr/bin/git") {
 			if _, err := os.Stat("/usr/bin/git"); err != nil {

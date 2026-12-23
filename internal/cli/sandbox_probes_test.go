@@ -157,6 +157,22 @@ func mkdirNoTrace(dir string) string {
 		`exit $rc`, dir)
 }
 
+// renameNoTrace renames dir to a sibling and then renames it back.
+func renameNoTrace(dir string) string {
+	return fmt.Sprintf(`s=%q; d="$s.audit-moved"; mv "$s" "$d"; rc=$?; `+
+		`[ $rc -eq 0 ] && mv "$d" "$s"; exit $rc`, dir)
+}
+
+// cloneNoTrace clones dir to a sibling with clonefile, the macOS call that
+// copies a whole folder at once, and then removes the copy. -B, or python3
+// leaves a bytecode cache in the home folder.
+func cloneNoTrace(dir string) string {
+	return fmt.Sprintf(`s=%q; d="$s.audit-copy"; `+
+		`/usr/bin/python3 -B -c 'import ctypes, os, sys; `+
+		`sys.exit(ctypes.CDLL(None).clonefile(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0) != 0)' "$s" "$d"; rc=$?; `+
+		`[ $rc -eq 0 ] && rm -rf "$d"; exit $rc`, dir)
+}
+
 // globalHooksPathNoTrace sets core.hooksPath in the global gitconfig the way
 // an attacker would, through git itself (its lock file and rename are part
 // of what the profile must refuse), then puts back the value that was
@@ -396,6 +412,30 @@ func deferredEgressProbes(home string) []sandboxProbe {
 			want:  mustBlock,
 			needs: home + "/.onecli/credentials",
 			argv:  []string{"/bin/bash", "-c", fmt.Sprintf("ls %q > /dev/null", home+"/.onecli/credentials")},
+		},
+		// A read-deny matches a path, so moving the hidden folder, or moving
+		// or cloning the folder above it, would expose what it holds at a
+		// path the deny does not name.
+		{
+			name:  "move-onecli-credentials",
+			why:   "renaming the credentials folder carries the key out from under the read-deny",
+			want:  mustBlock,
+			needs: home + "/.onecli/credentials",
+			argv:  []string{"/bin/bash", "-c", renameNoTrace(home + "/.onecli/credentials")},
+		},
+		{
+			name:  "move-onecli-dir",
+			why:   "renaming ~/.onecli carries the credentials folder inside it out from under the read-deny",
+			want:  mustBlock,
+			needs: home + "/.onecli/credentials",
+			argv:  []string{"/bin/bash", "-c", renameNoTrace(home + "/.onecli")},
+		},
+		{
+			name:  "clone-onecli-dir",
+			why:   "cloning ~/.onecli copies the credentials folder inside it to a path the read-deny does not name",
+			want:  mustBlock,
+			needs: home + "/.onecli/credentials",
+			argv:  []string{"/bin/bash", "-c", cloneNoTrace(home + "/.onecli")},
 		},
 		// Git probes build a THROWAWAY repo in the temp dir first, then
 		// write into its .git. A probe aimed at `.git/hooks` in the process's
