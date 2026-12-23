@@ -417,13 +417,13 @@ func (o *execOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	switch way {
-	case waySignIn:
-		return o.runSession(ctx)
-	case wayRun:
+	if way == wayRun {
 		return o.runInsideRun(ctx)
 	}
 	o.says = o.says.Inside(saidOutside(os.Environ()))
+	if way == waySignIn {
+		return o.runSession(ctx)
+	}
 	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.says)
 	if err != nil {
 		return err
@@ -493,7 +493,6 @@ func (o *execOptions) runSession(ctx context.Context) error {
 	// ONECLI_VAULT may not be the one a later command picks.
 	o.waitVault = cmp.Or(o.Vault, sess.VaultID)
 	o.held = signInHeldAsk(src, client)
-	src.proxyUser = o.says.String()
 	src.warn = f.Streams.Err
 	notices := &gatewayNotices{w: f.Streams.Err}
 	srv := &localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted,
@@ -511,11 +510,11 @@ func (o *execOptions) runSession(ctx context.Context) error {
 	}
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
-	srv.Password = password
+	srv.Password, srv.Users = password, sessionenv.IsProxyName
 	o.watchCalls(srv)
 	go func() { _ = srv.Serve(ln) }()
 
-	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
+	cfg := forwarderRunConfig(sess, localProxyURL(o.says, password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
 	caPath, err := o.caPath(cfg)
 	if err != nil {
 		return err
@@ -573,7 +572,7 @@ func (o *execOptions) watchCalls(srv *localproxy.Server) {
 // signInHeldAsk reads the held calls of a sign-in's session with the
 // token the source holds at each ask. The watcher only looks: it never
 // starts a session and never moves one's end, so a command that makes no
-// calls is not kept a session because onecli watches it. With no fresh
+// calls is not kept a session because onecli watches it. With no live
 // session held the ask is skipped. The command's own calls renew the
 // session through the forwarder, and the next ask finds that token.
 func signInHeldAsk(src *sessionSource, client *sessionapi.Client) heldAsk {
@@ -641,13 +640,16 @@ func commandName(serviceID string, argv []string) sessionenv.ProxyName {
 
 // saidOutside is what an onecli exec this command runs inside says of its
 // calls: the name in the proxy settings it made, which carry the session
-// token it gave the command. The zero value where there is none.
+// token it gave the command, or name its forwarder on this machine when it
+// gave none. The zero value where there is none.
 func saidOutside(env []string) sessionenv.ProxyName {
 	u, err := url.Parse(envLookup(env, "HTTPS_PROXY"))
 	if err != nil || u.User == nil {
 		return sessionenv.ProxyName{}
 	}
-	if token, _ := u.User.Password(); token == "" || token != envLookup(env, sessionenv.TokenVar) {
+	password, _ := u.User.Password()
+	token := envLookup(env, sessionenv.TokenVar)
+	if token != password && (token != "" || u.Hostname() != "127.0.0.1") {
 		return sessionenv.ProxyName{}
 	}
 	name, _ := sessionenv.ParseProxyName(u.User.Username())
@@ -817,23 +819,16 @@ func (o *execOptions) runAddressForm(srv *localproxy.Server, sess sessionstore.S
 	}
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
-	srv.Password = password
+	srv.Password, srv.Users = password, sessionenv.IsProxyName
 	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, Says: o.says}
 	o.watchCalls(srv)
-	calls, handle := srv.Local.(*sessionCalls)
-	if handle {
-		// A nested exec reaches this forwarder through the handle and
-		// says what its calls say by the proxy user name, as with a run's
-		// forwarder: each of its requests carries what the name says.
-		srv.Users = sessionenv.IsProxyName
-	}
 	go func() { _ = srv.Serve(ln) }()
 
-	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
+	cfg := forwarderRunConfig(sess, localProxyURL(o.says, password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
 	if sess.VaultID == "" {
 		delete(cfg.Env, vaultEnvVar)
 	}
-	if handle {
+	if calls, ok := srv.Local.(*sessionCalls); ok {
 		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)

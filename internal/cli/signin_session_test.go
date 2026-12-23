@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -447,11 +448,43 @@ func TestExecSessionChildEnv(t *testing.T) {
 	if !strings.Contains(env, "\n"+vaultEnvVar+"=vlt_1\n") {
 		t.Fatalf("no ONECLI_VAULT:\n%s", env)
 	}
-	if !strings.Contains(env, "HTTPS_PROXY=http://onecli:") || !strings.Contains(env, "@127.0.0.1:") {
-		t.Fatalf("proxy not at the local forwarder:\n%s", env)
+	proxy := envLookup(strings.Split(env, "\n"), "HTTPS_PROXY")
+	if said, _ := saidBy(t, proxy); said.Command != "env" || said.Run == "" || !strings.Contains(proxy, "@127.0.0.1:") {
+		t.Fatalf("proxy not at the local forwarder with the command's name:\n%s", env)
 	}
 	if !strings.Contains(env, "SSL_CERT_FILE=") {
 		t.Fatalf("no CA bundle:\n%s", env)
+	}
+}
+
+// With a sign-in too, an exec inside an exec keeps the outer run and
+// command, and the outer service unless it names one, in the proxy form
+// and in the address form. The nested command here prints its proxy.
+func TestExecSessionInsideAnExecKeepsTheOuterRunAndCommand(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	outer := sessionenv.ProxyName{ServiceID: "svc_1", Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+	says := func(args ...string) sessionenv.ProxyName {
+		t.Helper()
+		h.ok(append(append([]string{"exec", "--vault", "team"}, args...), "--", "sh", "-c", `echo "$HTTPS_PROXY"`)...)
+		said, _ := saidBy(t, strings.TrimSpace(h.stdout.String()))
+		return said
+	}
+	for _, detect := range []func(context.Context, localproxy.Upstream, string) localproxy.Way{nil, addressWay} {
+		h.detect = detect
+		t.Setenv("HTTPS_PROXY", localProxyURL(outer, "PASSWORD", 1))
+		if said := says(); said != outer {
+			t.Errorf("inside an exec the command says %+v, want %+v", said, outer)
+		}
+		want := outer
+		want.ServiceID = "svc_2"
+		if said := says("--service-id", "svc_2"); said != want {
+			t.Errorf("inside an exec the command says %+v, want %+v", said, want)
+		}
+		// A proxy that is no forwarder's on this machine says nothing.
+		t.Setenv("HTTPS_PROXY", "http://"+outer.String()+":PASSWORD@proxy.example.com:3128")
+		if said := says(); said.Run == outer.Run || !strings.HasPrefix(said.Command, "sh -c") {
+			t.Errorf("behind another proxy the command says %+v", said)
+		}
 	}
 }
 

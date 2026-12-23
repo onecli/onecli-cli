@@ -102,7 +102,7 @@ func TestAPausedSessionInsideARunSaysPausedAfterARefusedCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(run.src.proxyUser, sess.Token)}) {
+	if run.src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(gatewayUser, sess.Token)}) {
 		t.Fatal("tried again on a paused session")
 	}
 	h.api.on("GET /v2/agent-sessions/me", pausedAnswerFor)

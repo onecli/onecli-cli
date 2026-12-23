@@ -656,7 +656,7 @@ func TestHoldWatchCountsTheCallsOfOneAddress(t *testing.T) {
 }
 
 // With a sign-in's session the watcher only looks. An ask uses the token
-// of the session held now, and with no fresh session it makes no call:
+// of the session held now, and with no live session it makes no call:
 // no session is started and no end is moved.
 func TestSignInHeldAskNeverStartsOrExtendsASession(t *testing.T) {
 	h, s := sessionHarness(t, sessionVaults[:1])
@@ -679,7 +679,7 @@ func TestSignInHeldAskNeverStartsOrExtendsASession(t *testing.T) {
 		t.Fatalf("an ask with no session made %d calls and %d changes", n, changes())
 	}
 
-	// A fresh session: the ask goes with its token.
+	// A live session: the ask goes with its token.
 	if _, err := src.Session(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -687,23 +687,31 @@ func TestSignInHeldAskNeverStartsOrExtendsASession(t *testing.T) {
 	if err != nil || held.ApproveURL != testApproveLink {
 		t.Fatalf("held = %+v, err %v", held, err)
 	}
-	asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals")
-	if len(asks) != 1 || asks[0].Auth != "Bearer "+testRunToken {
-		t.Fatalf("asks: %+v", asks)
-	}
-
-	// The session runs low: nothing is asked, extended or started.
+	// Its token works until the session runs out, and the ask moves no end.
+	before := changes()
 	src.mu.Lock()
 	src.cur.ExpiresAt = time.Now().Add(sessionstore.MinRemaining / 2)
 	src.mu.Unlock()
-	calls, before := len(h.api.allCalls()), changes()
+	if _, err := ask(t.Context()); err != nil {
+		t.Fatalf("an ask with a session that runs low: %v", err)
+	}
+	asks := h.api.callsTo("GET /v2/agent-sessions/me/approvals")
+	if len(asks) != 2 || asks[0].Auth != "Bearer "+testRunToken || asks[1].Auth != asks[0].Auth {
+		t.Fatalf("asks: %+v", asks)
+	}
+
+	// The session ran out: nothing is asked, extended or started.
+	src.mu.Lock()
+	src.cur.ExpiresAt = time.Now().Add(-time.Second)
+	src.mu.Unlock()
+	calls := len(h.api.allCalls())
 	for range 3 {
 		if _, err := ask(t.Context()); !errors.Is(err, errHoldAskSkipped) {
 			t.Fatalf("err = %v, want a skipped ask", err)
 		}
 	}
 	if n := len(h.api.allCalls()); n != calls || changes() != before {
-		t.Fatalf("an ask with a session that runs low made %d calls and %d changes", n-calls, changes()-before)
+		t.Fatalf("an ask with a session that ran out made %d calls and %d changes", n-calls, changes()-before)
 	}
 }
 

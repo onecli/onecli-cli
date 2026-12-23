@@ -59,7 +59,7 @@ func startTestRun(t *testing.T, services []string) (*harness, *testRun) {
 	}()
 	port := uint16(ln.Addr().(*net.TCPAddr).Port)
 	h.key = ""
-	return h, &testRun{handle: runHandle(port, secret), proxyURL: localProxyURL(password, port), ln: ln, sessions: s, src: src}
+	return h, &testRun{handle: runHandle(port, secret), proxyURL: localProxyURL(sessionenv.ProxyName{}, password, port), ln: ln, sessions: s, src: src}
 }
 
 // inside sets the environment the run gives its agent.
@@ -341,7 +341,7 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 }
 
 // The read of the held calls only looks: it goes with the session the run
-// holds now, and with no fresh one it answers 503 without a call. So a
+// holds now, and with no live one it answers 503 without a call. So a
 // command that makes no calls of its own does not keep the run's session
 // alive because `onecli exec` watches it.
 func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
@@ -354,7 +354,7 @@ func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
 		defer run.sessions.mu.Unlock()
 		return len(run.sessions.started) + len(run.sessions.extended) + len(run.sessions.ended)
 	}
-	noFresh := func(when string) {
+	noLive := func(when string) {
 		t.Helper()
 		calls, before := len(h.api.allCalls()), changes()
 		for range 3 {
@@ -367,22 +367,30 @@ func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
 		}
 	}
 
-	noFresh("before the run has a session")
+	noLive("before the run has a session")
 
 	if _, err := run.src.Session(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusOK || !strings.Contains(body, testApproveLink) {
-		t.Fatalf("status %d: %s", status, body)
+	endsIn := func(d time.Duration) {
+		run.src.mu.Lock()
+		run.src.cur.ExpiresAt = time.Now().Add(d)
+		run.src.mu.Unlock()
 	}
-	if asks := h.api.callsTo("GET " + read); len(asks) != 1 || asks[0].Auth != "Bearer "+testRunToken {
-		t.Fatalf("asks: %+v", asks)
+	// A token works until its session runs out, also when it runs low.
+	for i, left := range []time.Duration{time.Hour, sessionstore.MinRemaining / 2} {
+		endsIn(left)
+		before := changes()
+		if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusOK || !strings.Contains(body, testApproveLink) {
+			t.Fatalf("%s left: status %d: %s", left, status, body)
+		}
+		if asks := h.api.callsTo("GET " + read); len(asks) != i+1 || asks[i].Auth != "Bearer "+testRunToken || changes() != before {
+			t.Fatalf("%s left: asks %+v, %d changes", left, asks, changes()-before)
+		}
 	}
 
-	run.src.mu.Lock()
-	run.src.cur.ExpiresAt = time.Now().Add(sessionstore.MinRemaining / 2)
-	run.src.mu.Unlock()
-	noFresh("with a session that runs low")
+	endsIn(-time.Second)
+	noLive("with a session that ran out")
 }
 
 // `onecli run --services <a>`, then the agent's `onecli services`: the

@@ -115,7 +115,7 @@ type callSession interface {
 	// token is the token to call with, renewing the session when it
 	// runs low.
 	token(ctx context.Context) (string, error)
-	// heldToken is the token held now when it is still fresh. It starts
+	// heldToken is the token held now, until its session runs out. It starts
 	// nothing and moves no end.
 	heldToken() (string, bool)
 	// retry is told the API refused token. It reports whether another
@@ -150,7 +150,7 @@ func (s sourceSession) heldToken() (string, bool) {
 }
 
 func (s sourceSession) retry(ctx context.Context, refused string) (string, bool, error) {
-	if !s.src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(s.src.proxyUser, refused)}) {
+	if !s.src.Refused(localproxy.Upstream{Auth: localproxy.BasicAuth(gatewayUser, refused)}) {
 		return "", false, nil
 	}
 	t, err := s.token(ctx)
@@ -224,10 +224,10 @@ func (h *sessionCalls) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeCallError(w, http.StatusUnauthorized, "unauthorized", "The agent session of this onecli run has stopped.")
 		return
 	}
-	if errors.Is(err, errNoFreshSession) {
+	if errors.Is(err, errNoLiveSession) {
 		// Not an answer about what waits: the watcher asks again later,
 		// once the command's own calls have renewed the session.
-		writeCallError(w, http.StatusServiceUnavailable, "unavailable", "The run holds no fresh agent session right now. Ask again later.")
+		writeCallError(w, http.StatusServiceUnavailable, "unavailable", "The run holds no live agent session right now. Ask again later.")
 		return
 	}
 	if err != nil {
@@ -268,8 +268,8 @@ func (h *sessionCalls) pass(ctx context.Context, method, path, contentType strin
 	return h.api.Pass(ctx, method, path, token, contentType, body)
 }
 
-// errNoFreshSession is look's answer when the run holds no fresh session.
-var errNoFreshSession = errors.New("no fresh agent session is held")
+// errNoLiveSession is look's answer when the run holds no live session.
+var errNoLiveSession = errors.New("no live agent session is held")
 
 // look makes a read that only looks with the session held now
 // (sessionSource.held). It starts no session, moves no end and replaces
@@ -278,7 +278,7 @@ var errNoFreshSession = errors.New("no fresh agent session is held")
 func (h *sessionCalls) look(ctx context.Context, method, path, contentType string, body []byte) (sessionapi.Passed, error) {
 	token, ok := h.sess.heldToken()
 	if !ok {
-		return sessionapi.Passed{}, errNoFreshSession
+		return sessionapi.Passed{}, errNoLiveSession
 	}
 	return h.api.Pass(ctx, method, path, token, contentType, body)
 }

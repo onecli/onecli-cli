@@ -425,7 +425,7 @@ func TestExecInTheAddressFormGivesTheCommandTheForwarderAndARunCA(t *testing.T) 
 			`"$(stat -c %a "$SSL_CERT_FILE" 2>/dev/null || stat -f %Lp "$SSL_CERT_FILE")"`)
 	env := strings.Split(h.stdout.String(), "\n")
 	proxy, bundle := envLookup(env, "HTTPS_PROXY"), envLookup(env, "SSL_CERT_FILE")
-	if !strings.HasPrefix(proxy, "http://"+localproxy.Username+":") || !strings.Contains(proxy, "@127.0.0.1:") {
+	if said, _ := saidBy(t, proxy); !strings.HasPrefix(said.Command, "sh -c") || !strings.Contains(proxy, "@127.0.0.1:") {
 		t.Errorf("the command's proxy is %q, want the forwarder", proxy)
 	}
 	if strings.Contains(h.stdout.String(), testToken) {
@@ -532,7 +532,7 @@ func TestExecInTheAddressFormSaysTheServiceTheRunAndTheCommand(t *testing.T) {
 				})
 			}))
 			script := `curl -s -w ' %{http_code}\n' http://api.example.com/own; ` +
-				`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//` + localproxy.Username + `:#//` + tc.nested.String() + `:#'); ` +
+				`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//[^:]*:#//` + tc.nested.String() + `:#'); ` +
 				`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`
 			h.ok(append(append([]string{"exec"}, tc.flags...), "--", "sh", "-c", script)...)
 			if out := h.stdout.String(); out != "from /r/api.example.com/own 200\nfrom /r/api.example.com/nested 200\n" {
