@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/skill"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 	"github.com/onecli/onecli-cli/v3/internal/update"
 )
 
@@ -35,7 +36,7 @@ func TestEnvUnknownValueDefaultsToProduction(t *testing.T) {
 }
 
 func TestAPIHostDefault(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ONECLI_ENV", "")
 	t.Setenv("ONECLI_API_HOST", "")
 	// Env var not set and no config file → default
@@ -99,7 +100,7 @@ func TestSetConfigValueEmptyURLRejected(t *testing.T) {
 func TestConfigFileRoundTrip(t *testing.T) {
 	// Use temp dir as home to isolate config file
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testhome.Set(t, dir)
 	t.Setenv("ONECLI_ENV", "")
 	t.Setenv("ONECLI_API_HOST", "")
 
@@ -126,7 +127,7 @@ func TestConfigFileRoundTrip(t *testing.T) {
 
 func TestGetConfigValueAPIHostEnvTakesPrecedence(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testhome.Set(t, dir)
 	t.Setenv("ONECLI_ENV", "")
 
 	// Set file value
@@ -145,7 +146,7 @@ func TestGetConfigValueAPIHostEnvTakesPrecedence(t *testing.T) {
 
 func TestGetConfigValueDefaultWhenNoFile(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("HOME", dir)
+	testhome.Set(t, dir)
 	t.Setenv("ONECLI_ENV", "")
 	t.Setenv("ONECLI_API_HOST", "")
 
@@ -171,7 +172,7 @@ func TestUpdateMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			t.Setenv("HOME", dir)
+			testhome.Set(t, dir)
 			t.Setenv("ONECLI_ENV", "")
 			t.Setenv(update.ModeVar, tc.env)
 			if tc.file != "" {
@@ -192,7 +193,7 @@ func TestUpdateMode(t *testing.T) {
 }
 
 func TestSetConfigValueUpdateTakesOnlyAMode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ONECLI_ENV", "")
 	if err := SetConfigValue("update", "sometimes"); !errors.Is(err, ErrInvalidConfigValue) {
 		t.Fatalf("err = %v, want ErrInvalidConfigValue", err)
@@ -207,7 +208,7 @@ func TestConfigIsWrittenForItsOwnerOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("file modes are not Unix modes on Windows")
 	}
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	if err := SetConfigValue("update", "notify"); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,7 @@ func TestConfigIsWrittenForItsOwnerOnly(t *testing.T) {
 // its owner alone. With it unset the folder is the one in the home folder.
 func TestCredentialsDirCanBeNamed(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	t.Setenv(envVar, "")
 	t.Setenv(CredentialsDirVar, "")
 	got, err := CredentialsDir()
@@ -263,7 +264,7 @@ func TestCredentialsDirCanBeNamed(t *testing.T) {
 
 // A relative folder would be another one in each working folder.
 func TestCredentialsDirRefusesARelativePath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv(CredentialsDirVar, filepath.Join("some", "folder"))
 	if dir, err := CredentialsDir(); err == nil || !strings.Contains(err.Error(), CredentialsDirVar) {
 		t.Fatalf("CredentialsDir() = %q, %v, want a refusal that names the variable", dir, err)
@@ -273,7 +274,7 @@ func TestCredentialsDirRefusesARelativePath(t *testing.T) {
 // The default vault is saved for the person's own sign-in: one kept in a
 // folder of its own has none, and theirs is there again without it.
 func TestDefaultVaultIsNotThatOfANamedFolder(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv(CredentialsDirVar, "")
 	if err := SetConfigValue("vault", "production"); err != nil {
 		t.Fatal(err)
@@ -291,7 +292,7 @@ func TestDefaultVaultIsNotThatOfANamedFolder(t *testing.T) {
 // An API is named by the variable or by api-host in the config file. The
 // hosted default that APIHost falls back to is not a name.
 func TestAPIHostNamed(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ONECLI_ENV", "")
 	t.Setenv(apiHostVar, "")
 	if APIHostNamed() {
@@ -390,7 +391,7 @@ func TestSkillMode(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			t.Setenv("HOME", dir)
+			testhome.Set(t, dir)
 			t.Setenv("ONECLI_ENV", "")
 			t.Setenv(skill.ModeVar, tc.env)
 			if tc.file != "" {
@@ -414,7 +415,7 @@ func TestSkillMode(t *testing.T) {
 }
 
 func TestSetConfigValueSkillTakesOnlyAMode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ONECLI_ENV", "")
 	for _, bad := range []string{"sometimes", "notify", ""} {
 		if err := SetConfigValue("skill", bad); !errors.Is(err, ErrInvalidConfigValue) {
@@ -442,7 +443,7 @@ func TestBrowser(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			t.Setenv("HOME", dir)
+			testhome.Set(t, dir)
 			t.Setenv("ONECLI_ENV", "")
 			t.Setenv(BrowserVar, tc.env)
 			if tc.file != "" {
@@ -466,7 +467,7 @@ func TestBrowser(t *testing.T) {
 }
 
 func TestSetConfigValueBrowserTakesOnlyAMode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ONECLI_ENV", "")
 	t.Setenv(BrowserVar, "")
 	for _, bad := range []string{"sometimes", "notify", "on", ""} {

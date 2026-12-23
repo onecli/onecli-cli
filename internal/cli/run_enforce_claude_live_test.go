@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/sandbox"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // claudeTry is one tool call the stand-in model makes. A step only readies
@@ -53,7 +54,7 @@ func TestLiveEnforcedClaudeCannotReadKeysOrSkipTheGateway(t *testing.T) {
 	}
 	const canary = "oc_device_live_SECRET"
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	project := filepath.Join(home, "project")
 	if err := os.MkdirAll(project, 0o700); err != nil {
 		t.Fatal(err)

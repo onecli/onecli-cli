@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -164,6 +165,9 @@ func TestATokenWithNoAPINamedGoesWhereAKeyGoes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" && tc.args[0] == "connect" {
+				t.Skip("'onecli connect' does not work on Windows yet")
+			}
 			sessionHome(t)
 			t.Setenv(sessionenv.TokenVar, testToken)
 			h := newHarness(t)

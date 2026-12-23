@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // throwawayHome points HOME, and everything git and the probes read from the
@@ -37,7 +39,7 @@ func throwawayHome(t *testing.T) string {
 
 	home := t.TempDir()
 	tmp := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("TMPDIR", tmp)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -157,6 +159,9 @@ func localProbes(t *testing.T, home string) []sandboxProbe {
 // sandbox, each probe must succeed (or it could not detect a hole), and the
 // home folder and the $PATH folder must end exactly as they began.
 func TestProbesLeaveNoTrace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the probes are Unix programs, for a sandbox Windows does not have")
+	}
 	home := throwawayHome(t)
 	// Content a zero-byte append must not change.
 	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("export KEEP=1\n"), 0o600); err != nil {

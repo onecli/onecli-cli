@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // profileHome is a home folder with these files, a login shell and no
@@ -20,7 +22,7 @@ func profileHome(t *testing.T, shell string, files ...string) string {
 		t.Skip("root gets /etc/profile.d/onecli.sh, not a home's files")
 	}
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testhome.Set(t, home)
 	t.Setenv("SHELL", shell)
 	t.Setenv("ZDOTDIR", "")
 	t.Setenv(ProfileVar, "")

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/filelock"
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 )
@@ -312,7 +313,7 @@ func (s *Store) Clear(ctx context.Context) error {
 	if unlock, err := s.lock(ctx); err == nil {
 		defer unlock()
 	}
-	err := os.Remove(s.path())
+	err := ownerfs.Remove(s.path())
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

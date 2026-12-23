@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -296,6 +297,9 @@ func TestBackgroundSkillSyncHonoursOffAndCI(t *testing.T) {
 // process with the agent. It syncs the skill itself before that, and
 // starts no background sync beside it: the two would read the same page.
 func TestARunSyncsTheSkillItselfBeforeItBecomesTheAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs 'onecli run', which does not work on Windows yet")
+	}
 	home, dir := sessionHome(t)
 	writeEnvFile(t, dir)
 	h := newHarness(t)

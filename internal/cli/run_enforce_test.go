@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 // ── enforceUpstream ─────────────────────────────────────────────────────
@@ -66,7 +68,10 @@ func TestParseForwarderArgs(t *testing.T) {
 // ── writeEnforceSettings ────────────────────────────────────────────────
 
 func TestWriteEnforceSettings(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	if runtime.GOOS == "windows" {
+		t.Skip("'onecli run' does not work on Windows yet, and the rules name Unix paths")
+	}
+	testhome.Set(t, t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "/elsewhere/claude")
 	path, err := writeEnforceSettings(61234)
 	if err != nil {

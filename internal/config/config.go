@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -157,7 +158,12 @@ func EnvKeysLost() string {
 // (a stored sign-in, a key taken out of the environment at start).
 func WithoutKeys(environ []string, held ...string) []string {
 	keys := slices.DeleteFunc(slices.Clone(held), func(k string) bool { return k == "" })
-	isKeyVar := func(name string) bool { return slices.Contains(KeyVars[:], name) }
+	isKeyVar := func(name string) bool {
+		if runtime.GOOS == "windows" { // it does not tell upper case from lower case here
+			name = strings.ToUpper(name)
+		}
+		return slices.Contains(KeyVars[:], name)
+	}
 	for _, kv := range environ {
 		if name, value, _ := strings.Cut(kv, "="); isKeyVar(name) && value != "" {
 			keys = append(keys, value)

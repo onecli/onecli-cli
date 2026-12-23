@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs/ownerfstest"
+	"github.com/onecli/onecli-cli/v3/internal/testhome"
 )
 
 const (
@@ -61,10 +64,7 @@ func TestStoreSaveAndLoad(t *testing.T) {
 			}
 			// Every file is for its owner alone, the id included.
 			for _, name := range files(t, dir) {
-				info, err := os.Stat(filepath.Join(dir, name))
-				if err != nil || info.Mode().Perm() != 0o600 {
-					t.Errorf("%s: mode %v, %v", name, info.Mode().Perm(), err)
-				}
+				ownerfstest.CheckMode(t, filepath.Join(dir, name), 0o600)
 			}
 			got, host, err := store.Read()
 			if err != nil || got != tt.in || host != testAPI {
@@ -215,10 +215,7 @@ func TestStoreSaveTightensTheMode(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(SignIn{APIKey: testAPIKey}, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, path, 0o600)
 	if got := strings.Join(files(t, dir), " "); got != "api-host api-key" {
 		t.Fatalf("files left: %q", got)
 	}
@@ -230,10 +227,7 @@ func TestStoreMakesTheFolderPrivate(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(dir)
-	if err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 // A folder that was there with a looser mode is tightened.
@@ -245,9 +239,7 @@ func TestStoreTightensAFolderThatWasLooser(t *testing.T) {
 	if _, _, err := NewStore(dir).Replace(both, testAPI); err != nil {
 		t.Fatal(err)
 	}
-	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-		t.Fatalf("folder mode = %v, %v", info.Mode().Perm(), err)
-	}
+	ownerfstest.CheckMode(t, dir, 0o700)
 }
 
 // A sign-in printed by mistake shows no key.
@@ -290,7 +282,7 @@ func TestStoreRemovesTheOlderIdentityFile(t *testing.T) {
 // what is stored there is not the home folder's, and the other way round.
 // So an app signs in beside a person, and signing one out leaves the other.
 func TestDefaultStoreInANamedFolderIsAnotherSignIn(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testhome.Set(t, t.TempDir())
 	t.Setenv("ONECLI_ENV", "")
 	t.Setenv("ONECLI_CREDENTIALS_DIR", "")
 	person, err := Default()

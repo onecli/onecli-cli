@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/config"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/ownerfs"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
@@ -38,6 +40,10 @@ type execOptions struct {
 	// than one could serve it. "": the gateway asks (409 multiple_services).
 	ServiceID string
 	Args      []string
+
+	// binary is the program Args names, and cmd the command that starts it.
+	binary string
+	cmd    *exec.Cmd
 
 	// held reads the calls the gateway holds for the command's session,
 	// for the notice while it runs (see holdWatch). Each way of running
@@ -210,11 +216,11 @@ func hasSessionToken() bool {
 func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) []string {
 	env := f.withoutKeys(buildChildEnv(os.Environ(), cfg.Env, caPath))
 	if caPath != "" && withPG {
-		env = append(stripKey(env, "PGSSLROOTCERT"), "PGSSLROOTCERT="+caPath)
+		env = setVar(env, "PGSSLROOTCERT", caPath)
 	}
-	env = append(stripKey(env, sessionenv.GHTokenVar), sessionenv.GHTokenVar+"="+sessionenv.GHTokenPlaceholder)
+	env = setVar(env, sessionenv.GHTokenVar, sessionenv.GHTokenPlaceholder)
 	for _, kv := range sessionenv.GitConfigPairs(func(key string) string { return envLookup(env, key) }) {
-		env = append(stripKey(env, kv[0]), kv[0]+"="+kv[1])
+		env = setVar(env, kv[0], kv[1])
 	}
 	return suppressUndiciProxyWarning(env)
 }
@@ -223,11 +229,59 @@ func (f *Factory) childEnv(cfg *api.GatewayConfig, caPath string, withPG bool) [
 // keeps the last of a name set more than once, so this reads the last.
 func envLookup(env []string, key string) string {
 	for _, kv := range slices.Backward(env) {
-		if value, ok := strings.CutPrefix(kv, key+"="); ok {
+		if name, value, ok := strings.Cut(kv, "="); ok && sameEnvName(name, key) {
 			return value
 		}
 	}
 	return ""
+}
+
+// sameEnvName reports whether a and b name the same variable. Windows does
+// not tell upper case from lower case there.
+func sameEnvName(a, b string) bool {
+	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+}
+
+// oneNameEach is env with every variable once, for Windows, where names
+// that differ only in case are one variable. The last value wins, as it
+// does there. The name in capitals does too: a shell from Git tells the
+// two apart, and scripts read HTTPS_PROXY.
+func oneNameEach(env []string) []string {
+	at := make(map[string]int, len(env))
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" { // Windows keeps a folder per drive as "=C:=C:\..."
+			out = append(out, kv)
+			continue
+		}
+		upper := strings.ToUpper(name)
+		i, seen := at[upper]
+		if !seen {
+			at[upper] = len(out)
+			out = append(out, kv)
+			continue
+		}
+		if had, _, _ := strings.Cut(out[i], "="); had == upper {
+			name = had
+		}
+		out[i] = name + "=" + value
+	}
+	return out
+}
+
+// withCurlConfig is env with what the curl of Windows needs to trust the
+// bundle at caPath: it reads no variable for that, only its own config
+// file. Elsewhere, and with no bundle, env stays as it is.
+func (o *execOptions) withCurlConfig(env []string, caPath string) ([]string, error) {
+	pairs, err := sessionenv.CurlConfigPairs(caPath, o.binary, func(key string) string { return envLookup(env, key) })
+	if err != nil {
+		return nil, fmt.Errorf("writing the curl config: %w", err)
+	}
+	for _, kv := range pairs {
+		env = setVar(env, kv[0], kv[1])
+	}
+	return env, nil
 }
 
 // withoutKeys is env for a command onecli starts. No key ever reaches the
@@ -240,11 +294,16 @@ func (f *Factory) withoutKeys(env []string) []string {
 	return config.WithoutKeys(env, in.APIKey, in.AuthKey)
 }
 
+// setVar is env with key set to value, once.
+func setVar(env []string, key, value string) []string {
+	return append(stripKey(env, key), key+"="+value)
+}
+
 // stripKey drops every KEY=... entry from env.
 func stripKey(env []string, key string) []string {
 	out := env[:0:0]
 	for _, kv := range env {
-		if !strings.HasPrefix(kv, key+"=") {
+		if name, _, ok := strings.Cut(kv, "="); !ok || !sameEnvName(name, key) {
 			out = append(out, kv)
 		}
 	}
@@ -253,9 +312,6 @@ func stripKey(env []string, key string) []string {
 
 func (o *execOptions) run(ctx context.Context) error {
 	f := o.f
-	if err := f.checkPlatform(); err != nil {
-		return err
-	}
 	args := o.Args
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
@@ -272,15 +328,22 @@ func (o *execOptions) run(ctx context.Context) error {
 		return &cliError{code: exitcode.CodeNotFound, exit: exitcode.NotFound,
 			msg: fmt.Sprintf("command not found: %s", args[0]), action: "check its name, or give its full path"}
 	}
+	// A command this system cannot start is refused here, before a session
+	// starts for it, and by a dry run too.
+	cmd, err := childCommand(binary, args)
+	if err != nil {
+		return err
+	}
+	o.Args, o.binary, o.cmd = args, binary, cmd
 	way, err := f.sessionWayFor(o.Vault)
 	if err != nil {
 		return err
 	}
 	switch way {
 	case waySignIn:
-		return o.runSession(ctx, binary, args)
+		return o.runSession(ctx)
 	case wayRun:
-		return o.runInsideRun(ctx, binary, args)
+		return o.runInsideRun(ctx)
 	}
 	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.proxyUser())
 	if err != nil {
@@ -293,7 +356,7 @@ func (o *execOptions) run(ctx context.Context) error {
 	callWay := o.detectWay(ctx, up, f.SessionAPI().BaseURL())
 	if o.DryRun {
 		return f.Printer().DryRun("Would run the command with this agent session's proxy settings", o.dryRunDetail(map[string]any{
-			"binary": binary, "args": args, "env_set": envNames(cfg, !o.NoCA), "way": callWay.String(),
+			"env_set": envNames(cfg, !o.NoCA), "way": callWay.String(),
 		}))
 	}
 	// The token the command gets: the services it can use are the ones
@@ -308,20 +371,24 @@ func (o *execOptions) run(ctx context.Context) error {
 		// The command holds no token in the address form: its own onecli
 		// commands reach the session at a handle of this forwarder.
 		srv.Local = newTokenCalls(client, token, rand.Text())
-		return o.runAddressForm(binary, args, srv, sessionstore.Session{Key: sessionstore.Key{API: client.BaseURL()}})
+		return o.runAddressForm(srv, sessionstore.Session{Key: sessionstore.Key{API: client.BaseURL()}})
 	}
 	caPath, err := o.caPath(cfg)
 	if err != nil {
 		return err
 	}
-	return o.start(binary, args, o.f.childEnv(cfg, caPath, true))
+	env, err := o.withCurlConfig(o.f.childEnv(cfg, caPath, true), caPath)
+	if err != nil {
+		return err
+	}
+	return o.start(env)
 }
 
 // runSession runs the command with a sign-in: through a forwarder in
 // this process that adds the token of the sign-in's session, whose end is
 // moved forward when a long command outlives it. The command never holds
 // the token.
-func (o *execOptions) runSession(ctx context.Context, binary string, args []string) error {
+func (o *execOptions) runSession(ctx context.Context) error {
 	f := o.f
 	if o.DryRun {
 		src, err := f.sessionSourceFor(ctx, o.Vault)
@@ -329,7 +396,7 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 			return err
 		}
 		return f.Printer().DryRun("Would run the command through an agent session your sign-in starts", o.dryRunDetail(map[string]any{
-			"binary": binary, "args": args, "vault": src.vaultLabel(),
+			"vault":   src.vaultLabel(),
 			"env_set": envNames(forwarderRunConfig(sessionstore.Session{}, "", false), !o.NoCA),
 			// The session that would be probed starts only when it runs.
 			"way": "proxy, or address when the proxy is blocked here (checked when it runs)",
@@ -354,7 +421,7 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 		return err
 	}
 	if o.detectWay(ctx, up, sess.API) == localproxy.WayAddress {
-		return o.runAddressForm(binary, args, srv, sess)
+		return o.runAddressForm(srv, sess)
 	}
 	ln, err := localproxy.Listen()
 	if err != nil {
@@ -370,14 +437,18 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	if err != nil {
 		return err
 	}
-	return o.start(binary, args, o.f.sessionChildEnv(cfg, caPath))
+	env, err := o.withCurlConfig(o.f.sessionChildEnv(cfg, caPath), caPath)
+	if err != nil {
+		return err
+	}
+	return o.start(env)
 }
 
 // runInsideRun runs the command inside an `onecli run`: the environment
 // it was given already sends its calls through the run's forwarder, for
 // the run's session, so it starts as it is. --service-id changes only the
 // user name the command gives the forwarder, which passes it on.
-func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []string) error {
+func (o *execOptions) runInsideRun(ctx context.Context) error {
 	f := o.f
 	client, err := f.runSessionClient()
 	if err != nil {
@@ -385,7 +456,7 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 	}
 	if o.DryRun {
 		return f.Printer().DryRun("Would run the command through the agent session of this onecli run",
-			o.dryRunDetail(map[string]any{"binary": binary, "args": args}))
+			o.dryRunDetail(map[string]any{}))
 	}
 	if !f.runAlive() {
 		return errRunEnded()
@@ -403,7 +474,7 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 	// For this read it uses only the session it holds now, and never renews
 	// one: watching alone does not keep the run's session alive.
 	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, "") }
-	return o.start(binary, args, env)
+	return o.start(env)
 }
 
 // signInHeldAsk reads the held calls of a sign-in's session with the
@@ -459,9 +530,10 @@ func (o *execOptions) proxyUser() string {
 	return sessionenv.ServiceProxyUser(o.ServiceID)
 }
 
-// dryRunDetail is a dry run's detail, with the service when --service-id
-// names one.
+// dryRunDetail is a dry run's detail with the command added, and the
+// service when --service-id names one.
 func (o *execOptions) dryRunDetail(detail map[string]any) map[string]any {
+	detail["binary"], detail["args"] = o.binary, o.Args
 	if o.ServiceID != "" {
 		detail["service_id"] = o.ServiceID
 	}
@@ -496,17 +568,25 @@ func envNames(cfg *api.GatewayConfig, withCA bool) []string {
 	if withCA {
 		names = append(names, caTrustKeys...)
 		names = append(names, "PGSSLROOTCERT")
+		if runtime.GOOS == "windows" {
+			names = append(names, sessionenv.CurlHomeVar)
+		}
 	}
-	names = append(names, gitAndGHNames()...)
+	names = append(names, gitAndGHNames(withCA)...)
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
 // gitAndGHNames are the names childEnv sets for git and gh, as a command
 // started from this environment gets them.
-func gitAndGHNames() []string {
+func gitAndGHNames(withCA bool) []string {
 	names := []string{sessionenv.GHTokenVar}
-	for _, kv := range sessionenv.GitConfigPairs(os.Getenv) {
+	for _, kv := range sessionenv.GitConfigPairs(func(key string) string {
+		if withCA && key == "GIT_SSL_CAINFO" {
+			return "set" // childEnv sets it to the bundle, which adds settings on Windows
+		}
+		return os.Getenv(key)
+	}) {
 		names = append(names, kv[0])
 	}
 	return names
@@ -526,9 +606,11 @@ func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
 // runs, the calls the gateway holds for it are said on its stderr. The
 // watcher is told to stop the moment the command ends, and what the
 // command answered is never its to change.
-func (o *execOptions) start(binary string, args, env []string) error {
-	cmd := exec.Command(binary, args[1:]...)
-	cmd.Args[0] = args[0]
+func (o *execOptions) start(env []string) error {
+	cmd := o.cmd
+	if runtime.GOOS == "windows" {
+		env = oneNameEach(env)
+	}
 	cmd.Env = env
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = o.f.Streams.In, o.f.Streams.Out, o.f.Streams.Err
 	if _, file := cmd.Stderr.(*os.File); !file && o.held != nil {
@@ -542,8 +624,9 @@ func (o *execOptions) start(binary string, args, env []string) error {
 		}
 		cmd.Stderr = shared
 	}
-	err := cmd.Start()
+	ended, err := startChild(cmd)
 	if err == nil {
+		defer ended()
 		stop := o.f.watchHolds(o.held, cmd.Stderr)
 		err = cmd.Wait()
 		stop()
@@ -552,7 +635,7 @@ func (o *execOptions) start(binary string, args, env []string) error {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
 			return &exitStatus{code: ee.ExitCode()}
 		}
-		return fmt.Errorf("could not start %s: %w", args[0], err)
+		return fmt.Errorf("could not start %s: %w", o.Args[0], err)
 	}
 	return nil
 }
@@ -588,13 +671,13 @@ const addressFormNote = "The proxy is blocked here: using the gateway's address 
 // alone and removed when the command ends. The command holds no token.
 // With srv.Local set to a session's calls, it gets their handle
 // (ONECLI_RUN_SESSION), so its own onecli commands speak for the session.
-func (o *execOptions) runAddressForm(binary string, args []string, srv *localproxy.Server, sess sessionstore.Session) error {
+func (o *execOptions) runAddressForm(srv *localproxy.Server, sess sessionstore.Session) error {
 	f := o.f
 	ca, err := localproxy.NewRunCA()
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "onecli-exec-")
+	dir, err := ownerfs.MkdirTemp("onecli-exec-")
 	if err != nil {
 		return fmt.Errorf("making the run's certificate folder: %w", err)
 	}
@@ -629,12 +712,17 @@ func (o *execOptions) runAddressForm(binary string, args []string, srv *localpro
 		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)
-	return o.start(binary, args, f.sessionChildEnv(cfg, caPath))
+	env, err := o.withCurlConfig(f.sessionChildEnv(cfg, caPath), caPath)
+	if err != nil {
+		return err
+	}
+	return o.start(env)
 }
 
 // writeRunCA writes the bundle a command in the address form trusts in
-// dir (private, 0700): the system roots, since a host it reaches past the
-// forwarder keeps its own certificate, then the run's CA. 0600.
+// dir (its owner's alone, see ownerfs.MkdirTemp): the system roots, since a
+// host it reaches past the forwarder keeps its own certificate, then the
+// run's CA. 0600.
 func writeRunCA(dir string, caPEM []byte) (string, error) {
 	roots, err := sessionenv.ReadSystemCAs()
 	if err != nil {

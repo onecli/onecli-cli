@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -28,20 +29,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	home, err := testhome.Move()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	realHome, tempHome = home.Real(), home.Temp()
-	code := m.Run()
-	if err := home.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
+	os.Exit(testhome.Run(func(home *testhome.Guard) int {
+		realHome, tempHome = home.Real(), home.Temp()
+		return m.Run()
+	}))
 }
 
 // The guard itself: the home, the cache folder and the config folder a
@@ -56,6 +47,9 @@ func TestTestsCannotResolveTheRealHome(t *testing.T) {
 		dir, err := read()
 		if err != nil {
 			t.Fatalf("%s folder: %v", name, err)
+		}
+		if runtime.GOOS == "windows" && strings.HasPrefix(dir, tempHome) {
+			continue // the temp folder, and so the throwaway home, is inside the real one there
 		}
 		if dir == realHome || strings.HasPrefix(dir, realHome+string(os.PathSeparator)) {
 			t.Errorf("the %s folder is %s, inside the real home", name, dir)
