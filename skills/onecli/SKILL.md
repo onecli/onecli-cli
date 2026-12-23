@@ -20,7 +20,7 @@ never see a key's value, and no onecli command prints one.
   Do what `action` says before trying anything else.
 - Exit codes: 0 ok, 1 error, 2 sign-in or session needed, 3 not found,
   4 conflict, 5 forbidden, denied or waiting for a claim (do not retry),
-  130 interrupted. `onecli approvals wait` has its own, 10 to 14, below.
+  130 interrupted. `onecli approvals wait` has its own, 10 to 15, below.
   `onecli exec` and `onecli run` exit with the command's own code.
 - `onecli <command> --help` is short and has examples. `onecli help
   exit-codes` lists every error code.

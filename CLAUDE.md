@@ -103,7 +103,7 @@ builds and signs a snapshot with a throwaway key on every PR.
   with an exit code from `internal/exitcode`; never print and exit yourself.
 - Exit codes: 0 ok, 1 error, 2 auth, 3 not found, 4 conflict, 5 forbidden,
   130 interrupted. `exec` and `run` exit with the command's own code.
-  `approvals wait` adds 10 to 14, one for each way a wait ends without an
+  `approvals wait` adds 10 to 15, one for each way a wait ends without an
   answer (`onecli help exit-codes`).
 - Server text shown at a terminal goes through `output.Clean`.
 
