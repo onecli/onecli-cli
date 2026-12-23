@@ -49,6 +49,17 @@ func TestMaskCredentials(t *testing.T) {
 			[]string{"http", "GET", "example.com/x?subscription-key=***&page=2"}},
 		{"a URL's query in a script", []string{"sh", "-c", "curl -s 'https://example.com/x?key=s3cr3t&page=2' | jq ."},
 			[]string{"sh", "-c", "curl -s 'https://example.com/x?key=***&page=2' | jq ."}},
+		// A URL written inside other text: what follows it stays readable.
+		{"a URL in a JSON body, its secret last", []string{"curl", "-d", `{"url":"https://example.com/?key=s3cr3t","amount":500}`},
+			[]string{"curl", "-d", `{"url":"https://example.com/?key=***","amount":500}`}},
+		{"a URL in a JSON body, by a name that is a secret anywhere", []string{"curl", "-d", `{"hook":"https://example.com/in?n=1&token=s3cr3t","amount":500}`},
+			[]string{"curl", "-d", `{"hook":"https://example.com/in?n=1&token=***","amount":500}`}},
+		{"a URL in escaped JSON", []string{"tool", `--json={\"url\":\"https://example.com/?sig=s3cr3t\",\"n\":1}`},
+			[]string{"tool", `--json={\"url\":\"https://example.com/?sig=***\",\"n\":1}`}},
+		{"a quoted URL in code, its secret last", []string{"python3", "-c", "print(get('https://example.com/x?page=2&key=s3cr3t').text)"},
+			[]string{"python3", "-c", "print(get('https://example.com/x?page=2&key=***').text)"}},
+		{"a quoted URL in a script, its secret last", []string{"sh", "-c", "curl -s 'https://example.com/x?page=2&key=s3cr3t' | jq .amount"},
+			[]string{"sh", "-c", "curl -s 'https://example.com/x?page=2&key=***' | jq .amount"}},
 
 		// A flag, then its value.
 		{"a flag and its value", []string{"tool", "--password", "s3cr3t", "--token", "s3cr3t", "--api-key", "s3cr3t", "--client-secret", "s3cr3t", "next"},

@@ -82,8 +82,11 @@ var (
 	// pairRE is one key=value of a query string or a form body.
 	pairRE = regexp.MustCompile(`(^|[?&;\s])([A-Za-z0-9_.\[\]%-]+)=([^&;#\s]*)`)
 	// queryRE is a URL, or an address with no scheme, up to its query's
-	// "?", then the query.
-	queryRE = regexp.MustCompile(`([^\s?#]+\?)([^\s#]*)`)
+	// "?", then the query. The query ends where the text around the URL
+	// ends it: at a space, a "#", a quote, or a character no URL holds
+	// unencoded (the backslash and the brackets of JSON and of a shell
+	// line). What follows the URL is the person's to read.
+	queryRE = regexp.MustCompile(`([^\s?#]+\?)([^\s#"'<>\\^{}|\x60]*)`)
 	// userinfoRE is the part of a URL before its host that names who asks.
 	// The secret may hold an "@": the last one before the path ends it.
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/?#\s:@]*)(:[^/?#\s]*)?@`)
@@ -199,11 +202,13 @@ func maskWord(before, word string) string {
 }
 
 // maskPairs is text with the value of each key=value masked whose key
-// names a secret, as names says.
+// names a secret, as names says. A value that is masked already stays as
+// it is: it was a URL's, and masking it again would take what follows the
+// URL in the word.
 func maskPairs(text string, names func(string) bool) string {
 	return pairRE.ReplaceAllStringFunc(text, func(pair string) string {
 		m := pairRE.FindStringSubmatch(pair)
-		if m[3] == "" || !names(m[2]) {
+		if m[3] == "" || strings.HasPrefix(m[3], Masked) || !names(m[2]) {
 			return pair
 		}
 		return m[1] + m[2] + "=" + Masked
