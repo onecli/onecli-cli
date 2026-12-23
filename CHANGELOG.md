@@ -1,5 +1,20 @@
 # Changelog
 
+## [3.25.0](https://github.com/onecli/onecli-cli/compare/v3.24.0...v3.25.0) (2026-12-23)
+
+
+### Features
+
+* **exec:** onecli exec works on Windows, without WSL ([#213](https://github.com/onecli/onecli-cli/issues/213)) ([d0d4923](https://github.com/onecli/onecli-cli/commit/d0d4923993ade74246099b578a464ddc5b7e56fd))
+* **login:** ONECLI_CREDENTIALS_DIR and --device-name, for an app that signs in apart from the person ([#209](https://github.com/onecli/onecli-cli/issues/209)) ([377c62c](https://github.com/onecli/onecli-cli/commit/377c62ccb54527fdb7612f64467b7377def74d78))
+
+
+### Bug Fixes
+
+* **run:** start Codex with a login that names no account ([#214](https://github.com/onecli/onecli-cli/issues/214)) ([f787559](https://github.com/onecli/onecli-cli/commit/f78755909119faafb138aa0cde3233b29add8e79))
+* **run:** under --enforce, Claude Code cannot read your keys either ([#212](https://github.com/onecli/onecli-cli/issues/212)) ([dd0a067](https://github.com/onecli/onecli-cli/commit/dd0a06709c13e8efcd6e9d3fc26c769f28a736b3))
+* **sandbox:** an enforced agent cannot reach hidden keys or plant what runs outside later ([#211](https://github.com/onecli/onecli-cli/issues/211)) ([7a8b7c1](https://github.com/onecli/onecli-cli/commit/7a8b7c1852a8100cdf15b2780dfbca6c26a13a5e))
+
 ## [3.24.0](https://github.com/onecli/onecli-cli/compare/v3.23.0...v3.24.0) (2026-12-22)
 
 
