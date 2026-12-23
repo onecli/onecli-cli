@@ -117,6 +117,8 @@ func TestMaskCredentials(t *testing.T) {
 			[]string{"node", "-e", `post('{"n":1,"b":"{\\"token\\":***')`}},
 		{"a JSON name with an escape in it, in Python", []string{"python3", "-c", `post(d='{"tok\\u0065n":"s3\\"cr3t","n":1}')`},
 			[]string{"python3", "-c", `post(d='{"tok\\u0065n":"***","n":1}')`}},
+		{"JSON in three quotes in Python", []string{"python3", "-c", `post(u, data="""{"n":1,"password":"s3)cr3t"}""", n=1)`},
+			[]string{"python3", "-c", `post(u, data="""{"n":1,"password":***""", n=1)`}},
 		{"JSON in a string of a JSON body", []string{"curl", "-d", `{"body":"{\"password\":\"s3\\\"cr3t\",\"tokens\":[\"s3cr3t\"],\"n\":1}","m":2}`, `{"a":"{\"b\":\"{\\\"password\\\":\\\"s3cr3t\\\",\\\"n\\\":1}\"}"}`},
 			[]string{"curl", "-d", `{"body":"{\"password\":\"***\",\"tokens\":\"***\",\"n\":1}","m":2}`, `{"a":"{\"b\":\"{\\\"password\\\":\\\"***\\\",\\\"n\\\":1}\"}"}`}},
 		{"a secret in a form body with a # in it", []string{"curl", "-d", "name=a&password=s3#cr3t"}, []string{"curl", "-d", "name=a&password=***"}},

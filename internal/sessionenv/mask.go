@@ -325,7 +325,7 @@ func argumentEnd(text string, value int, ends string) int {
 // bracket opens. The script itself is one with no closing character.
 type part struct {
 	start   int
-	closing byte
+	closing string
 	// quoted says the part stands inside quotes.
 	quoted bool
 	// raw says a backslash in it is a character like any other.
@@ -333,30 +333,32 @@ type part struct {
 }
 
 // opened is the part that opens at at in script, inside in. Its closing is
-// 0 when none does.
+// empty when none does.
 func opened(script string, at int, in part, read syntax) part {
 	rest := script[at:]
 	switch {
-	case in.quoted && (read == code || in.closing == '\''):
+	case in.quoted && (read == code || in.closing == "'"):
 		return part{}
+	case read == code && (strings.HasPrefix(rest, `"""`) || strings.HasPrefix(rest, "'''")):
+		return part{start: at + 3, closing: rest[:3], quoted: true}
 	case strings.HasPrefix(rest, "$("):
-		return part{start: at + 2, closing: ')'}
+		return part{start: at + 2, closing: ")"}
 	case strings.HasPrefix(rest, "${"):
-		return part{start: at + 2, closing: '}'}
+		return part{start: at + 2, closing: "}"}
 	case rest[0] == '"' || rest[0] == '`':
-		return part{start: at + 1, closing: rest[0], quoted: true}
+		return part{start: at + 1, closing: rest[:1], quoted: true}
 	case in.quoted:
 		return part{}
 	case strings.HasPrefix(rest, "$'"):
-		return part{start: at + 2, closing: '\'', quoted: true}
+		return part{start: at + 2, closing: "'", quoted: true}
 	case rest[0] == '\'':
-		return part{start: at + 1, closing: '\'', quoted: true, raw: read == shell}
+		return part{start: at + 1, closing: "'", quoted: true, raw: read == shell}
 	case rest[0] == '(':
-		return part{start: at + 1, closing: ')'}
+		return part{start: at + 1, closing: ")"}
 	case rest[0] == '[' && read == code:
-		return part{start: at + 1, closing: ']'}
+		return part{start: at + 1, closing: "]"}
 	case rest[0] == '{' && read == code:
-		return part{start: at + 1, closing: '}'}
+		return part{start: at + 1, closing: "}"}
 	}
 	return part{}
 }
@@ -379,25 +381,27 @@ func scriptEnd(script string, value int, read syntax, ends string) (end int, clo
 	end = len(script)
 	for at := 0; at < len(script); at++ {
 		c, in := script[at], parts[len(parts)-1]
+		closes := in.closing != "" && strings.HasPrefix(script[at:], in.closing)
 		if at == value {
 			depth = len(parts)
 			if in.quoted {
 				depth--
 			}
 		}
-		if len(parts) == depth && (c == in.closing || strings.IndexByte(partEnds, c) >= 0) {
+		if len(parts) == depth && (closes || strings.IndexByte(partEnds, c) >= 0) {
 			end = at
 			break
 		}
-		if c == in.closing {
+		if closes {
 			parts = parts[:len(parts)-1]
 			if len(parts) == depth && in.start <= value {
 				if n := in.start + argumentEnd(script[in.start:at], value-in.start, ends); n < at {
 					end = n
 					break
 				}
-				closing = string(c)
+				closing = in.closing
 			}
+			at += len(in.closing) - 1
 			continue
 		}
 		if c == '\\' {
@@ -406,7 +410,7 @@ func scriptEnd(script string, value int, read syntax, ends string) (end int, clo
 			}
 			continue
 		}
-		if p := opened(script, at, in, read); p.closing != 0 {
+		if p := opened(script, at, in, read); p.closing != "" {
 			parts = append(parts, p)
 			at = p.start - 1
 			continue
