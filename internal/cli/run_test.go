@@ -917,7 +917,7 @@ func TestAGatewayInAgentEnvIsUsedAsWritten(t *testing.T) {
 
 			// exec and connect read the same settings.
 			f := newHarness(t).factory()
-			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
+			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyName{})
 			if err != nil {
 				t.Fatal(err)
 			}

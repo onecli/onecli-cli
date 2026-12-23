@@ -207,12 +207,63 @@ func TestApprovalsWaitJSON(t *testing.T) {
 	answer, _ := got["answer"].(map[string]any)
 	if got["id"] != testApprovalID || got["state"] != "answered" || got["approve_url"] != testApproveLink ||
 		got["expires_at"] != "2026-12-17T14:43:05Z" || answer["status"] != 201.0 || answer["body"] != `{"id":"re_1"}` ||
-		answer["body_encoding"] != "utf8" || answer["body_kept"] != true {
+		answer["body_encoding"] != "utf8" || answer["body_kept"] != true || got["read_again"] != false {
 		t.Fatalf("object = %v", got)
 	}
 	if h.stderr.Len() != 0 {
 		t.Fatalf("stderr %q", h.stderr)
 	}
+}
+
+// readAgain answers with the test's call as a read its service answered:
+// the same call sent again gets this answer.
+func readAgain(expiresAt string) func(w http.ResponseWriter) {
+	call := approvalIn("answered", textAnswer(200, "{\"id\":\"re_1\"}\n"))
+	call["method"], call["readAgain"], call["expiresAt"] = "GET", true, expiresAt
+	return func(w http.ResponseWriter) { writeJSON(w, 200, call) }
+}
+
+// An answered read that is read again says so in one line after the
+// status: until when, in this place's time, and the command that drops
+// the answer, for the session the wait reached. --json says it as
+// read_again and adds no line. Any other answer adds nothing (see
+// TestApprovalsWaitPrintsTheAnswer).
+func TestApprovalsWaitSaysAReadIsReadAgain(t *testing.T) {
+	const expiresAt = "2026-12-17T14:43:05Z"
+	end, err := time.Parse(time.RFC3339, expiresAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := "onecli: the call was approved and sent. Its answer has status 200\n"
+	t.Run("with a session's token", func(t *testing.T) {
+		h := approvalHarness(t)
+		approvalAnswers(h, readAgain(expiresAt))
+		h.ok("approvals", "wait", testApprovalID)
+		want := status + "onecli: the same call sent again gets this answer until " + end.Local().Format("15:04 on Jan 2") +
+			". 'onecli approvals cancel " + testApprovalID + "' drops it, so the call is asked for again\n"
+		if got := h.stderr.String(); got != want {
+			t.Fatalf("stderr %q\nwant   %q", got, want)
+		}
+		if got := h.stdout.String(); got != "{\"id\":\"re_1\"}\n" {
+			t.Fatalf("stdout %q, want the body alone", got)
+		}
+	})
+	t.Run("an end that is not a time is shown as sent", func(t *testing.T) {
+		h := approvalHarness(t)
+		approvalAnswers(h, readAgain("soon"))
+		h.ok("approvals", "wait", testApprovalID)
+		if got := h.stderr.String(); !strings.Contains(got, "gets this answer until soon. '") {
+			t.Fatalf("stderr %q", got)
+		}
+	})
+	t.Run("--json", func(t *testing.T) {
+		h := approvalHarness(t)
+		approvalAnswers(h, readAgain(expiresAt))
+		h.ok("approvals", "wait", testApprovalID, "--json")
+		if got := h.object(); got["read_again"] != true || got["expires_at"] != expiresAt || h.stderr.Len() != 0 {
+			t.Fatalf("object = %v, stderr %q", got, h.stderr)
+		}
+	})
 }
 
 // Every other way a wait ends has an exit code and a code of its own, and
@@ -372,7 +423,10 @@ func TestApprovalsCancel(t *testing.T) {
 		t.Fatalf("calls = %+v", calls)
 	}
 	h.terminal().ok("approvals", "cancel", testApprovalID)
-	if got := h.stdout.String(); got != "✓ Cancelled the call "+testApprovalID+". Nothing was sent.\n" {
+	// The API answers the same for a call that waited and for an answered
+	// read whose kept answer it dropped, so the words are true of both.
+	if got := h.stdout.String(); got != "✓ Cancelled the call "+testApprovalID+". If it waited, nothing was sent."+
+		" If it was a read already answered, its kept answer is dropped: sent again, it is a new call.\n" {
 		t.Fatalf("stdout %q", got)
 	}
 }

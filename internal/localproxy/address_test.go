@@ -359,6 +359,35 @@ func TestAddressFormKeepsTheCommandsOwnServiceHeader(t *testing.T) {
 	}
 }
 
+// A held command's requests each say X-OneCLI-Keep: false, whatever the
+// command sent itself. With no hold the command's own header goes on.
+func TestAddressFormSaysKeepFalseForAHeldCommand(t *testing.T) {
+	for _, tc := range []struct {
+		hold      bool
+		own, want string
+	}{
+		{hold: true, want: "false"},
+		{hold: true, own: "true", want: "false"},
+		{own: "false", want: "false"},
+		{},
+	} {
+		g := newAddressGateway(t)
+		c := addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{Hold: tc.hold}})
+		req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/models", nil)
+		if tc.own != "" {
+			req.Header.Set(KeepHeader, tc.own)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if got := g.last(t).header.Values(KeepHeader); strings.Join(got, ",") != tc.want {
+			t.Errorf("hold %v, the command's own %q: the gateway got %s %q, want %q", tc.hold, tc.own, KeepHeader, got, tc.want)
+		}
+	}
+}
+
 // Only the gateway's own refusal of the token is a refused token: an
 // app's 401 goes to the command as it is, sent once, and the session is
 // kept.

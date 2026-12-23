@@ -261,7 +261,7 @@ func TestPairsAsAServiceChangesOnlyTheProxyUser(t *testing.T) {
 	s := good()
 	plainURL := "http://x:" + s.Token + "@" + s.Address
 	serviceURL := "http://service-svc_1:" + s.Token + "@" + s.Address
-	plain, named := s.Pairs(), s.PairsAs(ServiceProxyUser("svc_1"))
+	plain, named := s.Pairs(), s.PairsAs(ProxyName{ServiceID: "svc_1"})
 	if len(plain) != len(named) {
 		t.Fatalf("%d pairs, want %d", len(named), len(plain))
 	}
@@ -280,6 +280,33 @@ func TestPairsAsAServiceChangesOnlyTheProxyUser(t *testing.T) {
 	}
 	if strings.Contains(s.Render(), "service-") {
 		t.Fatal("agent.env holds a service")
+	}
+}
+
+// A proxy user name is the words the gateway reads, the hold word first,
+// and only a name made that way is read back.
+func TestProxyNameIsWordsJoinedByDots(t *testing.T) {
+	for want, name := range map[string]ProxyName{
+		"x":                   {},
+		"hold":                {Hold: true},
+		"service-svc_1":       {ServiceID: "svc_1"},
+		"hold.service-svc_1":  {Hold: true, ServiceID: "svc_1"},
+		"service-hold":        {ServiceID: "hold"},
+		"hold.service-a-b_c9": {Hold: true, ServiceID: "a-b_c9"},
+	} {
+		if got := name.String(); got != want {
+			t.Errorf("%+v is %q, want %q", name, got, want)
+		}
+		got, ok := ParseProxyName(want)
+		if says := name != (ProxyName{}); ok != says || got != name || IsProxyName(want) != says {
+			t.Errorf("%q reads as %+v, %v, want %+v, %v", want, got, ok, name, says)
+		}
+	}
+	for _, user := range []string{"", "onecli", "open", "hold.", ".hold", "holds", "hold.hold", "service-", "service-svc 1",
+		"service-svc.1", "service-svc_1.hold", "hold.service-", "hold.service-svc_1.x", "Hold", "service-" + strings.Repeat("a", 129)} {
+		if got, ok := ParseProxyName(user); ok || got != (ProxyName{}) || IsProxyName(user) {
+			t.Errorf("%q reads as %+v", user, got)
+		}
 	}
 }
 

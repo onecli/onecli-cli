@@ -44,8 +44,17 @@ func checkApprovalID(id string) error {
 // approvalWaitCommand is the command that collects the answer of the call
 // with this id. vault is the --vault the call was made with, "" for none:
 // the wait has to reach the same session.
-func approvalWaitCommand(id, vault string) string {
-	command := "onecli approvals wait " + id
+func approvalWaitCommand(id, vault string) string { return approvalCommand("wait", id, vault) }
+
+// approvalCancelCommand is the command that cancels the call with this
+// id, or drops its kept answer, for the session approvalWaitCommand
+// reaches.
+func approvalCancelCommand(id, vault string) string { return approvalCommand("cancel", id, vault) }
+
+// approvalCommand is `onecli approvals <verb> <id>` for the session of
+// vault.
+func approvalCommand(verb, id, vault string) string {
+	command := "onecli approvals " + verb + " " + id
 	if vault != "" {
 		command += " --vault " + shellWord(vault)
 	}
@@ -149,10 +158,21 @@ A call that needs approval is answered at once with 403 approval_pending:
 nothing is broken and nothing was sent. OneCLI kept the call. Give your
 person the answer's url and say what the call does. When they approve,
 OneCLI sends the kept call itself, once, and keeps the answer for you for
-15 minutes. Collect it with 'onecli approvals wait <approval_id>'.
+15 minutes. Collect it with 'onecli approvals wait <approval_id>', or by
+sending the very same call again (run the same command again).
 
 Do not send the call again in another form: a changed call is a new
 approval. To change it, cancel the old one first.
+
+Once a call that changes something has given you its answer, the same
+call sent again is a new call and a new approval. A GET or HEAD that the
+service answered with no error gets that same kept answer every time for
+those 15 minutes: 'onecli approvals cancel <approval_id>' drops it, so
+the read is asked for again.
+
+A command that makes several calls that need approval gets one call
+further each time you run it again. 'onecli exec --hold -- <command>'
+waits for your person on each of them, in one run.
 
 Alone, 'onecli approvals' lists what waits, as 'onecli approvals list'
 does. Only a person approves or denies: no command here does.`,
@@ -203,6 +223,9 @@ type approvalOut struct {
 	ExpiresAt  string             `json:"expires_at"`
 	ApproveURL string             `json:"approve_url,omitempty"`
 	Answer     *approvalAnswerOut `json:"answer"`
+	// ReadAgain says the same call sent again gets this answer until
+	// ExpiresAt, unless `onecli approvals cancel` drops it.
+	ReadAgain bool `json:"read_again"`
 }
 
 // approvalAnswerOut is the answer of a kept call. Body is text, or base64
@@ -217,7 +240,7 @@ type approvalAnswerOut struct {
 
 func toApprovalOut(a sessionapi.Approval) approvalOut {
 	out := approvalOut{ID: a.ID, State: a.State, Method: a.Method, Host: a.Host, Path: a.Path,
-		CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, ApproveURL: approveLink(a.ApproveURL)}
+		CreatedAt: a.CreatedAt, ExpiresAt: a.ExpiresAt, ApproveURL: approveLink(a.ApproveURL), ReadAgain: a.ReadAgain}
 	if a.Answer != nil {
 		out.Answer = &approvalAnswerOut{Status: a.Answer.Status, Headers: a.Answer.Headers, Body: a.Answer.Body,
 			BodyEncoding: a.Answer.BodyEncoding, BodyKept: a.Answer.BodyKept}
@@ -260,8 +283,15 @@ approval_pending answer. 'onecli approvals' lists the ids too.
 
 It sends nothing: run it as often as you like. Once your person approves,
 OneCLI sends the kept call itself, once. The answer stays for 15 minutes
-and reads the same each time. Once you have the answer, do not send the
-call again: sent again, it is a new call for your person to approve.
+and reads the same each time.
+
+Once you have the answer of a call that changes something, do not send
+the call again: sent again, it is a new call for your person to approve,
+and approving it does the thing a second time. A GET or HEAD that the
+service answered with no error is different: the same call sent again
+gets this same kept answer until the 15 minutes are over. stderr says so,
+with the time, and 'onecli approvals cancel <id>' drops the answer when
+you want the read sent anew.
 
 stdout gets the answer's body and nothing else, byte for byte as the
 service sent it, so it pipes. The status goes to stderr. With --json,
@@ -340,11 +370,25 @@ func (o *approvalWaitOptions) run(ctx context.Context, id string) error {
 	} else {
 		p.Stderr("onecli: the call was approved and sent. Its answer has status " + status)
 	}
+	if call.ReadAgain {
+		p.Stderr("onecli: the same call sent again gets this answer until " + approvalEnd(call.ExpiresAt) +
+			". '" + approvalCancelCommand(id, o.Vault) + "' drops it, so the call is asked for again")
+	}
 	if !call.Answer.BodyKept {
 		p.Stderr("onecli: the answer's body was not kept: it was larger than 1 MiB, or your organization's kept calls were at their size limit. --json gives what was kept")
 	}
 	_, err = f.Streams.Out.Write(body)
 	return err
+}
+
+// approvalEnd is an approval's end as a person reads it, in this place's
+// time. A value that is not a time is shown as the API sent it.
+func approvalEnd(expiresAt string) string {
+	t, err := time.Parse(time.RFC3339, expiresAt)
+	if err != nil {
+		return output.Clean(expiresAt)
+	}
+	return t.Local().Format("15:04 on Jan 2")
 }
 
 // await reads the call until it has its outcome or the timeout passed, and
@@ -459,7 +503,8 @@ type approvalCancelledOut struct {
 }
 
 var approvalCancelledView = output.Message(func(r approvalCancelledOut, st output.Style) string {
-	return st.Success("Cancelled the call " + r.ID + ". Nothing was sent.")
+	return st.Success("Cancelled the call " + r.ID + ". If it waited, nothing was sent." +
+		" If it was a read already answered, its kept answer is dropped: sent again, it is a new call.")
 })
 
 func newApprovalsCancelCmd(f *Factory) *cobra.Command {
@@ -467,7 +512,7 @@ func newApprovalsCancelCmd(f *Factory) *cobra.Command {
 	var dryRun bool
 	cmd := &cobra.Command{
 		Use:   "cancel <id>",
-		Short: "Take back a call that waits for approval",
+		Short: "Take back a call that waits for approval, or drop a kept answer",
 		Long: `Cancel a call OneCLI kept for this session while it still waits for your
 person. Nothing is sent, and the call leaves their approve page. <id> is
 its approval id.
@@ -477,9 +522,15 @@ is a new approval, and the old one would still wait to be approved.
 (Sending the new call with the header 'X-OneCLI-Replaces: <id>' does the
 same in one step.)
 
-Cancelling a cancelled call succeeds. A call that is being sent, or has
-its outcome, cannot be cancelled (CONFLICT, exit 4): 'onecli approvals
-wait <id>' says what became of it.`,
+It also drops the kept answer of a read. A GET or HEAD that the service
+answered with no error gets that same answer every time it is sent again,
+for 15 minutes. Cancel it to have the read sent anew: the same call sent
+after that is a new call for your person to approve. Its answer still
+reads with 'onecli approvals wait <id>'.
+
+Cancelling twice succeeds. Any other call that is being sent, or has its
+outcome, cannot be cancelled (CONFLICT, exit 4): it may have run, and
+'onecli approvals wait <id>' says what became of it.`,
 		Example: `  onecli approvals cancel 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
   onecli approvals cancel 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44 --dry-run`,
 		Args: exactArgs("<id>"),

@@ -38,7 +38,10 @@ type execOptions struct {
 	// ServiceID is the service every call of the command uses where more
 	// than one could serve it. "": the gateway asks (409 multiple_services).
 	ServiceID string
-	Args      []string
+	// Hold makes every call of the command that needs approval wait on
+	// its open connection instead of being kept.
+	Hold bool
+	Args []string
 
 	// waitVault is the vault the `onecli approvals wait` of the notice
 	// names, so that it reaches the command's session: with a sign-in the
@@ -81,6 +84,19 @@ and lists their ids. --service-id names the one to use for every call the
 command makes, for a tool that cannot send the x-onecli-service-id
 header. Its id comes from 'onecli services' or that answer.
 
+--hold makes every call of the command that needs approval wait on its
+open connection until your person answers, instead of being kept: the
+command goes on with the answer, in the same run. It is what the header
+'X-OneCLI-Keep: false' does for one call, for a tool that cannot send it.
+Use it for a command that makes several calls that need approval in a
+row, and for an answer larger than 1 MiB. The cost: the command waits up
+to 3 minutes for each call, and a client with a shorter timeout of its
+own reads a timeout. Give such a client a longer one where it has it: for
+the AWS CLI, 'aws --cli-read-timeout 200 ...'. While it waits, onecli says
+each held call on stderr, with the page where your person answers. An
+agent sees that only when the command ends, so it gives its person that
+page before it starts: 'onecli status' prints it as approve_url.
+
 Where the gateway cannot be used as a proxy (a platform's own proxy
 refuses it), exec sends each call to the gateway's address instead, by
 itself: the command trusts a certificate made for this run only, removed
@@ -113,6 +129,7 @@ onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
   onecli exec --vault Production -- gh pr list
   onecli exec --service-id <service> -- gh pr list
+  onecli exec --hold -- aws s3 cp s3://<bucket>/<key> .
   onecli exec --dry-run -- npm publish`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.Args = args
@@ -124,6 +141,7 @@ onecli exec ends with the command's own exit code.`,
 	cmd.Flags().BoolVar(&o.NoCA, "no-ca", false, "Do not set the OneCLI certificate for the command")
 	cmd.Flags().BoolVar(&o.DryRun, "dry-run", false, "Show the command and the names of the variables it would get, without running it")
 	cmd.Flags().StringVar(&o.ServiceID, "service-id", "", "Use the service with this `id` where more than one could serve a call")
+	cmd.Flags().BoolVar(&o.Hold, "hold", false, "Make each call that needs approval wait for the answer instead of being kept")
 	addSessionVaultFlag(cmd, &o.Vault)
 	return cmd
 }
@@ -193,15 +211,15 @@ func (f *Factory) fetchCA(ctx context.Context, client *sessionapi.Client) ([]byt
 
 // heldRunConfig builds the gateway configuration from the session this
 // place holds, so run and exec build the child's environment with the
-// same code. proxyUser is the proxy user name the proxy URLs carry
-// (sessionenv.ProxyUser, or a service's for one command).
-func (f *Factory) heldRunConfig(ctx context.Context, client *sessionapi.Client, withCA bool, proxyUser string) (*api.GatewayConfig, error) {
+// same code. name is the proxy user name the proxy URLs carry: the zero
+// value, or what one command says of its calls.
+func (f *Factory) heldRunConfig(ctx context.Context, client *sessionapi.Client, withCA bool, name sessionenv.ProxyName) (*api.GatewayConfig, error) {
 	s, dir, err := f.heldSettings(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 	cfg := &api.GatewayConfig{Env: map[string]string{}}
-	for _, kv := range s.PairsAs(proxyUser) {
+	for _, kv := range s.PairsAs(name) {
 		if slices.Contains(caTrustKeys, kv[0]) || kv[0] == "PGSSLROOTCERT" {
 			// Set by buildChildEnv to the combined bundle, or not at all.
 			continue
@@ -309,7 +327,7 @@ func (o *execOptions) run(ctx context.Context) error {
 	case wayRun:
 		return o.runInsideRun(ctx, binary, args)
 	}
-	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.proxyUser())
+	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.proxyName())
 	if err != nil {
 		return err
 	}
@@ -374,7 +392,7 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 	// ONECLI_VAULT may not be the one a later command picks.
 	o.waitVault = cmp.Or(o.Vault, sess.VaultID)
 	o.held = signInHeldAsk(src, client)
-	src.proxyUser = o.proxyUser()
+	src.proxyUser = o.proxyName().String()
 	src.warn = f.Streams.Err
 	notices := &gatewayNotices{w: f.Streams.Err}
 	srv := &localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted,
@@ -406,8 +424,9 @@ func (o *execOptions) runSession(ctx context.Context, binary string, args []stri
 
 // runInsideRun runs the command inside an `onecli run`: the environment
 // it was given already sends its calls through the run's forwarder, for
-// the run's session, so it starts as it is. --service-id changes only the
-// user name the command gives the forwarder, which passes it on.
+// the run's session, so it starts as it is. --hold and --service-id
+// change only the user name the command gives the forwarder, which passes
+// it on.
 func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []string) error {
 	f := o.f
 	client, err := f.runSessionClient()
@@ -422,11 +441,11 @@ func (o *execOptions) runInsideRun(ctx context.Context, binary string, args []st
 		return errRunEnded()
 	}
 	env := f.withoutKeys(os.Environ())
-	if o.ServiceID != "" {
-		if err := o.checkService(ctx, client, ""); err != nil {
-			return err
-		}
-		if env, err = serviceProxyEnv(env, o.ServiceID); err != nil {
+	if err := o.checkService(ctx, client, ""); err != nil {
+		return err
+	}
+	if name := o.proxyName(); name != (sessionenv.ProxyName{}) {
+		if env, err = namedProxyEnv(env, name, o.namingFlags()); err != nil {
 			return err
 		}
 	}
@@ -460,10 +479,13 @@ func signInHeldAsk(src *sessionSource, client *sessionapi.Client) heldAsk {
 	}
 }
 
-// serviceProxyEnv is env with the forwarder's user name, in each proxy
-// variable, changed to the one that names service id. A proxy variable
-// that is not the forwarder's is refused: the service would not be named.
-func serviceProxyEnv(env []string, id string) ([]string, error) {
+// namedProxyEnv is env with the forwarder's user name, in each proxy
+// variable, changed to the one that says name. Inside a command that
+// already says something (an outer exec --hold), its hold stays, and its
+// service stays unless name has one. A proxy variable that is not the
+// forwarder's is refused: the gateway would not be told. flags are the
+// flags that asked, for that refusal.
+func namedProxyEnv(env []string, name sessionenv.ProxyName, flags string) ([]string, error) {
 	out := slices.Clone(env)
 	changed := false
 	for i, kv := range out {
@@ -472,15 +494,21 @@ func serviceProxyEnv(env []string, id string) ([]string, error) {
 			continue
 		}
 		u, err := url.Parse(v)
-		if err != nil || u.User == nil || u.User.Username() != localproxy.Username || u.Hostname() != "127.0.0.1" {
-			return nil, validationErr("--service-id needs the proxy settings onecli run made, and " + k + " is not one of them")
+		var outer sessionenv.ProxyName
+		ours := err == nil && u.User != nil && u.Hostname() == "127.0.0.1"
+		if ours && u.User.Username() != localproxy.Username {
+			outer, ours = sessionenv.ParseProxyName(u.User.Username())
+		}
+		if !ours {
+			return nil, validationErr(flags + " needs the proxy settings onecli run made, and " + k + " is not one of them")
 		}
 		password, _ := u.User.Password()
-		u.User = url.UserPassword(sessionenv.ServiceProxyUser(id), password)
+		said := sessionenv.ProxyName{Hold: name.Hold || outer.Hold, ServiceID: cmp.Or(name.ServiceID, outer.ServiceID)}
+		u.User = url.UserPassword(said.String(), password)
 		out[i], changed = k+"="+u.String(), true
 	}
 	if !changed {
-		return nil, validationErr("--service-id needs the proxy settings onecli run made, and none is set")
+		return nil, validationErr(flags + " needs the proxy settings onecli run made, and none is set")
 	}
 	return out, nil
 }
@@ -488,20 +516,32 @@ func serviceProxyEnv(env []string, id string) ([]string, error) {
 // actionSeeServices is where a service's id is read.
 const actionSeeServices = "see your services and their ids: onecli services"
 
-// proxyUser is the proxy user name the command's calls carry: the
-// service's when --service-id names one, else the plain one.
-func (o *execOptions) proxyUser() string {
-	if o.ServiceID == "" {
-		return sessionenv.ProxyUser
+// proxyName is what the proxy user name of the command's calls says:
+// --hold and --service-id, or nothing.
+func (o *execOptions) proxyName() sessionenv.ProxyName {
+	return sessionenv.ProxyName{Hold: o.Hold, ServiceID: o.ServiceID}
+}
+
+// namingFlags are the flags proxyName came from, for an error that
+// names them.
+func (o *execOptions) namingFlags() string {
+	switch {
+	case o.Hold && o.ServiceID != "":
+		return "--hold with --service-id"
+	case o.Hold:
+		return "--hold"
 	}
-	return sessionenv.ServiceProxyUser(o.ServiceID)
+	return "--service-id"
 }
 
 // dryRunDetail is a dry run's detail, with the service when --service-id
-// names one.
+// names one, and hold when --hold holds the command's calls.
 func (o *execOptions) dryRunDetail(detail map[string]any) map[string]any {
 	if o.ServiceID != "" {
 		detail["service_id"] = o.ServiceID
+	}
+	if o.Hold {
+		detail["hold"] = true
 	}
 	return detail
 }
@@ -649,15 +689,18 @@ func (o *execOptions) runAddressForm(binary string, args []string, srv *localpro
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
 	srv.Password = password
-	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, ServiceID: o.ServiceID}
+	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, ServiceID: o.ServiceID, Hold: o.Hold}
 	o.watchCalls(srv)
 	calls, handle := srv.Local.(*sessionCalls)
 	if handle {
-		// A nested exec --service-id reaches this forwarder through the
-		// handle and names its service by the proxy user name, as with a
-		// run's forwarder: each of its requests carries that service.
-		srv.Users = sessionenv.IsServiceProxyUser
-		srv.Address.UserService = sessionenv.ServiceIDOf
+		// A nested exec --service-id or --hold reaches this forwarder
+		// through the handle and says so by the proxy user name, as with a
+		// run's forwarder: each of its requests carries what the name says.
+		srv.Users = sessionenv.IsProxyName
+		srv.Address.UserSays = func(user string) (string, bool) {
+			name, _ := sessionenv.ParseProxyName(user)
+			return name.ServiceID, name.Hold
+		}
 	}
 	go func() { _ = srv.Serve(ln) }()
 

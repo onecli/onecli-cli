@@ -7,9 +7,15 @@ is a new approval, and the old one would still wait to be approved.
 (Sending the new call with the header 'X-OneCLI-Replaces: <id>' does the
 same in one step.)
 
-Cancelling a cancelled call succeeds. A call that is being sent, or has
-its outcome, cannot be cancelled (CONFLICT, exit 4): 'onecli approvals
-wait <id>' says what became of it.
+It also drops the kept answer of a read. A GET or HEAD that the service
+answered with no error gets that same answer every time it is sent again,
+for 15 minutes. Cancel it to have the read sent anew: the same call sent
+after that is a new call for your person to approve. Its answer still
+reads with 'onecli approvals wait <id>'.
+
+Cancelling twice succeeds. Any other call that is being sent, or has its
+outcome, cannot be cancelled (CONFLICT, exit 4): it may have run, and
+'onecli approvals wait <id>' says what became of it.
 
 Usage:
   onecli approvals cancel <id> [flags]

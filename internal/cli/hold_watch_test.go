@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1197,9 +1198,21 @@ func personAtAMac(t *testing.T, h *harness) {
 }
 
 // While its command runs, exec says the call the gateway holds and opens
-// the page, in each of its three ways. The command's stdout and exit code
-// are its own.
+// the page, in each of its three ways, and the same with --hold, which
+// makes the gateway hold every call that needs approval. The command's
+// stdout and exit code are its own.
 func TestExecSaysAHeldCallAndOpensThePage(t *testing.T) {
+	for name, hold := range map[string][]string{"a call that cannot be kept": nil, "with --hold": {"--hold"}} {
+		t.Run(name, func(t *testing.T) { execSaysAHeldCall(t, hold) })
+	}
+}
+
+// execSaysAHeldCall is TestExecSaysAHeldCallAndOpensThePage for an exec
+// with flags.
+func execSaysAHeldCall(t *testing.T, flags []string) {
+	command := func(seen string, args ...string) []string {
+		return slices.Concat([]string{"exec"}, flags, args, []string{"--"}, waitsFor, []string{seen})
+	}
 	check := func(t *testing.T, h *harness, code int, token, door, before string) {
 		t.Helper()
 		if code != 7 {
@@ -1231,14 +1244,14 @@ func TestExecSaysAHeldCallAndOpensThePage(t *testing.T) {
 		h := newHarness(t)
 		personAtAMac(t, h)
 		seen := holdingAPI(t, h)
-		check(t, h, h.run(append([]string{"exec", "--no-ca", "--"}, append(waitsFor, seen)...)...), testToken, doorSession, "")
+		check(t, h, h.run(command(seen, "--no-ca")...), testToken, doorSession, "")
 	})
 	t.Run("with a sign-in's session", func(t *testing.T) {
 		h, _ := sessionHarness(t, sessionVaults[:1])
 		shortHoldTimes(t)
 		personAtAMac(t, h)
 		seen := holdingAPI(t, h)
-		check(t, h, h.run(append([]string{"exec", "--no-ca", "--vault", "team", "--"}, append(waitsFor, seen)...)...), testRunToken, doorPerson, "Using vault Team\n")
+		check(t, h, h.run(command(seen, "--no-ca", "--vault", "team")...), testRunToken, doorPerson, "Using vault Team\n")
 	})
 	t.Run("inside an onecli run", func(t *testing.T) {
 		h, run := startTestRun(t, nil)
@@ -1251,7 +1264,7 @@ func TestExecSaysAHeldCallAndOpensThePage(t *testing.T) {
 		shortHoldTimes(t)
 		personAtAMac(t, h)
 		seen := holdingAPI(t, h)
-		check(t, h, h.run(append([]string{"exec", "--"}, append(waitsFor, seen)...)...), testRunToken, doorPerson, "")
+		check(t, h, h.run(command(seen)...), testRunToken, doorPerson, "")
 	})
 }
 
@@ -1520,7 +1533,7 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		"`approval_pending` (403) means the call needs your person's approval.\n  Nothing is broken and nothing was sent yet: OneCLI kept the call",
 		"Give your person the `url`, as a bare URL on its own line, and say\n     in one line what the call does.",
 		"Run `onecli approvals wait <approval_id>`.",
-		"Or send the very same call again once they have approved: it gets\n     the answer. Sent before that, it answers `approval_pending` again at\n     once, with the same id, so never send it in a loop to wait. Do one\n     or the other, not both.",
+		"Or send the very same call again once they have approved, by running\n     the same command again: it gets the answer. Sent before that, it\n     answers `approval_pending` again at once, with the same id, so never\n     send it in a loop to wait. Do one or the other, not both.",
 		"a changed call is a new approval. To change it, cancel the old one\n     first with `onecli approvals cancel <approval_id>`, or send the new\n     call with the header `X-OneCLI-Replaces: <approval_id>`.",
 		"13 (`APPROVAL_UNKNOWN`): it was sent and no\n  answer came back, so it may have run: check before sending it again.",
 		"Lost the id? `onecli approvals` lists the calls of your session that\n  wait",
@@ -1529,9 +1542,10 @@ func TestTheHoldNoticeIsDocumented(t *testing.T) {
 		// not one of them: it is refused.
 		"A few calls cannot be kept: a body over 1 MiB, git, a call to a model\n  provider, a call whose answer carries a secret, and Postgres.",
 		"A WebSocket never\n  waits: one that needs approval is refused.",
-		// An outcome is told once, and a larger answer has its own way in.
+		// An outcome that is not the service's answer is told once, and a
+		// larger answer has its own ways in.
 		"The same call sent again is told the same outcomes as answers, once\n  each: after that it is a new call and a new approval.",
-		"To read a larger one, send the call\n  with the header `X-OneCLI-Keep: false`: it is not kept, it waits on its\n  open connection the same way, and its answer comes back whole.",
+		"To read a larger one, send the call\n  with the header `X-OneCLI-Keep: false`, or run its command under\n  `onecli exec --hold`: it is not kept, it waits on its open connection\n  the same way, and its answer comes back whole.",
 		// An organization's kept calls have a size limit, and nothing fails at it.
 		"Your organization's kept calls also share one size limit. Past it, a\n  call waits on its open connection the same way, and an answer is kept\n  without its body (`approval_answer_too_large`).",
 		"`too_many_pending_approvals` (429) means 50 calls of your session\n  already wait for approval, so this one was not kept and not sent.",

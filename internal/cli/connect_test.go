@@ -651,7 +651,7 @@ func TestAShellTokensGatewayIsAsThisMachineReachesIt(t *testing.T) {
 			"expiresAt": nil, "gateway": map[string]any{"address": "host.docker.internal:10255", "scheme": "http"}})
 	})
 	f := h.factory()
-	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
+	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyName{})
 	if err != nil {
 		t.Fatal(err)
 	}

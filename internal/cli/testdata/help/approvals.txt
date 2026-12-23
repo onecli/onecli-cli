@@ -4,10 +4,21 @@ A call that needs approval is answered at once with 403 approval_pending:
 nothing is broken and nothing was sent. OneCLI kept the call. Give your
 person the answer's url and say what the call does. When they approve,
 OneCLI sends the kept call itself, once, and keeps the answer for you for
-15 minutes. Collect it with 'onecli approvals wait <approval_id>'.
+15 minutes. Collect it with 'onecli approvals wait <approval_id>', or by
+sending the very same call again (run the same command again).
 
 Do not send the call again in another form: a changed call is a new
 approval. To change it, cancel the old one first.
+
+Once a call that changes something has given you its answer, the same
+call sent again is a new call and a new approval. A GET or HEAD that the
+service answered with no error gets that same kept answer every time for
+those 15 minutes: 'onecli approvals cancel <approval_id>' drops it, so
+the read is asked for again.
+
+A command that makes several calls that need approval gets one call
+further each time you run it again. 'onecli exec --hold -- <command>'
+waits for your person on each of them, in one run.
 
 Alone, 'onecli approvals' lists what waits, as 'onecli approvals list'
 does. Only a person approves or denies: no command here does.
@@ -18,7 +29,7 @@ Usage:
 Commands:
   list    List the calls of this session that wait for approval
   wait    Wait for a call's approval and print the service's answer
-  cancel  Take back a call that waits for approval
+  cancel  Take back a call that waits for approval, or drop a kept answer
 
 Examples:
   onecli approvals

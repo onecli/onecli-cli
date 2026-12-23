@@ -47,9 +47,10 @@ const (
 	// ProxyUser is the proxy user name a session's token goes with. It
 	// names nothing: the token, sent as the password, says who calls.
 	ProxyUser = "x"
-	// serviceProxyUserPrefix starts the proxy user name that names one
-	// service (see ServiceProxyUser).
-	serviceProxyUserPrefix = "service-"
+	// holdWord and serviceWordPrefix are the words of a proxy user name
+	// that says something of its calls (see ProxyName).
+	holdWord          = "hold"
+	serviceWordPrefix = "service-"
 	// SetupCommand is the one line that sets a place up from the token and
 	// the API in its environment when onecli is not there: it fetches the
 	// API's connect script and runs it, which writes agent.env and the
@@ -72,28 +73,58 @@ var (
 	serviceIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
-// ValidServiceID reports whether id is a service id ServiceProxyUser can
+// ValidServiceID reports whether id is a service id a ProxyName can
 // carry.
 func ValidServiceID(id string) bool { return serviceIDRE.MatchString(id) }
 
-// ServiceProxyUser is the proxy user name that names service id for every
-// call made with it ("service-<id>"): where more than one service could
-// serve a call, the gateway uses that one, as the x-onecli-service-id
-// header does for one request. Elsewhere the gateway ignores it. id must
-// pass ValidServiceID.
-func ServiceProxyUser(id string) string { return serviceProxyUserPrefix + id }
+// ProxyName is what a proxy user name tells the gateway of every call
+// made with it. The gateway reads the name as words joined by ".":
+// "hold", "service-<id>", or "hold.service-<id>". The zero value says
+// nothing and is ProxyUser.
+type ProxyName struct {
+	// Hold makes each call that needs approval wait on its open
+	// connection, as the X-OneCLI-Keep: false header does for one request.
+	Hold bool
+	// ServiceID names the service to use where more than one could serve
+	// a call, as the x-onecli-service-id header does for one request.
+	// Elsewhere the gateway ignores it. "" names none, and any other must
+	// pass ValidServiceID.
+	ServiceID string
+}
 
-// IsServiceProxyUser reports whether user is a name ServiceProxyUser makes.
-func IsServiceProxyUser(user string) bool { return ServiceIDOf(user) != "" }
-
-// ServiceIDOf is the service id a name ServiceProxyUser makes carries,
-// "" for any other name.
-func ServiceIDOf(user string) string {
-	id, ok := strings.CutPrefix(user, serviceProxyUserPrefix)
-	if !ok || !ValidServiceID(id) {
-		return ""
+// String is the proxy user name: the hold word first, then the service's.
+func (n ProxyName) String() string {
+	var words []string
+	if n.Hold {
+		words = append(words, holdWord)
 	}
-	return id
+	if n.ServiceID != "" {
+		words = append(words, serviceWordPrefix+n.ServiceID)
+	}
+	if len(words) == 0 {
+		return ProxyUser
+	}
+	return strings.Join(words, ".")
+}
+
+// ParseProxyName reads a name String makes that says something. It
+// reports false for ProxyUser and for any other name.
+func ParseProxyName(user string) (ProxyName, bool) {
+	if user == holdWord {
+		return ProxyName{Hold: true}, true
+	}
+	rest, hold := strings.CutPrefix(user, holdWord+".")
+	id, ok := strings.CutPrefix(rest, serviceWordPrefix)
+	if !ok || !ValidServiceID(id) {
+		return ProxyName{}, false
+	}
+	return ProxyName{Hold: hold, ServiceID: id}, true
+}
+
+// IsProxyName reports whether user is a name ParseProxyName reads.
+func IsProxyName(user string) bool {
+	_, ok := ParseProxyName(user)
+	return ok
 }
 
 // Plain reports whether s holds only letters, digits and underscores.
@@ -221,12 +252,12 @@ func (s Settings) NoProxy() string {
 var sharedAddressSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
 // Pairs returns the exported variables in file order.
-func (s Settings) Pairs() [][2]string { return s.PairsAs(ProxyUser) }
+func (s Settings) Pairs() [][2]string { return s.PairsAs(ProxyName{}) }
 
-// PairsAs is Pairs with the proxy URLs sent as user, such as a
-// ServiceProxyUser for one command. agent.env always holds Pairs.
-func (s Settings) PairsAs(user string) [][2]string {
-	proxy := s.ProxyURL(user)
+// PairsAs is Pairs with the proxy URLs sent under name, for one command
+// that holds its calls or names a service. agent.env always holds Pairs.
+func (s Settings) PairsAs(name ProxyName) [][2]string {
+	proxy := s.ProxyURL(name.String())
 	noProxy := s.NoProxy()
 	var out [][2]string
 	if s.SessionID != "" {

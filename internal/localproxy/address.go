@@ -2,6 +2,7 @@ package localproxy
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -32,11 +33,15 @@ type AddressForm struct {
 	// more than one could serve it. The address form has no proxy user
 	// name to carry it, so it goes in ServiceIDHeader.
 	ServiceID string
-	// UserService, when set, is the service id a user name Server.Users
-	// accepted names: a command that asks the proxy for one service (a
-	// nested onecli exec --service-id) gets it on each of its requests,
-	// in place of ServiceID.
-	UserService func(user string) string
+	// Hold, when set, makes each request that needs approval wait on its
+	// open connection instead of being kept: it goes with KeepHeader.
+	Hold bool
+	// UserSays, when set, reads a user name Server.Users accepted: the
+	// service it names ("" for none) and whether it holds. A command that
+	// asks the proxy for either (a nested onecli exec --service-id or
+	// --hold) gets it on each of its requests: its service in place of
+	// ServiceID, its hold added to Hold.
+	UserSays func(user string) (serviceID string, hold bool)
 
 	once      sync.Once
 	transport *http.Transport
@@ -45,6 +50,18 @@ type AddressForm struct {
 // ServiceIDHeader names the service one request is for, where more than
 // one could serve it.
 const ServiceIDHeader = "X-Onecli-Service-Id"
+
+// KeepHeader says whether one request that needs approval is kept and
+// answered at once. "false": it waits on its open connection.
+const KeepHeader = "X-Onecli-Keep"
+
+// calls is what the forwarder adds to each request of one connection.
+type calls struct {
+	// service is the service the requests are for, "" for none named.
+	service string
+	// hold makes the requests that need approval wait.
+	hold bool
+}
 
 // addressPrefix starts the path of the address form.
 const addressPrefix = "/r/"
@@ -115,16 +132,17 @@ func authority(hostport, defaultPort string) string {
 // form: a CONNECT becomes a TLS session the forwarder ends, with any
 // number of requests; a plain-HTTP proxy request is one request.
 func (s *Server) serveAddress(conn net.Conn, br *bufio.Reader, req *http.Request, user string) {
-	service := s.Address.ServiceID
-	if user != "" && s.Address.UserService != nil {
-		service = s.Address.UserService(user)
+	says := calls{service: s.Address.ServiceID, hold: s.Address.Hold}
+	if user != "" && s.Address.UserSays != nil {
+		service, hold := s.Address.UserSays(user)
+		says = calls{service: cmp.Or(service, says.service), hold: hold || says.hold}
 	}
 	if req.Method != http.MethodConnect {
 		port := req.URL.Port()
 		if port == "" {
 			port = "80"
 		}
-		s.forwardAddress(conn, req, authority(net.JoinHostPort(req.URL.Hostname(), port), "80"), service, false)
+		s.forwardAddress(conn, req, authority(net.JoinHostPort(req.URL.Hostname(), port), "80"), says, false)
 		return
 	}
 	host, _, err := net.SplitHostPort(req.Host)
@@ -159,7 +177,7 @@ func (s *Server) serveAddress(conn net.Conn, br *bufio.Reader, req *http.Request
 			return
 		}
 		_ = tc.SetDeadline(time.Time{})
-		if !s.forwardAddress(tc, r, target, service, true) {
+		if !s.forwardAddress(tc, r, target, says, true) {
 			return
 		}
 	}
@@ -174,10 +192,10 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// forwardAddress sends r to the gateway in the address form for target
-// for service ("" for none named) and writes the answer to w. It reports whether the connection may carry
-// another request.
-func (s *Server) forwardAddress(w io.Writer, r *http.Request, target, service string, keepAlive bool) bool {
+// forwardAddress sends r to the gateway in the address form for target,
+// with what says adds, and writes the answer to w. It reports whether the
+// connection may carry another request.
+func (s *Server) forwardAddress(w io.Writer, r *http.Request, target string, says calls, keepAlive bool) bool {
 	if upgrade(r.Header) {
 		writeRefusal(w, noUpgrade)
 		return false
@@ -190,10 +208,10 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target, service st
 		}
 	}
 	retryable := r.ContentLength == 0
-	resp, u, err := s.sendAddress(r, target, service)
+	resp, u, err := s.sendAddress(r, target, says)
 	if err == nil && gatewayRefused(resp) && s.Refused != nil && s.Refused(u) && retryable {
 		_ = resp.Body.Close()
-		resp, u, err = s.sendAddress(r, target, service)
+		resp, u, err = s.sendAddress(r, target, says)
 	}
 	if err != nil {
 		writeRefusal(w, "onecli: the gateway could not be reached at its address: "+oneLine(err)+"\n")
@@ -233,9 +251,9 @@ func gatewayRefused(resp *http.Response) bool {
 	return resp.StatusCode == http.StatusUnauthorized && slices.Contains(resp.Header.Values("WWW-Authenticate"), gatewayChallenge)
 }
 
-// sendAddress sends r to the current upstream's address form, for
-// service when one is named.
-func (s *Server) sendAddress(r *http.Request, target, service string) (*http.Response, Upstream, error) {
+// sendAddress sends r to the current upstream's address form, with what
+// says adds.
+func (s *Server) sendAddress(r *http.Request, target string, says calls) (*http.Response, Upstream, error) {
 	u, err := s.Upstream(r.Context())
 	if err != nil {
 		return nil, u, err
@@ -258,8 +276,11 @@ func (s *Server) sendAddress(r *http.Request, target, service string) (*http.Res
 	}
 	out.Header = requestHeaders(r.Header)
 	out.Header.Set("Authorization", "Bearer "+u.password)
-	if service != "" {
-		out.Header.Set(ServiceIDHeader, service)
+	if says.service != "" {
+		out.Header.Set(ServiceIDHeader, says.service)
+	}
+	if says.hold {
+		out.Header.Set(KeepHeader, "false")
 	}
 	resp, err := s.Address.client(u).RoundTrip(out)
 	return resp, u, err
@@ -309,7 +330,8 @@ func dropHop(h http.Header) {
 // requestHeaders are the headers of the command's request that go to the
 // gateway. The command's own Authorization is replaced by the token. Its
 // own ServiceIDHeader goes on, as it does through the proxy: the gateway
-// reads it on the address form too. --service-id replaces it.
+// reads it on the address form too. --service-id replaces it. Its own
+// KeepHeader goes on the same way, and --hold replaces it.
 func requestHeaders(in http.Header) http.Header {
 	h := in.Clone()
 	dropHop(h)

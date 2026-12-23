@@ -158,8 +158,8 @@ type sessionSource struct {
 	// life is how long the session lasts from its last extension.
 	life time.Duration
 	// proxyUser is the proxy user name the forwarder sends the session's
-	// token with: gatewayUser, or a service's (sessionenv.ServiceProxyUser)
-	// for one command. Set before the forwarder starts, never after.
+	// token with: gatewayUser, or what one command says of its calls
+	// (sessionenv.ProxyName). Set before the forwarder starts, never after.
 	proxyUser string
 	// gateway is the person's --gateway, "" when not given (see
 	// localGatewayAddress).

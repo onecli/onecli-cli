@@ -20,6 +20,19 @@ and lists their ids. --service-id names the one to use for every call the
 command makes, for a tool that cannot send the x-onecli-service-id
 header. Its id comes from 'onecli services' or that answer.
 
+--hold makes every call of the command that needs approval wait on its
+open connection until your person answers, instead of being kept: the
+command goes on with the answer, in the same run. It is what the header
+'X-OneCLI-Keep: false' does for one call, for a tool that cannot send it.
+Use it for a command that makes several calls that need approval in a
+row, and for an answer larger than 1 MiB. The cost: the command waits up
+to 3 minutes for each call, and a client with a shorter timeout of its
+own reads a timeout. Give such a client a longer one where it has it: for
+the AWS CLI, 'aws --cli-read-timeout 200 ...'. While it waits, onecli says
+each held call on stderr, with the page where your person answers. An
+agent sees that only when the command ends, so it gives its person that
+page before it starts: 'onecli status' prints it as approve_url.
+
 Where the gateway cannot be used as a proxy (a platform's own proxy
 refuses it), exec sends each call to the gateway's address instead, by
 itself: the command trusts a certificate made for this run only, removed
@@ -57,11 +70,14 @@ Examples:
   onecli exec -- curl https://api.github.com/user
   onecli exec --vault Production -- gh pr list
   onecli exec --service-id <service> -- gh pr list
+  onecli exec --hold -- aws s3 cp s3://<bucket>/<key> .
   onecli exec --dry-run -- npm publish
 
 Flags:
       --dry-run         Show the command and the names of the variables it
                         would get, without running it
+      --hold            Make each call that needs approval wait for the
+                        answer instead of being kept
       --no-ca           Do not set the OneCLI certificate for the command
       --service-id id   Use the service with this id where more than one
                         could serve a call

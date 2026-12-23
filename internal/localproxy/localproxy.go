@@ -128,7 +128,8 @@ type Server struct {
 	// Users, when set, reports whether a request may come with user in
 	// place of Username (the password is the same). The gateway then gets
 	// that user name with the upstream's password: it is how one command
-	// names the service its calls are for. Not set: only Username.
+	// names the service its calls are for, or has them held. Not set: only
+	// Username.
 	Users func(user string) bool
 	// Local, when set, answers a request sent to the forwarder itself. It
 	// is asked only when the request names this listener's own loopback

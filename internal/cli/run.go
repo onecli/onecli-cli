@@ -202,7 +202,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyUser); err != nil {
+		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyName{}); err != nil {
 			return err
 		}
 		skillAPI = held.client.BaseURL()

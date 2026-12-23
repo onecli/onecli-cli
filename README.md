@@ -365,7 +365,7 @@ itself, once, and keeps the service's answer for 15 minutes.
 ```
 onecli approvals                        The calls of this session that wait, and the approve page
 onecli approvals wait <id>              Wait for the outcome, and print the service's answer
-onecli approvals cancel <id>            Take a waiting call back. Nothing is sent
+onecli approvals cancel <id>            Take a waiting call back, or drop a read's kept answer
 ```
 
 `onecli approvals wait` writes the answer's body to stdout, byte for byte
@@ -385,6 +385,41 @@ ended:
 
 `--json` prints one object instead: the call, its state, and the answer's
 status, headers and body.
+
+The same call sent again, by running the same command again, gets the
+answer too. What it gets after that depends on the call:
+
+- **A call that changes something** (every method but GET and HEAD) is
+  told its answer once, by `onecli approvals wait` or by the same call
+  sent again. Sent after that, it is a new call and a new approval, and
+  approving it does the thing a second time.
+- **A read** (GET or HEAD) that the service answered with no error gets
+  that same kept answer every time it is sent again, for the 15 minutes.
+  It is not sent to the service again. `onecli approvals wait` says so on
+  stderr, with the time it ends, and `--json` has `"read_again": true`.
+  `onecli approvals cancel <id>` drops the kept answer: the same call sent
+  after that is a new call and a new approval. The header
+  `X-OneCLI-Replaces: <id>` on the new call does the same in one step.
+- **Everything else** is told once, for a read too: denied, expired, an
+  error from the service, and an answer whose body was not kept.
+
+A command that makes several calls, each needing approval, stops at the
+first one that waits. `aws s3 cp` from a bucket makes two reads: run
+again after each approval, it gets one call further each time, because
+the reads already answered are answered again from what was kept. To do
+it in one run, hold the calls instead:
+
+```
+onecli exec --hold -- aws s3 cp s3://<bucket>/<key> .
+```
+
+With `--hold` no call of the command is kept. Each one that needs
+approval waits on its open connection until the person answers, for up
+to 3 minutes, and the command goes on with the answer. Use it also for a
+command that makes several calls that change something: without it, the
+command run again sends its first write again, which asks for a second
+approval. The cost: the command waits for a person, and a tool that gives
+up on a silent connection ends with a timeout.
 
 A call sent with `onecli exec` ends at once with that 403, so when its
 command ended `exec` says on stderr each kept call of the session that
@@ -409,12 +444,13 @@ provider, a call whose answer carries a secret, and Postgres. The gateway
 holds such a call on its open connection instead, for up to 3 minutes, and
 the command that made it only waits. (A WebSocket that needs approval is
 refused: it never waits.) A call sent with the header `X-OneCLI-Keep: false`
-is held the same way: that is how to read an answer over 1 MiB, which a
+is held the same way, as every call of a command under `onecli exec --hold`
+is: that is how to read an answer over 1 MiB, which a
 kept call does not keep. An organization's kept calls also share one size
 limit: past it, a call is held the same way, and an answer is kept without
-its body (`approval_answer_too_large`). The header applies to a new call
+its body (`approval_answer_too_large`). The header and `--hold` apply to a new call
 only: while the same call of the session is still kept, it is answered as
-that kept call, with or without the header, so collect its outcome or
+that kept call, with or without them, so collect its outcome or
 cancel it first. While the command runs, `exec` says each held call too:
 
 ```

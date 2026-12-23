@@ -376,6 +376,11 @@ type Approval struct {
 	ApproveURL string `json:"approveUrl"`
 	// Answer is set in StateAnswered only.
 	Answer *Answer `json:"answer"`
+	// ReadAgain says the same call sent again gets this same answer, every
+	// time until ExpiresAt, unless the answer is dropped (CancelApproval).
+	// It is true for a GET or HEAD its service answered with a status
+	// under 400 and a body that was kept. Any other outcome is told once.
+	ReadAgain bool `json:"readAgain"`
 }
 
 // Answer is what came back for a kept call: the service's answer, or
@@ -441,7 +446,8 @@ func (c *Client) Approval(ctx context.Context, token, id string, wait time.Durat
 }
 
 // CancelApproval takes back a kept call of the calling session that still
-// waits: DELETE /v2/agent-sessions/me/approvals/{id}. Nothing is sent to
+// waits, or drops the kept answer of one that is read again
+// (Approval.ReadAgain): DELETE /v2/agent-sessions/me/approvals/{id}. Nothing is sent to
 // the service. Cancelling a cancelled call succeeds. A call that is being
 // sent or has another outcome is an *Error with 409.
 func (c *Client) CancelApproval(ctx context.Context, token, id string) error {

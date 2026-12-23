@@ -446,9 +446,51 @@ func TestExecInsideARun(t *testing.T) {
 		t.Fatalf("proxy does not name the service:\n%s", env)
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_none", "--", "env")
+
+	// --hold names the hold the same way, before the service's.
+	for user, flags := range map[string][]string{
+		"hold":               {"--hold"},
+		"hold.service-svc_2": {"--hold", "--service-id", "svc_2"},
+	} {
+		h.ok(append(append([]string{"exec"}, flags...), "--", "env")...)
+		want := strings.Replace(run.proxyURL, "//onecli:", "//"+user+":", 1)
+		if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || !strings.Contains(env, "http_proxy="+want+"\n") {
+			t.Fatalf("%v: proxy does not say %s:\n%s", flags, user, env)
+		}
+	}
+	t.Run("inside a command that already says something", func(t *testing.T) {
+		for _, tc := range []struct {
+			outer string
+			flags []string
+			want  string
+		}{
+			{outer: "hold", flags: []string{"--service-id", "svc_2"}, want: "hold.service-svc_2"},
+			{outer: "service-svc_1", flags: []string{"--hold"}, want: "hold.service-svc_1"},
+			{outer: "hold.service-svc_1", flags: []string{"--service-id", "svc_2"}, want: "hold.service-svc_2"},
+			{outer: "hold", want: "hold"},
+		} {
+			for _, kv := range sessionenv.ProxyPairs(strings.Replace(run.proxyURL, "//onecli:", "//"+tc.outer+":", 1), "localhost,127.0.0.1") {
+				t.Setenv(kv[0], kv[1])
+			}
+			h.ok(append(append([]string{"exec"}, tc.flags...), "--", "env")...)
+			want := strings.Replace(run.proxyURL, "//onecli:", "//"+tc.want+":", 1)
+			if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") {
+				t.Errorf("inside %s with %v: proxy does not say %s:\n%s", tc.outer, tc.flags, tc.want, env)
+			}
+		}
+	})
 	t.Run("a proxy that is not the run's", func(t *testing.T) {
 		t.Setenv("HTTPS_PROXY", "http://corp-proxy:3128")
-		h.fails(exitcode.CodeValidation, exitcode.Error, "exec", "--service-id", "svc_2", "--", "env")
+		for flag, flags := range map[string][]string{
+			"--service-id":             {"--service-id", "svc_2"},
+			"--hold":                   {"--hold"},
+			"--hold with --service-id": {"--hold", "--service-id", "svc_2"},
+		} {
+			e := h.fails(exitcode.CodeValidation, exitcode.Error, append(append([]string{"exec"}, flags...), "--", "env")...)
+			if want := flag + " needs the proxy settings onecli run made, and HTTPS_PROXY is not one of them"; e.Error != want {
+				t.Errorf("error %q, want %q", e.Error, want)
+			}
+		}
 	})
 
 	h.ok("exec", "--dry-run", "--", "env")
@@ -598,8 +640,9 @@ func TestTheAgentsOwnCommandsInsideAnEnforcedRun(t *testing.T) {
 	}
 }
 
-// The run's forwarder passes on its own user name and a service's, and
-// no other: a command cannot make up a user name for the gateway.
+// The run's forwarder passes on its own user name and one that names a
+// hold, a service or both, and no other: a command cannot make up a user
+// name for the gateway.
 func TestTheRunsForwarderTakesOnlyItsOwnUsersNames(t *testing.T) {
 	_, run := startTestRun(t, nil)
 	u, err := url.Parse(run.proxyURL)
@@ -608,11 +651,18 @@ func TestTheRunsForwarderTakesOnlyItsOwnUsersNames(t *testing.T) {
 	}
 	password, _ := u.User.Password()
 	for user, refused := range map[string]bool{
-		localproxy.Username:                  false,
-		sessionenv.ServiceProxyUser("svc_1"): false,
-		"someone":                            true,
-		"service-":                           true,
-		"service-svc 1":                      true,
+		localproxy.Username:  false,
+		"service-svc_1":      false,
+		"hold":               false,
+		"hold.service-svc_1": false,
+		"someone":            true,
+		"service-":           true,
+		"service-svc 1":      true,
+		"hold.":              true,
+		"hold.someone":       true,
+		"service-svc_1.hold": true,
+		"open":               true,
+		sessionenv.ProxyUser: true,
 	} {
 		conn, err := net.Dial("tcp", u.Host)
 		if err != nil {

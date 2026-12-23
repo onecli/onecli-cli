@@ -144,10 +144,10 @@ onecli disconnect                 # end the session when you are done
      in one line what the call does.
   2. Run `onecli approvals wait <approval_id>`. It waits for your person
      and returns when they answered, with the service's answer on stdout.
-     Or send the very same call again once they have approved: it gets
-     the answer. Sent before that, it answers `approval_pending` again at
-     once, with the same id, so never send it in a loop to wait. Do one
-     or the other, not both.
+     Or send the very same call again once they have approved, by running
+     the same command again: it gets the answer. Sent before that, it
+     answers `approval_pending` again at once, with the same id, so never
+     send it in a loop to wait. Do one or the other, not both.
   3. Do not send the call again in another form to get past the approval:
      a changed call is a new approval. To change it, cancel the old one
      first with `onecli approvals cancel <approval_id>`, or send the new
@@ -161,10 +161,45 @@ onecli disconnect                 # end the session when you are done
   14: it still waits when `--timeout` passed: run the same command again,
   it sends nothing. 3: no such call for your session. The answer is kept
   for 15 minutes after the call settles, and reads the same each time.
-  Once you have collected it, the same call sent again is a new call and a
-  new approval. A denied call is your person's answer: do not send it
+  A denied call is your person's answer: do not send it
   again on your own, and do not look for another way round. Send it again
   only when they ask you to: it is then a new approval.
+- What the same call gets once it was answered depends on the call:
+  - A call that changes something (every method but GET and HEAD) is told
+    its answer once: by `onecli approvals wait`, or by the same call sent
+    again. Sent after that, it is a new call and a new approval, and
+    approving it does the thing a second time. Once you have the answer,
+    do not send the call again unless you want it done again.
+  - A read (GET or HEAD) that the service answered with no error gets
+    that same kept answer every time you send it again in those 15
+    minutes, also after `onecli approvals wait` printed it. It is not
+    sent to the service again, so what you read is as old as the first
+    answer. `onecli approvals wait` says so on stderr, with the time it
+    ends, and its `--json` has `read_again: true`. To have the read sent
+    anew, run `onecli approvals cancel <approval_id>` first, or send it
+    with the header `X-OneCLI-Replaces: <approval_id>`: it is then a new
+    call and a new approval.
+  - Everything else is told once, for a read too: the outcomes below, an
+    error from the service (status 400 or more) and a refusal of
+    OneCLI's own.
+- A command that makes several calls, each needing approval (`aws s3 cp`
+  from a bucket asks whether the file is there, then fetches it), stops at
+  the first call that waits. Run it again after your person approved: the
+  reads already answered are answered again from what was kept, and the
+  command gets one call further each run. To do it in one run, or when the
+  command makes several calls that change something, use
+  `onecli exec --hold -- <command>`: no call of it is kept. Each one that
+  needs approval waits on its open connection until your person answers,
+  for up to 3 minutes, and the command goes on. onecli says each waiting
+  call on stderr, with the link. Without `--hold`, a command run again
+  sends its first write again once that write's answer was told, which
+  asks your person to approve it a second time. The cost of `--hold`: the
+  command waits for your person, and a tool that gives up on a silent
+  connection (often after 60 seconds) ends with a timeout. Give the tool a
+  longer timeout where it has one: for the AWS CLI,
+  `aws --cli-read-timeout 200 ...`. While the command waits you can tell
+  your person nothing, so give them the approve page before you start:
+  `onecli status` prints it as `approve_url`.
 - The same call sent again is told the same outcomes as answers, once
   each: after that it is a new call and a new approval.
   `manual_approval_denied` (403) with `reason` `declined` or `expired`,
@@ -175,7 +210,8 @@ onecli disconnect                 # end the session when you are done
   not kept: it was over 1 MiB, or your organization's kept calls were at
   their size limit. The call ran: if it changed anything, do not send it
   again. Read what you need with a smaller request, or send the
-  read with the header `X-OneCLI-Keep: false`.
+  read with the header `X-OneCLI-Keep: false`, or run its command under
+  `onecli exec --hold`.
   A call you cancelled or replaced is a new call when sent again.
   `approval_cancelled` (403) answers only a call that was cancelled just
   as it was being answered, and nothing was sent.
@@ -183,7 +219,7 @@ onecli disconnect                 # end the session when you are done
   on each send: the date, a tracing id, the time in an AWS signature, an
   `Idempotency-Key`. The kept call is sent once, with the key it first
   came with. To make the same call a second time on purpose, collect the
-  first one's answer first.
+  first one's answer first, and for a read drop its kept answer as above.
 - Lost the id? `onecli approvals` lists the calls of your session that
   wait, with their ids and the approve page (`approve_url`).
 - Many writes at once: still send them in parallel, with the
@@ -201,8 +237,9 @@ onecli disconnect                 # end the session when you are done
   second one: its approval ends with the connection. A WebSocket never
   waits: one that needs approval is refused.
 - A kept answer holds up to 1 MiB. To read a larger one, send the call
-  with the header `X-OneCLI-Keep: false`: it is not kept, it waits on its
-  open connection the same way, and its answer comes back whole.
+  with the header `X-OneCLI-Keep: false`, or run its command under
+  `onecli exec --hold`: it is not kept, it waits on its open connection
+  the same way, and its answer comes back whole.
 - Your organization's kept calls also share one size limit. Past it, a
   call waits on its open connection the same way, and an answer is kept
   without its body (`approval_answer_too_large`).

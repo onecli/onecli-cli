@@ -593,11 +593,41 @@ func TestExecSessionServiceIDReachesTheGatewayAsTheService(t *testing.T) {
 	if h.stdout.String() != "through-gateway" {
 		t.Fatalf("stdout %q", h.stdout)
 	}
-	if seen.Load() != localproxy.BasicAuth(sessionenv.ServiceProxyUser("svc_1"), testRunToken) {
+	if seen.Load() != localproxy.BasicAuth("service-svc_1", testRunToken) {
 		t.Fatalf("gateway saw %v", seen.Load())
 	}
 
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_9", "--", "curl", "-s", "http://example.com/x")
+}
+
+// With --hold and a sign-in, the forwarder sends the session's token with
+// the hold word as the proxy user name, before the service's when
+// --service-id names one.
+func TestExecSessionHoldReachesTheGatewayAsAHold(t *testing.T) {
+	for user, flags := range map[string][]string{
+		"hold":               {"--hold"},
+		"hold.service-svc_1": {"--hold", "--service-id", "svc_1"},
+	} {
+		h, seen := stubGatewaySession(t)
+		h.ok(append(append([]string{"exec"}, flags...), "--", "curl", "-s", "http://example.com/x")...)
+		if h.stdout.String() != "through-gateway" {
+			t.Fatalf("%v: stdout %q", flags, h.stdout)
+		}
+		if seen.Load() != localproxy.BasicAuth(user, testRunToken) {
+			t.Fatalf("%v: gateway saw %v", flags, seen.Load())
+		}
+	}
+}
+
+func TestExecSessionHoldDryRunSaysSo(t *testing.T) {
+	h, s := sessionHarness(t, sessionVaults)
+	h.ok("exec", "--dry-run", "--vault", "Production", "--hold", "--", "true")
+	if s.count() != 0 {
+		t.Fatal("a dry run started a session")
+	}
+	if payload, _ := h.object()["payload"].(map[string]any); payload["hold"] != true {
+		t.Fatalf("payload %v", payload)
+	}
 }
 
 func TestExecSessionServiceIDDryRunStartsNothing(t *testing.T) {

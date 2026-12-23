@@ -119,6 +119,58 @@ func TestExecServiceIDNamesTheServiceForEveryCall(t *testing.T) {
 	}
 }
 
+// ---- exec --hold ----
+
+// The proxy variables of a command run with --hold: every one carries the
+// hold word, before the service's when --service-id names one, so the
+// gateway holds every call the command makes.
+func TestExecHoldNamesHoldForEveryCall(t *testing.T) {
+	for user, flags := range map[string][]string{
+		"hold":               {"--hold"},
+		"hold.service-svc_2": {"--hold", "--service-id", "svc_2"},
+	} {
+		sessionHome(t)
+		t.Setenv(sessionenv.TokenVar, testToken)
+		h := newHarness(t)
+		h.ok(append(append([]string{"exec", "--no-ca"}, flags...), "--", "env")...)
+		env := strings.Split(h.stdout.String(), "\n")
+		for _, k := range []string{"HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"} {
+			want := k + "=http://" + user + ":" + testToken + "@gw.example.com:10255"
+			if !slices.Contains(env, want) {
+				t.Errorf("%v: child env lacks %q", flags, want)
+			}
+		}
+	}
+}
+
+// A dry run says when the command's calls would be held, and only then.
+func TestExecHoldDryRun(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	for _, tc := range []struct {
+		flags   []string
+		hold    any
+		service any
+	}{
+		{flags: nil},
+		{flags: []string{"--hold"}, hold: true},
+		{flags: []string{"--hold", "--service-id", "svc_2"}, hold: true, service: "svc_2"},
+	} {
+		h := newHarness(t)
+		h.ok(append(append([]string{"exec", "--dry-run"}, tc.flags...), "--", "true")...)
+		payload, _ := h.object()["payload"].(map[string]any)
+		if payload["hold"] != tc.hold || payload["service_id"] != tc.service {
+			t.Errorf("%v: payload %v", tc.flags, payload)
+		}
+	}
+	h := newHarness(t)
+	h.terminal()
+	h.ok("exec", "--dry-run", "--hold", "--", "true")
+	if !strings.Contains(h.stdout.String(), `"hold": true`) {
+		t.Errorf("a person is not told the calls are held:\n%s", h.stdout)
+	}
+}
+
 func TestExecServiceIDRefusals(t *testing.T) {
 	t.Run("an id the gateway could not read is never sent", func(t *testing.T) {
 		sessionHome(t)
@@ -267,46 +319,73 @@ func TestExecInTheAddressFormGivesATokenSessionsHandle(t *testing.T) {
 	}
 }
 
-// A nested `onecli exec --service-id svc_2` inside a token session's
-// command in the address form reaches this forwarder by the proxy user
-// name that names the service (serviceProxyEnv): the forwarder takes it
-// and each of its requests names svc_2 for the gateway. The command's own
-// requests keep the user name onecli and name no service.
-func TestExecInTheAddressFormTakesANestedExecsService(t *testing.T) {
-	sessionHome(t)
-	t.Setenv(sessionenv.TokenVar, testToken)
-	var mu sync.Mutex
-	var seen []http.Header
-	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		seen = append(seen, r.Header.Clone())
-		mu.Unlock()
-		_, _ = io.WriteString(w, "from "+r.URL.Path)
-	}))
-	t.Cleanup(gw.Close)
-	h := newHarness(t)
-	h.detect = addressWay
-	h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, sessionapi.Self{
-			ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
-			Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
+// In the address form the forwarder says what exec was told on each
+// request: the service in its header, and hold as X-OneCLI-Keep: false. A
+// nested `onecli exec` inside a token session's command reaches this
+// forwarder by a proxy user name that says something (namedProxyEnv):
+// its requests carry the service it names in place of the command's, and
+// are held when either says so. The command's own requests keep the user
+// name onecli.
+func TestExecInTheAddressFormSaysTheServiceAndTheHold(t *testing.T) {
+	type said struct{ service, keep string }
+	for _, tc := range []struct {
+		name   string
+		flags  []string
+		nested sessionenv.ProxyName
+		own    said
+		inner  said
+	}{
+		{name: "a nested service", nested: sessionenv.ProxyName{ServiceID: "svc_2"}, inner: said{service: "svc_2"}},
+		{name: "a nested hold", nested: sessionenv.ProxyName{Hold: true}, inner: said{keep: "false"}},
+		{name: "a nested hold and service", nested: sessionenv.ProxyName{Hold: true, ServiceID: "svc_2"},
+			inner: said{service: "svc_2", keep: "false"}},
+		{name: "held with a nested service", flags: []string{"--hold"}, nested: sessionenv.ProxyName{ServiceID: "svc_2"},
+			own: said{keep: "false"}, inner: said{service: "svc_2", keep: "false"}},
+		{name: "held for a service with a nested hold", flags: []string{"--hold", "--service-id", "svc_1"},
+			nested: sessionenv.ProxyName{Hold: true},
+			own:    said{service: "svc_1", keep: "false"}, inner: said{service: "svc_1", keep: "false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sessionHome(t)
+			t.Setenv(sessionenv.TokenVar, testToken)
+			var mu sync.Mutex
+			var seen []http.Header
+			gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.Header.Clone())
+				mu.Unlock()
+				_, _ = io.WriteString(w, "from "+r.URL.Path)
+			}))
+			t.Cleanup(gw.Close)
+			h := newHarness(t)
+			h.detect = addressWay
+			h.api.on("GET /v2/agent-sessions/me", session(func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, 200, sessionapi.Self{
+					ID: "ses_1", Name: "linux-ab12", Vault: sessionapi.IDName{ID: "vlt_1", Name: "Team"},
+					Gateway: sessionapi.Gateway{Address: strings.TrimPrefix(gw.URL, "http://"), Scheme: "http"},
+				})
+			}))
+			h.ok(append(append([]string{"exec"}, tc.flags...), "--", "sh", "-c",
+				`curl -s -w ' %{http_code}\n' http://api.example.com/own; `+
+					`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//`+localproxy.Username+`:#//`+tc.nested.String()+`:#'); `+
+					`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`)...)
+			if out := h.stdout.String(); out != "from /r/api.example.com/own 200\nfrom /r/api.example.com/nested 200\n" {
+				t.Fatalf("the command got:\n%s", out)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) != 2 {
+				t.Fatalf("the gateway got %v", seen)
+			}
+			for i, want := range []said{tc.own, tc.inner} {
+				got := said{service: seen[i].Get(localproxy.ServiceIDHeader), keep: seen[i].Get(localproxy.KeepHeader)}
+				if got != want {
+					t.Errorf("request %d said %+v, want %+v", i, got, want)
+				}
+				if seen[i].Get("Authorization") != "Bearer "+testToken {
+					t.Errorf("the gateway got Authorization %q", seen[i].Get("Authorization"))
+				}
+			}
 		})
-	}))
-	h.ok("exec", "--", "sh", "-c",
-		`curl -s -w ' %{http_code}\n' http://api.example.com/own; `+
-			`HTTPS_PROXY=$(printf %s "$HTTPS_PROXY" | sed 's#//`+localproxy.Username+`:#//`+sessionenv.ServiceProxyUser("svc_2")+`:#'); `+
-			`curl -s -w ' %{http_code}\n' -x "$HTTPS_PROXY" http://api.example.com/nested`)
-	if out := h.stdout.String(); out != "from /r/api.example.com/own 200\nfrom /r/api.example.com/nested 200\n" {
-		t.Fatalf("the command got:\n%s", out)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(seen) != 2 || seen[0].Get(localproxy.ServiceIDHeader) != "" || seen[1].Get(localproxy.ServiceIDHeader) != "svc_2" {
-		t.Fatalf("the gateway got %v", seen)
-	}
-	for _, hd := range seen {
-		if hd.Get("Authorization") != "Bearer "+testToken {
-			t.Fatalf("the gateway got Authorization %q", hd.Get("Authorization"))
-		}
 	}
 }

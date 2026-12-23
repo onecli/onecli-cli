@@ -135,12 +135,12 @@ func forwarderCommand(self, flag string, settings forwarderSettings, environ []s
 }
 
 // sessionForwarderServer is the server a run's session helper serves:
-// it asks for the run's password, passes on only its own user name and a
-// service's (sessionenv.ServiceProxyUser), and answers the run's own
-// calls itself.
+// it asks for the run's password, passes on only its own user name and
+// one that says something of its calls (sessionenv.ProxyName), and
+// answers the run's own calls itself.
 func sessionForwarderServer(src *sessionSource, password, secret string) *localproxy.Server {
 	return &localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted, Password: password,
-		Users: sessionenv.IsServiceProxyUser, Local: newSessionCalls(src, secret)}
+		Users: sessionenv.IsProxyName, Local: newSessionCalls(src, secret)}
 }
 
 // spawnForwarder binds a loopback listener, forks a detached copy of this

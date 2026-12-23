@@ -115,3 +115,36 @@ func TestRepoSkillSaysHowConnectChoosesAndHowToRecover(t *testing.T) {
 		t.Error("the repo skill still names onecli attach")
 	}
 }
+
+// An agent meets a kept call with no person to ask how it works. So the
+// repo skill says what a write and a read get when they are sent again,
+// how a read is sent anew, and how a command of several calls gets
+// through. TestTheHoldNoticeIsDocumented pins the rest of that section.
+func TestRepoSkillSaysEveryWayAKeptCallGoes(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "skills", "onecli", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(data)), " ")
+	for _, want := range []string{
+		"A call that changes something (every method but GET and HEAD) is told its answer once",
+		"Sent after that, it is a new call and a new approval, and approving it does the thing a second time.",
+		"A read (GET or HEAD) that the service answered with no error gets that same kept answer every time you send it again in those 15 minutes",
+		"`onecli approvals wait` says so on stderr, with the time it ends, and its `--json` has `read_again: true`.",
+		"To have the read sent anew, run `onecli approvals cancel <approval_id>` first, or send it with the header `X-OneCLI-Replaces: <approval_id>`",
+		"Everything else is told once, for a read too",
+		"use `onecli exec --hold -- <command>`: no call of it is kept.",
+		"Each one that needs approval waits on its open connection until your person answers, for up to 3 minutes, and the command goes on.",
+		"Without `--hold`, a command run again sends its first write again once that write's answer was told, which asks your person to approve it a second time.",
+		"a tool that gives up on a silent connection (often after 60 seconds) ends with a timeout.",
+		"Give the tool a longer timeout where it has one: for the AWS CLI, `aws --cli-read-timeout 200 ...`.",
+		"give them the approve page before you start: `onecli status` prints it as `approve_url`.",
+		"`approval_result_unknown` (403)",
+		"`approval_answer_too_large` (403)",
+		"`approval_cancelled` (403)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the repo skill is missing %q", want)
+		}
+	}
+}

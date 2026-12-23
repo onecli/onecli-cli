@@ -129,7 +129,7 @@ func TestHeldRunConfigMatchesAgentEnv(t *testing.T) {
 	writeEnvFile(t, dir)
 	h := newHarness(t)
 	f := h.factory()
-	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), true, sessionenv.ProxyUser)
+	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), true, sessionenv.ProxyName{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
 		env  func(t *testing.T, f *Factory) []string
 	}{
 		{"held session for run and exec", func(t *testing.T, f *Factory) []string {
-			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
+			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyName{})
 			if err != nil {
 				t.Fatal(err)
 			}
