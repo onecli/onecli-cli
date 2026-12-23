@@ -500,20 +500,11 @@ func jsonEnd(text string, value, escapes int) int {
 	for at := value; at < len(text); at++ {
 		switch text[at] {
 		case '"':
-			// Two more of the same backslashes in front of a quote are a
-			// backslash the string holds, one more is a quote it holds.
-			for run := 0; at+1 < len(text); {
-				at++
-				if text[at] == '"' && run%(2*(escapes+1)) == escapes {
-					break
-				}
-				if run++; text[at] != '\\' {
-					run = 0
-				}
-			}
+			end := stringEnd(text, at+1, escapes)
 			if depth == 0 {
-				return at + 1
+				return end
 			}
+			at = end - 1
 		case '[', '{':
 			depth++
 		case ']', '}':
@@ -528,6 +519,28 @@ func jsonEnd(text string, value, escapes int) int {
 				return at
 			}
 		}
+	}
+	return len(text)
+}
+
+// stringEnd is where the JSON string ends, its closing quote included,
+// whose inside starts at start in text. The closing quote has escapes
+// backslashes in front of it (jsonEnd). A backslash the string itself holds
+// is written as 2*(escapes+1) of them, and a quote it holds has escapes+1
+// more than the closing one.
+func stringEnd(text string, start, escapes int) int {
+	backslashes := 0
+	for at := start; at < len(text); at++ {
+		switch text[at] {
+		case '\\':
+			backslashes++
+			continue
+		case '"':
+			if backslashes%(2*(escapes+1)) == escapes {
+				return at + 1
+			}
+		}
+		backslashes = 0
 	}
 	return len(text)
 }
