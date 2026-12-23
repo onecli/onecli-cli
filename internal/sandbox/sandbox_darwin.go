@@ -337,8 +337,9 @@ func locate(home string, paths []string, except *regexp.Regexp) (real, kept []st
 			}
 		}
 		// A link to /dev/null stands for an empty file, and every command writes
-		// to that. A folder seen before is where a loop of links ends. A link can
-		// lead up to the home too, and no program runs with all of that denied.
+		// to that. A folder seen before is where a loop of links ends. A link in a
+		// folder can lead up to the home too, and no program runs with all of that
+		// denied. When the folder itself does, materialize refuses the run.
 		if strings.HasPrefix(end, "/dev/") || slices.Contains(real, end) || holds(end, home) {
 			continue
 		}
@@ -473,14 +474,20 @@ func materialize(forwarderPort uint16) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolving home dir: %w", err)
 	}
+	start, _ := os.Getwd()
+	later := slices.Concat(inHome(home, runsLater), moved(start))
+	for _, path := range slices.Concat(inHome(home, HiddenFolders()), later, gitHooks(start)) {
+		if _, end := follow(path); holds(end, home) {
+			return "", fmt.Errorf("%s leads to %s, so the sandbox cannot protect it without closing your whole home folder to the agent. Point it at a folder of its own", path, end)
+		}
+	}
 	dir := filepath.Join(home, ".onecli")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating profile dir: %w", err)
 	}
 	// The agent cannot make a folder the profile keeps in place, and its tools
 	// need some that may be missing, such as ~/.config.
-	start, _ := os.Getwd()
-	_, kept := locate(home, slices.Concat(inHome(home, runsLater), moved(start)), nil)
+	_, kept := locate(home, later, nil)
 	for _, folder := range kept {
 		_ = os.MkdirAll(folder, 0o700)
 	}

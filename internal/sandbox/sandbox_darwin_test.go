@@ -201,6 +201,40 @@ func TestMaterializeWritesRenderedProfile(t *testing.T) {
 	}
 }
 
+// A folder to protect that is the home, or one above it, cannot be denied, so
+// the run is refused. A link in one that leads there is not what it protects.
+func TestMaterializeRefusesToLeaveAFolderOpen(t *testing.T) {
+	for _, c := range []struct {
+		link, to string
+		refused  bool
+	}{
+		{".ssh", ".", true},
+		{".aws", "..", true},
+		{".onecli/credentials", "/", true},
+		{"Library/LaunchAgents", "..", true},
+		{".config/git", "../work/..", true},
+		{"work/.git/hooks", "../..", true},
+		{".ssh/home", "..", false},
+		{".ssh", "work", false},
+	} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		for _, dir := range []string{filepath.Join(home, "work", ".git"), filepath.Dir(filepath.Join(home, c.link))} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Chdir(filepath.Join(home, "work"))
+		if err := os.Symlink(c.to, filepath.Join(home, c.link)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := materialize(1)
+		if refused := err != nil && strings.Contains(err.Error(), c.link); refused != c.refused {
+			t.Errorf("~/%s -> %s: %v, want refused %v", c.link, c.to, err, c.refused)
+		}
+	}
+}
+
 // A home reached through a symlink is written into the profile as the
 // folder it points to: Seatbelt matches real paths, so the link's own path
 // would make every home rule match nothing.
