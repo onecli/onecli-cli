@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.26.0](https://github.com/onecli/onecli-cli/compare/v3.25.0...v3.26.0) (2026-12-24)
+
+
+### Features
+
+* **mcp:** onecli mcp apps, a vault's MCP address, and sessions a chat app started ([#218](https://github.com/onecli/onecli-cli/issues/218)) ([e20575c](https://github.com/onecli/onecli-cli/commit/e20575cf613d600f23a6cfd2271f6866999dd354))
+
 ## [3.25.0](https://github.com/onecli/onecli-cli/compare/v3.24.0...v3.25.0) (2026-12-23)
 
 

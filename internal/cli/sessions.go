@@ -98,9 +98,9 @@ it, move its end date, and add or remove services. Its agent cannot ask
 for more: it tells its person.
 
 A session is started by an identity (a device signed in with 'onecli
-login', or the machine an auth key is of) or by a person's API
-key. An auth key sees, changes and ends the sessions its machine started,
-and no others.`
+login', or the machine an auth key is of), by a person's API key, or by
+a chat app a person connected over MCP. An auth key sees, changes and ends
+the sessions its machine started, and no others.`
 	cmd.Example = `  onecli sessions create --vault Production --services github,Stripe --for 7d
   onecli sessions list --vault Production
   onecli sessions services add <session> github
