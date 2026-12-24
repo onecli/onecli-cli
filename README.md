@@ -649,19 +649,23 @@ load the `onecli` skill.
 
 The CLI overwrites a skill file only while it is byte for byte what the CLI
 last wrote there. A file someone else put there stays, also a OneCLI skill
-installed by hand, and so does one you changed. To get the CLI's again,
+installed by hand, and so does one you changed. Such a file is never brought
+up to date, so at a terminal, and when `onecli run` starts an agent, you are
+told which agents have one: the first time, and again when the skill changed
+and the file lacks that too, at most once a day. To get the CLI's again,
 delete the file.
 
 `connect` writes the session's proxy settings into Claude Code's
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.
 `disconnect` removes those settings, but leaves the skill installed.
 
-It syncs once a day, and when the CLI's version or the API changes. A failed
-try is made again after an hour. After a command, a person at a terminal is
-told once which agents got the skill. In CI (`CI` set) nothing is synced.
-To stop it, run `onecli config set skill off`. `ONECLI_SKILL=auto|off` wins
-over the setting, and any other value turns it off. Files already written
-stay.
+It syncs once an hour, and when the CLI's version or the API changes: the
+skill changes with the API, not with the CLI, so an agent's copy stays close
+to what the gateway answers. A failed try is made again after an hour too.
+After a command, a person at a terminal is told once which agents got the
+skill. In CI (`CI` set) nothing is synced. To stop it, run
+`onecli config set skill off`. `ONECLI_SKILL=auto|off` wins over the
+setting, and any other value turns it off. Files already written stay.
 
 ## The gateway's certificates
 

@@ -170,6 +170,75 @@ func TestARunKeepsTheSkillItHasWhenTheAPIIsAway(t *testing.T) {
 	}
 }
 
+// A skill that is someone else's is the one the agent starts with, and the
+// sync never brings it up to date. A run says so to a person who watches,
+// before the agent starts, and leaves the file as it is.
+func TestARunSaysTheAgentsSkillIsNotKeptUpToDate(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t).terminal()
+	h.reading("# OneCLI for agents\n", nil)
+	mine := filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md")
+	write(t, mine, "my own skill")
+	f := h.factory()
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine {
+		t.Fatalf("path %q, want the skill that is there", path)
+	}
+	got := h.stderr.String()
+	if !strings.Contains(got, "onecli does not update the OneCLI skill of Claude Code") || !strings.Contains(got, "delete "+mine) || strings.Count(got, "\n") != 1 {
+		t.Fatalf("stderr %q, want the one line that names the file", got)
+	}
+	if data, _ := os.ReadFile(mine); string(data) != "my own skill" {
+		t.Fatalf("the skill changed: %q", data)
+	}
+	// The next run has nothing new to say.
+	f = h.factory()
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine || h.stderr.Len() != 0 {
+		t.Fatalf("a second run: path %q, stderr %q", path, h.stderr)
+	}
+}
+
+// A skill changed after the last sync is not kept up to date from then on.
+// The next run says so though no sync is due and it reads nothing: the
+// agent is about to start on that file.
+func TestARunSaysTheAgentsSkillWasChangedSinceTheLastSync(t *testing.T) {
+	sessionHome(t)
+	h := newHarness(t).terminal()
+	reads := h.reading("# OneCLI for agents\n", nil)
+	f := h.factory()
+	mine := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true)
+	if mine == "" || h.stderr.Len() != 0 {
+		t.Fatalf("the first run: path %q, stderr %q", mine, h.stderr)
+	}
+	first := reads.Load()
+	write(t, mine, "my own skill")
+	f = h.factory()
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine || reads.Load() != first {
+		t.Fatalf("path %q, %d reads after %d: want the skill that is there, and no read", path, reads.Load(), first)
+	}
+	got := h.stderr.String()
+	if !strings.Contains(got, "onecli does not update the OneCLI skill of Claude Code") || !strings.Contains(got, "delete "+mine) || strings.Count(got, "\n") != 1 {
+		t.Fatalf("stderr %q, want the one line that names the file", got)
+	}
+	// The run after has nothing new to say.
+	f = h.factory()
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine || h.stderr.Len() != 0 {
+		t.Fatalf("a third run: path %q, stderr %q", path, h.stderr)
+	}
+}
+
+// A run nobody watches says nothing of it, and leaves it to be told.
+func TestARunNobodyWatchesKeepsTheNoticeOfASkillNotKeptUpToDate(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	h.reading("# OneCLI for agents\n", nil)
+	write(t, filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md"), "my own skill")
+	f := h.factory()
+	f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true)
+	if h.stderr.Len() != 0 || len(h.syncer.SkippedNotice()) != 1 {
+		t.Fatalf("stderr %q, left to tell %v", h.stderr, h.syncer.SkippedNotice())
+	}
+}
+
 // A skill that cannot be read from this API at all (plain http to another
 // host) never stops the run either, and a person is told why.
 func TestARunSaysWhyItCannotReadTheSkill(t *testing.T) {
@@ -547,5 +616,37 @@ func TestRunStartsTheAgentWithTheOneSkill(t *testing.T) {
 		if strings.Contains(call.Path, "/skill/gateway") {
 			t.Fatalf("run asked for the old skill: %+v", call)
 		}
+	}
+}
+
+// The whole command, at a terminal: a run whose agent's skill was changed
+// since the last sync says so, reads nothing, and starts the agent on the
+// file that is there.
+func TestRunSaysTheSkillWasChangedAndStartsTheAgent(t *testing.T) {
+	home, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	h := newHarness(t).terminal()
+	h.reading("# OneCLI for agents\n", nil)
+	h.ok("run", "--", "sh")
+	mine := filepath.Join(home, ".onecli", "skills", "onecli", "SKILL.md")
+	if strings.Contains(h.stderr.String(), "does not update") {
+		t.Fatalf("the first run: stderr %q", h.stderr)
+	}
+	write(t, mine, "my own skill")
+
+	// Each run is a process of its own, with a syncer of its own.
+	reads := h.reading("# OneCLI for agents\n", nil)
+	h.ok("run", "--", "sh")
+	if got := h.stderr.String(); !strings.Contains(got, "onecli does not update the OneCLI skill of other agents") || !strings.Contains(got, "delete "+mine) {
+		t.Fatalf("stderr %q, want the line that names the file", got)
+	}
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("%d reads of the skill with no sync due", n)
+	}
+	if len(h.execed) != 2 || !slices.Contains(h.execed[1].Env, "ONECLI_SKILL_PATH="+mine) {
+		t.Fatalf("run started %d commands, the last without the skill's path", len(h.execed))
+	}
+	if data, _ := os.ReadFile(mine); string(data) != "my own skill" {
+		t.Fatalf("the skill changed: %q", data)
 	}
 }
