@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.27.0](https://github.com/onecli/onecli-cli/compare/v3.26.0...v3.27.0) (2026-12-24)
+
+
+### Features
+
+* see, collect and cancel the calls that wait for approval with onecli approvals ([#215](https://github.com/onecli/onecli-cli/issues/215)) ([ab02547](https://github.com/onecli/onecli-cli/commit/ab02547d7bc29685d4490263b28db836c6e95e2c))
+
 ## [3.26.0](https://github.com/onecli/onecli-cli/compare/v3.25.0...v3.26.0) (2026-12-24)
 
 
