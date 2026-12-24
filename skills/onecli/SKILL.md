@@ -308,6 +308,7 @@ onecli sessions end <session> --yes
 onecli machines list --vault <vault>                    # the machines of a vault
 onecli devices list                                     # your person's devices
 onecli keys list                                        # metadata only
+onecli mcp apps list                                    # the chat apps that may connect over MCP
 onecli run --vault <vault> -- <agent>     # your person runs this: an agent with a session for that run
 ```
 

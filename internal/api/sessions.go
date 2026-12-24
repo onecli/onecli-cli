@@ -13,14 +13,23 @@ type Gateway struct {
 }
 
 // SessionStarter says what started an agent session, when known. Via is
-// "dashboard", "key" (a person's API key), "request" or "identity".
-// Identity is set only for the last. Person is then the device's
-// person, and nil for a machine.
+// "dashboard", "key" (a person's API key), "request", "identity" or "mcp"
+// (a person connected a chat app over MCP). Identity is set only for
+// "identity": Person is then the device's person, and nil for a machine.
+// McpApp is set only for "mcp": Person is then who connected the app.
 type SessionStarter struct {
 	Via      string           `json:"via"`
 	Person   *string          `json:"person"`
 	KeyName  *string          `json:"keyName"`
 	Identity *StarterIdentity `json:"identity"`
+	McpApp   *StarterMcpApp   `json:"mcpApp"`
+}
+
+// StarterMcpApp is the chat app a person connected over MCP. For an app
+// OneCLI does not know (ID "other"), Name is the host of its client id.
+type StarterMcpApp struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // StarterIdentity is the identity that started an agent session. Paused

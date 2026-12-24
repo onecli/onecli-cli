@@ -14,7 +14,8 @@ import (
 
 var (
 	fixVaults = []api.Vault{
-		{ID: "vlt_1", Name: "Team", Slug: new("team"), ServiceCount: 2, SessionCount: 1, MemberCount: 1, CreatedAt: "2026-11-01T10:00:00Z", CanManage: true},
+		{ID: "vlt_1", Name: "Team", Slug: new("team"), ServiceCount: 2, SessionCount: 1, MemberCount: 1, CreatedAt: "2026-11-01T10:00:00Z", CanManage: true,
+			McpURL: "https://mcp.example.com/mcp/vlt_1"},
 		{ID: "vlt_2", Name: "Production", Slug: new("production"), ServiceCount: 1, SessionCount: 0, MemberCount: 3, CreatedAt: "2026-11-02T10:00:00Z", LastUsedAt: new("2026-11-30T10:00:00Z"), CanManage: true},
 		{ID: "vlt_3", Name: "Shared", Slug: new("shared-a"), CreatedAt: "2026-11-03T10:00:00Z"},
 		{ID: "vlt_4", Name: "Shared", Slug: new("shared-b"), CreatedAt: "2026-11-04T10:00:00Z"},
@@ -92,6 +93,13 @@ var (
 	deviceKeys  = map[string]string{testDeviceKey: "dev_1", testUseOnlyDeviceKey: "dev_2"}
 	fixKeys     = []api.Key{
 		{ID: "key_1", Name: "CLI", Permissions: []string{"manage"}, CreatedVia: "dashboard", CreatedAt: "2026-11-01T10:00:00Z", LastUsedAt: new("2026-12-01T09:00:00Z"), AuthKeyCount: 2},
+	}
+	// The chat apps of the organization: the known ones may connect, the
+	// rest may not.
+	fixMcpApps = []api.McpApp{
+		{ID: "chatgpt", Name: "ChatGPT", Allowed: true},
+		{ID: "claude", Name: "Claude", Allowed: true},
+		{ID: "other", Name: "Other apps"},
 	}
 	fixMe = api.Me{
 		User:          api.MeUser{ID: "usr_1", Email: "ada@example.com", Name: new("Ada")},
@@ -642,6 +650,27 @@ func (f *fakeAPI) serveOwner() {
 		notFound(w)
 	})
 	handle("DELETE /v2/keys/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+
+	handle("GET /v2/org/mcp-apps", func(w http.ResponseWriter, _ *http.Request) { page(w, fixMcpApps) })
+	handle("PATCH /v2/org/mcp-apps/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := findBy(fixMcpApps, func(a api.McpApp) bool { return a.ID == r.PathValue("id") })
+		if !ok {
+			notFound(w)
+			return
+		}
+		var in api.McpAppInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeV2Error(w, 400, "bad_request", "The body is not valid.")
+			return
+		}
+		change := api.McpAppChange{McpApp: a}
+		change.Allowed = in.Allowed
+		// Turning an app off ends the two sessions it started.
+		if a.Allowed && !change.Allowed {
+			change.EndedSessionCount = 2
+		}
+		writeJSON(w, 200, change)
+	})
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
