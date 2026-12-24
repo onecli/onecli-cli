@@ -31,9 +31,14 @@ import (
 
 // Timing.
 const (
-	// syncInterval is how often the skill is read again.
-	syncInterval = 24 * time.Hour
-	// retryInterval is how soon a failed sync runs again.
+	// syncInterval is how often the skill is read again. The page changes
+	// when the API is deployed, not when this CLI is released, and an agent
+	// follows the copy it finds here: an hour keeps that copy close to what
+	// the gateway answers.
+	syncInterval = time.Hour
+	// retryInterval is how soon a failed sync runs again. It is also how
+	// often a run may wait on an API that does not answer (see Ensure), so
+	// it is a number of its own, though today it is syncInterval's.
 	retryInterval = time.Hour
 	// syncTimeout bounds a whole background sync.
 	syncTimeout = time.Minute
@@ -44,6 +49,9 @@ const (
 	// waiting for the lock on the skill files, and writing them and the
 	// stamp.
 	fileWorkTime = time.Second
+	// skippedNoticeInterval is how often, at most, a person is told of the
+	// skill files a sync leaves as they are (see SkippedNotice).
+	skippedNoticeInterval = 24 * time.Hour
 )
 
 // maxPageBytes is the largest page that is written. The page is a few
@@ -53,13 +61,15 @@ const maxPageBytes = 256 << 10
 // The files the sync keeps in Dir, beside the update check's. skill.json
 // is written by a sync, the background one or a run's (see Ensure), while
 // it holds skill-files.lock: so is every skill file, since the stamp is how
-// the CLI knows its own. skill-notified is written by the run that shows a
-// notice, and skill.lock is the claim on the background sync.
+// the CLI knows its own. skill-notified and skill-skipped-notified are
+// written by the run that shows a notice, and skill.lock is the claim on
+// the background sync.
 const (
-	stampFile  = "skill.json"
-	noticeFile = "skill-notified"
-	claimFile  = "skill.lock"
-	filesLock  = "skill-files.lock"
+	stampFile         = "skill.json"
+	noticeFile        = "skill-notified"
+	skippedNoticeFile = "skill-skipped-notified"
+	claimFile         = "skill.lock"
+	filesLock         = "skill-files.lock"
 )
 
 // Document wraps the page in the front matter agents load skills by. Its
@@ -150,6 +160,15 @@ type stamp struct {
 	// the CLI knows its own file: one that still has exactly those bytes.
 	// A file it never wrote, or one changed since, is someone else's.
 	Files map[string]string `json:"files,omitempty"`
+	// Skipped is each agent whose skill file the last sync left as it is,
+	// because it is someone else's (see install): by the agent's name, in
+	// the order of Agents. Page is the SHA-256 of the page and its files as
+	// that sync read them. SkippedAt is when either last changed while a
+	// file was left: other agents, or another page those files lack too.
+	// It is what a person is told of (see SkippedNotice).
+	Skipped   []string  `json:"skipped,omitempty"`
+	SkippedAt time.Time `json:"skipped_at,omitzero"`
+	Page      string    `json:"page,omitempty"`
 }
 
 // ClaimSync reports whether the background sync is due and, when it is,
@@ -177,8 +196,8 @@ func (s *Syncer) ReleaseSync() {
 }
 
 // due reports whether the background sync is due: it never ran, the CLI's
-// version or the API changed since it did, or the last try is a day old.
-// A try that failed is made again after an hour.
+// version or the API changed since it did, or the last try is an hour old.
+// A try that failed is made again after an hour too.
 func (s *Syncer) due() bool {
 	now := s.Now()
 	host := s.host()
@@ -287,7 +306,8 @@ func (s *Syncer) sync(ctx context.Context) error {
 	if st.Files == nil {
 		st.Files = map[string]string{}
 	}
-	wrote, err := s.install([]byte(Document(page)), files, st.Files)
+	doc := []byte(Document(page))
+	wrote, skipped, err := s.install(doc, files, st.Files)
 	for _, name := range wrote {
 		if st.Written == nil {
 			st.Written = map[string]time.Time{}
@@ -297,7 +317,33 @@ func (s *Syncer) sync(ctx context.Context) error {
 	if err == nil {
 		st.Synced = now
 	}
+	st.skip(skipped, pageHash(doc, files), now)
 	return errors.Join(err, s.writeStamp(st))
+}
+
+// skip records the agents whose skill file a sync left as it is, and the
+// page that sync read. SkippedAt moves only when there is something new to
+// tell a person: other agents than the last sync left, or the same ones
+// and another page, which their files lack too.
+func (st *stamp) skip(agents []string, page string, now time.Time) {
+	if !slices.Equal(st.Skipped, agents) || (len(agents) > 0 && st.Page != page) {
+		st.SkippedAt = now
+	}
+	st.Skipped, st.Page = agents, page
+}
+
+// pageHash is the SHA-256 of the skill as a sync read it: the page as it
+// is written, and the files beside it under their names. A text holds no
+// NUL (see checkText), so one keeps the parts apart.
+func pageHash(doc []byte, files []file) string {
+	all := slices.Clone(doc)
+	for _, f := range files {
+		all = append(all, 0)
+		all = append(all, f.name...)
+		all = append(all, 0)
+		all = append(all, f.text...)
+	}
+	return hashOf(all)
 }
 
 // file is one of Files as the API serves it.
@@ -390,8 +436,9 @@ func checkText(name, text string) error {
 }
 
 // install writes doc as the skill of every agent found here (see here),
-// with files beside it, and returns the names of the agents it wrote for.
-// It never makes a folder for an agent that is not here.
+// with files beside it, and returns the names of the agents it wrote for,
+// then of the agents whose skill file it left because it is someone
+// else's. It never makes a folder for an agent that is not here.
 //
 // One rule holds for the skill file and for each file beside it (see
 // put): it is written when it is missing, or when it is this CLI's own
@@ -408,54 +455,66 @@ func checkText(name, text string) error {
 // A file written whose hash is then not kept (the stamp could not be
 // written) reads as someone else's from then on. That errs on the side of
 // never overwriting.
-func (s *Syncer) install(doc []byte, files []file, own map[string]string) ([]string, error) {
-	var wrote []string
+//
+// A file left is never brought up to date, and nothing in it says so: the
+// agents left are kept for a person to be told (see SkippedNotice).
+func (s *Syncer) install(doc []byte, files []file, own map[string]string) ([]string, []string, error) {
+	var wrote, skipped []string
 	var errs []error
 	for _, a := range s.Agents {
 		if !s.here(a) {
 			continue
 		}
-		changed, err := s.installFor(a, doc, files, own)
+		changed, left, err := s.installFor(a, doc, files, own)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", a.Name, err))
 		}
 		if changed {
 			wrote = append(wrote, a.Name)
 		}
+		if left {
+			skipped = append(skipped, a.Name)
+		}
 	}
-	return wrote, errors.Join(errs...)
+	return wrote, skipped, errors.Join(errs...)
 }
 
-// installFor writes the skill of agent a by the rule of install, and
-// reports whether it wrote anything. The files beside the page come first
-// and the page last: a page is never there before the files it names, so a
-// sync stopped half way leaves the old page with new files, never a new
-// page that names a file not yet written.
-func (s *Syncer) installFor(a Agent, doc []byte, files []file, own map[string]string) (bool, error) {
+// installFor writes the skill of agent a by the rule of install. It
+// reports whether it wrote anything, and whether it left a skill file that
+// is someone else's. The files beside the page come first and the page
+// last: a page is never there before the files it names, so a sync stopped
+// half way leaves the old page with new files, never a new page that names
+// a file not yet written.
+func (s *Syncer) installFor(a Agent, doc []byte, files []file, own map[string]string) (changed, left bool, err error) {
 	dir := filepath.Dir(Path(s.Home, a.Dir))
-	key := func(name string) string {
-		return filepath.ToSlash(filepath.Join(a.Dir, filepath.Dir(skillFile), name))
-	}
 	page := filepath.Base(skillFile)
-	if ours, err := mine(dir, page, key(page), own); err != nil || !ours {
-		return false, err
+	ours, err := mine(dir, page, ownKey(a, page), own)
+	if err != nil {
+		return false, false, err
 	}
-	changed := false
+	if !ours {
+		return false, true, nil
+	}
 	for _, name := range Files {
 		var did bool
-		var err error
 		if i := slices.IndexFunc(files, func(f file) bool { return f.name == name }); i >= 0 {
-			did, err = put(dir, name, key(name), files[i].text, own)
+			did, err = put(dir, name, ownKey(a, name), files[i].text, own)
 		} else {
-			err = drop(dir, name, key(name), own)
+			err = drop(dir, name, ownKey(a, name), own)
 		}
 		if err != nil {
-			return changed, err
+			return changed, false, err
 		}
 		changed = changed || did
 	}
-	did, err := put(dir, page, key(page), doc, own)
-	return changed || did, err
+	did, err := put(dir, page, ownKey(a, page), doc, own)
+	return changed || did, false, err
+}
+
+// ownKey is how the stamp names the file called name in the skill folder
+// of agent a: its path under the home folder, with forward slashes.
+func ownKey(a Agent, name string) string {
+	return filepath.ToSlash(filepath.Join(a.Dir, filepath.Dir(skillFile), name))
 }
 
 // mine reports whether the file called name in dir is this CLI's to write
@@ -559,6 +618,52 @@ func (s *Syncer) Notice() []string {
 // too coarse on some systems to tell a notice from the sync before it.
 func (s *Syncer) Noticed() {
 	_ = filelock.WriteFile(s.Dir, noticeFile, []byte(s.Now().Format(time.RFC3339Nano)))
+}
+
+// SkippedNotice returns the agents whose skill file the sync leaves as it
+// is because it is someone else's (see install), in the order of Agents,
+// when a person is to be told: once, and again each time the page changed
+// and those files lack that too, but never twice in
+// skippedNoticeInterval. SkippedNoticed records that it was shown.
+//
+// The file is looked at again here, so a person who deleted it since the
+// last sync, which is how they hand it back, is not told of it. Neither
+// are they of a file that cannot be read now: the next sync says why.
+func (s *Syncer) SkippedNotice() []Agent {
+	st := s.readStamp()
+	if len(st.Skipped) == 0 {
+		return nil
+	}
+	now := s.Now()
+	// Unreadable reads as never told, and so does a time yet to come: the
+	// clock went back.
+	var told time.Time
+	if data, err := os.ReadFile(filepath.Join(s.Dir, skippedNoticeFile)); err == nil {
+		if at, err := time.Parse(time.RFC3339Nano, string(data)); err == nil && !at.After(now) {
+			told = at
+		}
+	}
+	if !st.SkippedAt.After(told) || now.Before(told.Add(skippedNoticeInterval)) {
+		return nil
+	}
+	page := filepath.Base(skillFile)
+	var agents []Agent
+	for _, a := range s.Agents {
+		if !slices.Contains(st.Skipped, a.Name) {
+			continue
+		}
+		ours, err := mine(filepath.Dir(Path(s.Home, a.Dir)), page, ownKey(a, page), st.Files)
+		if err == nil && !ours {
+			agents = append(agents, a)
+		}
+	}
+	return agents
+}
+
+// SkippedNoticed records that a person was told of the skill files the
+// sync leaves as they are, now.
+func (s *Syncer) SkippedNoticed() {
+	_ = filelock.WriteFile(s.Dir, skippedNoticeFile, []byte(s.Now().Format(time.RFC3339Nano)))
 }
 
 // readStamp reads what the last sync kept. A missing or unreadable file

@@ -211,7 +211,10 @@ func (f *Factory) applyOutputFlags(cmd *cobra.Command, defaultMode output.Mode) 
 func showHelp(cmd *cobra.Command, _ []string) error { return cmd.Help() }
 
 // noSuchCommand refuses an argument to a command that only groups others,
-// suggesting the command meant.
+// suggesting the command meant. With none close, the word may be a
+// command of a newer onecli: an agent takes its commands from a page or an
+// answer that can be newer than this binary, so the way to get one is
+// named.
 func noSuchCommand(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
@@ -223,6 +226,8 @@ func noSuchCommand(cmd *cobra.Command, args []string) error {
 	}
 	if s := cmd.SuggestionsFor(args[0]); len(s) > 0 {
 		action = "did you mean '" + cmd.CommandPath() + " " + s[0] + "'? " + action
+	} else {
+		action += ". A newer onecli may have this command: 'onecli update'"
 	}
 	return &cliError{code: exitcode.CodeUsage, exit: exitcode.Error, msg: msg, action: action}
 }

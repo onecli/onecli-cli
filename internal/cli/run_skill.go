@@ -33,7 +33,9 @@ var otherAgents = skill.Agent{Name: "other agents", Dir: ".onecli"}
 // A person who turned the skill off ('onecli config set skill off') gets
 // none written. A skill that cannot be read or brought up to date never
 // stops the run: the agent starts with the one it has, or without one, and
-// a person is told.
+// a person is told. So are they when a skill here is someone else's, which
+// the sync leaves as it is: the agent starts with that one, however old
+// (see noticeSkippedSkill).
 func (f *Factory) ensureSkill(ctx context.Context, out *output.Printer, apiHost string, a agentSpec, known bool) string {
 	if config.SkillMode() == skill.Off {
 		return ""
@@ -42,7 +44,7 @@ func (f *Factory) ensureSkill(ctx context.Context, out *output.Printer, apiHost 
 	if known {
 		agent = skill.Agent{Name: a.agentName, Dir: a.syncedSkillsDir(), Found: a.ownDir}
 	}
-	path, err := f.putSkill(ctx, apiHost, agent)
+	s, path, err := f.putSkill(ctx, apiHost, agent)
 	// The error may hold the API's own words: they are cleaned like any.
 	switch {
 	case path == "":
@@ -50,18 +52,23 @@ func (f *Factory) ensureSkill(ctx context.Context, out *output.Printer, apiHost 
 	case err != nil:
 		out.Stderr("onecli: could not bring the OneCLI skill up to date, so the agent starts with the one it has: " + output.Clean(err.Error()))
 	}
+	if s != nil && f.personWatches() {
+		noticeSkippedSkill(out, s)
+	}
 	return path
 }
 
-// putSkill is ensureSkill's work, given runSkillTimeout.
-func (f *Factory) putSkill(ctx context.Context, apiHost string, agent skill.Agent) (string, error) {
+// putSkill is ensureSkill's work, given runSkillTimeout. It returns the
+// syncer it used, nil when there is none for this API.
+func (f *Factory) putSkill(ctx context.Context, apiHost string, agent skill.Agent) (*skill.Syncer, string, error) {
 	s, err := f.Skills(apiHost)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, runSkillTimeout)
 	defer cancel()
-	return s.Ensure(ctx, agent)
+	path, err := s.Ensure(ctx, agent)
+	return s, path, err
 }
 
 // What older versions of onecli run installed, so an agent under the

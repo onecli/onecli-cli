@@ -112,7 +112,7 @@ func TestClaimSyncAfterASyncEndedMeanwhile(t *testing.T) {
 	}
 }
 
-func TestSyncIsDueOnceADayAndWhenVersionOrAPIChanges(t *testing.T) {
+func TestSyncIsDueOnceAnHourAndWhenVersionOrAPIChanges(t *testing.T) {
 	t.Parallel()
 	s, c := syncing(t)
 	if err := s.Sync(t.Context()); err != nil {
@@ -123,11 +123,11 @@ func TestSyncIsDueOnceADayAndWhenVersionOrAPIChanges(t *testing.T) {
 	}
 	c.add(syncInterval - time.Second)
 	if s.ClaimSync() {
-		t.Fatal("claimed a sync before a day went by")
+		t.Fatal("claimed a sync before an hour went by")
 	}
 	c.add(time.Second)
 	if !s.ClaimSync() {
-		t.Fatal("did not claim a sync a day later")
+		t.Fatal("did not claim a sync an hour later")
 	}
 	if err := s.Sync(t.Context()); err != nil {
 		t.Fatal(err)
@@ -396,6 +396,193 @@ func TestADeletedSkillIsWrittenAgain(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != Document("# OneCLI for agents\n") {
 		t.Fatalf("the deleted skill: %q, %v", data, err)
+	}
+}
+
+// The page changes with the API, which is deployed without a release of
+// this CLI, and an agent follows the copy it finds here. A copy read once
+// a day told agents how calls waited on the day that changed.
+func TestTheSkillIsReadAgainAnHourLater(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.add(time.Hour)
+	if !s.ClaimSync() {
+		t.Fatal("an hour after a sync the page is not read again: an agent's copy lags the gateway by more")
+	}
+}
+
+// leaving is a sync whose agents Claude Code and jcode are both here,
+// and the step that reads the page again an hour later.
+func leaving(t *testing.T) (*Syncer, *clock, func()) {
+	t.Helper()
+	s, c := syncing(t)
+	agentDir(t, s, ".claude")
+	agentDir(t, s, ".jcode")
+	return s, c, func() {
+		t.Helper()
+		c.add(syncInterval)
+		if err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A skill file that is someone else's is never brought up to date, and
+// nothing in it says so: the agent follows it as it stands. A person is
+// told which agents have one, once, and again when the page changed and
+// the file lacks that too, but never twice in a day.
+func TestAPersonIsToldOfASkillTheSyncLeaves(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told of files the CLI wrote: %v", got)
+	}
+	// A person, or an agent, changes one. The next sync leaves it.
+	path := Path(s.Home, ".claude")
+	edited := Document("# OneCLI for agents\n") + "\nMy own note.\n"
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	claude := []Agent{{Name: "Claude Code", Dir: ".claude"}}
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, claude) {
+		t.Fatalf("told of %v, want Claude Code", got)
+	}
+	// Asking is not telling: it stays to be told until it was shown.
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, claude) {
+		t.Fatalf("a notice nobody was shown is gone: %v", got)
+	}
+	s.SkippedNoticed()
+
+	// The same page read again, for days: there is nothing new to tell.
+	for range 50 {
+		again()
+		if got := s.SkippedNotice(); len(got) != 0 {
+			t.Fatalf("told again with no new page: %v", got)
+		}
+	}
+
+	// A new page, which the file lacks too: told again, though not within
+	// a day of the last time.
+	s.SkippedNoticed()
+	s.Fetch = func(context.Context) (string, error) { return "the new page", nil }
+	again()
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told twice in a day: %v", got)
+	}
+	c.add(skippedNoticeInterval)
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, claude) {
+		t.Fatalf("not told of a new page the file lacks: %v", got)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != edited {
+		t.Fatalf("the file that was left changed: %q, %v", data, err)
+	}
+
+	// Deleting the file hands it back. It is no longer told of, also
+	// before the sync that writes it again.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told of a file that was deleted: %v", got)
+	}
+	again()
+	if data, err := os.ReadFile(path); err != nil || string(data) != Document("the new page") {
+		t.Fatalf("the file handed back: %q, %v", data, err)
+	}
+	c.add(skippedNoticeInterval)
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told of a file the CLI writes again: %v", got)
+	}
+}
+
+// What was never the CLI's is left the same way: a OneCLI skill put there
+// by hand, and every file once the stamp that records the CLI's writes is
+// gone. Without a notice the second leaves every agent on this computer
+// with the skill of that day, for good.
+func TestAPersonIsToldOfEverySkillThatIsNotTheCLIs(t *testing.T) {
+	t.Parallel()
+	both := []Agent{{Name: "Claude Code", Dir: ".claude"}, {Name: "jcode", Dir: ".jcode"}}
+	t.Run("put there by hand", func(t *testing.T) {
+		t.Parallel()
+		s, _, again := leaving(t)
+		path := Path(s.Home, ".jcode")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(Document("an older page, put here by hand")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		again()
+		if got := s.SkippedNotice(); !reflect.DeepEqual(got, both[1:]) {
+			t.Fatalf("told of %v, want jcode", got)
+		}
+	})
+	t.Run("the stamp is gone", func(t *testing.T) {
+		t.Parallel()
+		s, _, again := leaving(t)
+		again()
+		if err := os.Remove(filepath.Join(s.Dir, stampFile)); err != nil {
+			t.Fatal(err)
+		}
+		again()
+		if got := s.SkippedNotice(); !reflect.DeepEqual(got, both) {
+			t.Fatalf("told of %v, want both agents, in the order of Agents", got)
+		}
+	})
+}
+
+// A last notice dated after now means the clock went back: it reads as
+// never told, so it cannot hold the notice off until that day comes.
+func TestASkippedNoticeFromTheFutureDoesNotHoldItOff(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	again()
+	if err := os.WriteFile(Path(s.Home, ".claude"), []byte("my own skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	c.add(30 * 24 * time.Hour)
+	s.SkippedNoticed()
+	c.add(-30 * 24 * time.Hour)
+	if got := s.SkippedNotice(); len(got) != 1 {
+		t.Fatalf("a notice dated a month ahead held it off: %v", got)
+	}
+}
+
+// A failed read keeps what the last sync found: the file it left is still
+// to be told, and once told, a read that fails is nothing new to tell.
+func TestAFailedSyncKeepsWhatWasLeft(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	again()
+	if err := os.WriteFile(Path(s.Home, ".claude"), []byte("my own skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	s.Fetch = func(context.Context) (string, error) { return "", errors.New("no network") }
+	fails := func() {
+		t.Helper()
+		c.add(retryInterval)
+		if err := s.Sync(t.Context()); err == nil {
+			t.Fatal("a failed fetch succeeded")
+		}
+	}
+	fails()
+	if got := s.SkippedNotice(); len(got) != 1 {
+		t.Fatalf("the notice was lost: %v", got)
+	}
+	s.SkippedNoticed()
+	c.add(skippedNoticeInterval)
+	fails()
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("a read that failed was told as something new: %v", got)
 	}
 }
 

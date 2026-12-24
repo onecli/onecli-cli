@@ -170,6 +170,46 @@ func TestARunKeepsTheSkillItHasWhenTheAPIIsAway(t *testing.T) {
 	}
 }
 
+// A skill that is someone else's is the one the agent starts with, and the
+// sync never brings it up to date. A run says so to a person who watches,
+// before the agent starts, and leaves the file as it is.
+func TestARunSaysTheAgentsSkillIsNotKeptUpToDate(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t).terminal()
+	h.reading("# OneCLI for agents\n", nil)
+	mine := filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md")
+	write(t, mine, "my own skill")
+	f := h.factory()
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine {
+		t.Fatalf("path %q, want the skill that is there", path)
+	}
+	got := h.stderr.String()
+	if !strings.Contains(got, "onecli does not update the OneCLI skill of Claude Code") || !strings.Contains(got, "delete "+mine) || strings.Count(got, "\n") != 1 {
+		t.Fatalf("stderr %q, want the one line that names the file", got)
+	}
+	if data, _ := os.ReadFile(mine); string(data) != "my own skill" {
+		t.Fatalf("the skill changed: %q", data)
+	}
+	// The next run has nothing new to say.
+	f = h.factory()
+	if path := f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true); path != mine || h.stderr.Len() != 0 {
+		t.Fatalf("a second run: path %q, stderr %q", path, h.stderr)
+	}
+}
+
+// A run nobody watches says nothing of it, and leaves it to be told.
+func TestARunNobodyWatchesKeepsTheNoticeOfASkillNotKeptUpToDate(t *testing.T) {
+	home, _ := sessionHome(t)
+	h := newHarness(t)
+	h.reading("# OneCLI for agents\n", nil)
+	write(t, filepath.Join(home, ".claude", "skills", "onecli", "SKILL.md"), "my own skill")
+	f := h.factory()
+	f.ensureSkill(t.Context(), f.Printer(), h.api.sessionSrv.URL, specOf(t, "claude"), true)
+	if h.stderr.Len() != 0 || len(h.syncer.SkippedNotice()) != 1 {
+		t.Fatalf("stderr %q, left to tell %v", h.stderr, h.syncer.SkippedNotice())
+	}
+}
+
 // A skill that cannot be read from this API at all (plain http to another
 // host) never stops the run either, and a person is told why.
 func TestARunSaysWhyItCannotReadTheSkill(t *testing.T) {
