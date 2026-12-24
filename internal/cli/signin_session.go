@@ -161,10 +161,6 @@ type sessionSource struct {
 	name string
 	// life is how long the session lasts from its last extension.
 	life time.Duration
-	// proxyUser is the proxy user name the forwarder sends the session's
-	// token with: gatewayUser, or a service's (sessionenv.ServiceProxyUser)
-	// for one command. Set before the forwarder starts, never after.
-	proxyUser string
 	// gateway is the person's --gateway, "" when not given (see
 	// localGatewayAddress).
 	gateway string
@@ -192,7 +188,7 @@ const recoverEvery = 30 * time.Second
 // remembers for ref, with a fresh session, needs no call to find.
 func (f *Factory) newSessionSource(key, ref string) (*sessionSource, error) {
 	s := &sessionSource{f: f, key: key, keyVar: keyVarOf(key), api: f.APIHost(), tokenID: sessionstore.TokenID(key), ref: ref,
-		proxyUser: gatewayUser, life: sharedSessionLife, name: machineName()}
+		life: sharedSessionLife, name: machineName()}
 	if s.tokenID != "" {
 		dir, err := config.CredentialsDir()
 		if err != nil {
@@ -220,13 +216,13 @@ func (s *sessionSource) cached() (sessionstore.Session, bool) {
 	return s.store.Lookup(s.id())
 }
 
-// held is the session held now, when it is still fresh. It makes no call
-// and changes nothing: no session is started and no end is moved. It is
-// for a reader that only looks, such as the watcher of held calls.
+// held is the session held now, until it runs out. It makes no call and
+// changes nothing: no session is started and no end is moved. It is for a
+// reader that only looks, such as the watcher of held calls.
 func (s *sessionSource) held() (sessionstore.Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cur, s.cur.Fresh()
+	return s.cur, s.cur.Live()
 }
 
 // Session is the current session, with its end moved forward when it runs
@@ -289,7 +285,7 @@ func (s *sessionSource) Upstream(ctx context.Context) (localproxy.Upstream, erro
 		s.mu.Unlock()
 		return localproxy.Upstream{}, err
 	}
-	return localproxy.Gateway(sess.Gateway.Scheme, localGatewayAddress(sess.Gateway.Address, s.gateway, s.api), s.proxyUser, sess.Token)
+	return localproxy.Gateway(sess.Gateway.Scheme, localGatewayAddress(sess.Gateway.Address, s.gateway, s.api), gatewayUser, sess.Token)
 }
 
 var errSessionStopped = errors.New("the agent session stopped working for this vault")
@@ -314,7 +310,7 @@ func (s *sessionSource) Refused(u localproxy.Upstream) bool {
 		return false
 	}
 	bad := s.cur
-	if localproxy.BasicAuth(s.proxyUser, bad.Token) != u.Auth {
+	if localproxy.BasicAuth(gatewayUser, bad.Token) != u.Auth {
 		// Another call replaced it already: try with that one.
 		return true
 	}

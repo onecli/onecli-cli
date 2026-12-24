@@ -157,9 +157,9 @@ func isGatewayProxy(u *url.URL) bool {
 		return false
 	}
 	// The loopback forwarder of a signed-in command (internal/localproxy)
-	// leads to the gateway too. Inside `exec --service-id` its user is the
-	// service's name, not onecli.
-	if user := u.User.Username(); (user == localproxy.Username || sessionenv.IsServiceProxyUser(user)) && isLoopback(u.Hostname()) {
+	// leads to the gateway too. Inside an `onecli exec` its user is the
+	// name that says something of the command's calls, not onecli.
+	if user := u.User.Username(); (user == localproxy.Username || sessionenv.IsProxyName(user)) && isLoopback(u.Hostname()) {
 		return true
 	}
 	pass, _ := u.User.Password()

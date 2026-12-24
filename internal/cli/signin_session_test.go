@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -189,13 +190,15 @@ func sessionHarness(t *testing.T, vaults []api.Vault) (*harness, *signInSessions
 }
 
 // storedSession files a session for vlt_1 in the shared cache, as an
-// earlier command left it, ending in left.
+// earlier command left it, ending in left to the nanosecond: a test that
+// starts a little above what counts as fresh must not lose that to a
+// rounded second.
 func storedSession(t *testing.T, h *harness, left time.Duration) {
 	t.Helper()
 	dir, _ := config.CredentialsDir()
 	writeFile(t, filepath.Join(dir, sessionstore.FileName), fmt.Sprintf(
 		`{"sessions":[{"api":%q,"tokenId":"person","vault":"vlt_1","sessionId":"ses_old","vaultId":"vlt_1","vaultName":"Team","token":%q,"expiresAt":%q,"gateway":{"address":"gw:1","scheme":"http"},"caPem":%q}],"aliases":[{"api":%[1]q,"tokenId":"person","ref":"*","vaultId":"vlt_1"}]}`,
-		h.api.srv.URL, testRunToken, time.Now().Add(left).UTC().Format(time.RFC3339), testPEM))
+		h.api.srv.URL, testRunToken, time.Now().Add(left).UTC().Format(time.RFC3339Nano), testPEM))
 }
 
 // With agent.env here and no vault named, the session this place holds is
@@ -445,11 +448,43 @@ func TestExecSessionChildEnv(t *testing.T) {
 	if !strings.Contains(env, "\n"+vaultEnvVar+"=vlt_1\n") {
 		t.Fatalf("no ONECLI_VAULT:\n%s", env)
 	}
-	if !strings.Contains(env, "HTTPS_PROXY=http://onecli:") || !strings.Contains(env, "@127.0.0.1:") {
-		t.Fatalf("proxy not at the local forwarder:\n%s", env)
+	proxy := envLookup(strings.Split(env, "\n"), "HTTPS_PROXY")
+	if said, _ := saidBy(t, proxy); said.Command != "env" || said.Run == "" || !strings.Contains(proxy, "@127.0.0.1:") {
+		t.Fatalf("proxy not at the local forwarder with the command's name:\n%s", env)
 	}
 	if !strings.Contains(env, "SSL_CERT_FILE=") {
 		t.Fatalf("no CA bundle:\n%s", env)
+	}
+}
+
+// With a sign-in too, an exec inside an exec keeps the outer run and
+// command, and the outer service unless it names one, in the proxy form
+// and in the address form. The nested command here prints its proxy.
+func TestExecSessionInsideAnExecKeepsTheOuterRunAndCommand(t *testing.T) {
+	h, _ := sessionHarness(t, sessionVaults[:1])
+	outer := sessionenv.ProxyName{ServiceID: "svc_1", Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+	says := func(args ...string) sessionenv.ProxyName {
+		t.Helper()
+		h.ok(append(append([]string{"exec", "--vault", "team"}, args...), "--", "sh", "-c", `echo "$HTTPS_PROXY"`)...)
+		said, _ := saidBy(t, strings.TrimSpace(h.stdout.String()))
+		return said
+	}
+	for _, detect := range []func(context.Context, localproxy.Upstream, string) localproxy.Way{nil, addressWay} {
+		h.detect = detect
+		t.Setenv("HTTPS_PROXY", localProxyURL(outer, "PASSWORD", 1))
+		if said := says(); said != outer {
+			t.Errorf("inside an exec the command says %+v, want %+v", said, outer)
+		}
+		want := outer
+		want.ServiceID = "svc_2"
+		if said := says("--service-id", "svc_2"); said != want {
+			t.Errorf("inside an exec the command says %+v, want %+v", said, want)
+		}
+		// A proxy that is no forwarder's on this machine says nothing.
+		t.Setenv("HTTPS_PROXY", "http://"+outer.String()+":PASSWORD@proxy.example.com:3128")
+		if said := says(); said.Run == outer.Run || !strings.HasPrefix(said.Command, "sh -c") {
+			t.Errorf("behind another proxy the command says %+v", said)
+		}
 	}
 }
 
@@ -579,7 +614,7 @@ func TestExecSessionCallReachesTheGatewayWithTheToken(t *testing.T) {
 	if h.stdout.String() != "through-gateway" {
 		t.Fatalf("stdout %q", h.stdout)
 	}
-	if seen.Load() != localproxy.BasicAuth(gatewayUser, testRunToken) {
+	if _, token := saidToGateway(t, seen.Load()); token != testRunToken {
 		t.Fatalf("gateway saw %v", seen.Load())
 	}
 }
@@ -593,11 +628,32 @@ func TestExecSessionServiceIDReachesTheGatewayAsTheService(t *testing.T) {
 	if h.stdout.String() != "through-gateway" {
 		t.Fatalf("stdout %q", h.stdout)
 	}
-	if seen.Load() != localproxy.BasicAuth(sessionenv.ServiceProxyUser("svc_1"), testRunToken) {
-		t.Fatalf("gateway saw %v", seen.Load())
+	said, token := saidToGateway(t, seen.Load())
+	if want := "curl -s http://example.com/x"; said.ServiceID != "svc_1" || said.Command != want || len(said.Run) != 22 || token != testRunToken {
+		t.Fatalf("the gateway was told %+v", said)
 	}
 
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_9", "--", "curl", "-s", "http://example.com/x")
+}
+
+// With a sign-in, the forwarder sends the session's token with a proxy
+// user name that says the run and the command, and says neither for a
+// command line over 512 bytes.
+func TestExecSessionSaysTheRunAndTheCommand(t *testing.T) {
+	h, seen := stubGatewaySession(t)
+	h.ok("exec", "--", "curl", "-s", "-H", "Accept: text/plain", "http://example.com/x")
+	first, token := saidToGateway(t, seen.Load())
+	if want := "curl -s -H 'Accept: text/plain' http://example.com/x"; first.Command != want || len(first.Run) != 22 || first.ServiceID != "" || token != testRunToken {
+		t.Fatalf("the gateway was told %+v", first)
+	}
+	h.ok("exec", "--", "curl", "-s", "-H", "Accept: text/plain", "http://example.com/x")
+	if again, _ := saidToGateway(t, seen.Load()); again.Run == first.Run || again.Command != first.Command {
+		t.Fatalf("a second run said %+v after %+v", again, first)
+	}
+	h.ok("exec", "--", "curl", "-s", "-H", "X-Long: "+strings.Repeat("a", sessionenv.MaxCommandBytes), "http://example.com/x")
+	if seen.Load() != localproxy.BasicAuth(gatewayUser, testRunToken) {
+		t.Fatal("a command line over 512 bytes was told to the gateway")
+	}
 }
 
 func TestExecSessionServiceIDDryRunStartsNothing(t *testing.T) {

@@ -246,58 +246,9 @@ func SkillMode() skill.Mode {
 	return m
 }
 
-// BrowserMode is whether the CLI opens a page in the browser on its own.
-type BrowserMode string
-
-const (
-	// BrowserAuto opens the page where a person answers a held call, when
-	// a person can be at this computer.
-	BrowserAuto BrowserMode = "auto"
-	// BrowserOff opens nothing on its own. The link is still printed.
-	BrowserOff BrowserMode = "off"
-)
-
-// BrowserVar is the environment variable that sets the browser mode, over
-// the config file.
-const BrowserVar = "ONECLI_BROWSER"
-
-// errBadBrowserMode is a browser mode that is not auto or off.
-var errBadBrowserMode = errors.New("must be auto or off")
-
-// parseBrowserMode reads auto or off.
-func parseBrowserMode(s string) (BrowserMode, error) {
-	switch m := BrowserMode(s); m {
-	case BrowserAuto, BrowserOff:
-		return m, nil
-	}
-	return "", errBadBrowserMode
-}
-
-// Browser is what the CLI does about the browser on its own: today, the
-// page `onecli exec` opens for a held call. A page a person asks for
-// (onecli login, onecli connect) is not its to decide.
-// Precedence: ONECLI_BROWSER env var > config file > auto. A value that is
-// not a mode turns it off, as for UpdateMode.
-func Browser() BrowserMode {
-	v := os.Getenv(BrowserVar)
-	if v == "" {
-		if cfg, err := readConfig(); err == nil {
-			v = cfg["browser"]
-		}
-	}
-	if v == "" {
-		return BrowserAuto
-	}
-	m, err := parseBrowserMode(v)
-	if err != nil {
-		return BrowserOff
-	}
-	return m
-}
-
 // UpdateDir returns the absolute path to the folder the update check, the
-// skill sync, the refresh of the gateway's certificates and the notice of a
-// held call keep their state in. One binary serves every ONECLI_ENV, so
+// skill sync and the refresh of the gateway's certificates keep their state
+// in. One binary serves every ONECLI_ENV, so
 // there is one folder.
 func UpdateDir() (string, error) {
 	home, err := os.UserHomeDir()
@@ -364,7 +315,6 @@ var ErrInvalidConfigValue = errors.New("invalid config value")
 // nil means any non-empty string is valid.
 var validKeys = map[string]func(string) error{
 	"api-host": ValidateAPIHost,
-	"browser":  validateBrowserMode,
 	"skill":    validateSkillMode,
 	"update":   validateUpdateMode,
 	"vault":    validateVaultRef,
@@ -373,7 +323,6 @@ var validKeys = map[string]func(string) error{
 // configDefaults maps each config key to its default value.
 var configDefaults = map[string]string{
 	"api-host": defaultAPIHost,
-	"browser":  string(BrowserAuto),
 	"skill":    string(skill.Auto),
 	"update":   string(update.Auto),
 	"vault":    "",
@@ -404,12 +353,6 @@ func validateVaultRef(v string) error {
 // validateUpdateMode takes auto, notify or off.
 func validateUpdateMode(v string) error {
 	_, err := update.ParseMode(v)
-	return err
-}
-
-// validateBrowserMode takes auto or off.
-func validateBrowserMode(v string) error {
-	_, err := parseBrowserMode(v)
 	return err
 }
 
@@ -488,8 +431,6 @@ func GetConfigValue(key string) (string, error) {
 	switch key {
 	case "api-host":
 		return APIHost(), nil
-	case "browser":
-		return string(Browser()), nil
 	case "skill":
 		return string(SkillMode()), nil
 	case "update":

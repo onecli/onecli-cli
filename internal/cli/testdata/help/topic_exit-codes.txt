@@ -13,6 +13,18 @@ Exit codes and error codes
 'onecli exec' and 'onecli run' end with the exit code of the command
 they ran.
 
+'onecli approvals wait' ends with 0 once it printed the answer of the
+call, 3 for a call this session does not have, and else with:
+
+  10   your person denied the call (APPROVAL_DENIED)
+  11   nobody answered in time (APPROVAL_EXPIRED)
+  12   the call was cancelled (APPROVAL_CANCELLED)
+  13   approved and sent, and no answer came back: it may have run
+       (APPROVAL_UNKNOWN)
+  14   the call still waits when --timeout passed (APPROVAL_PENDING)
+  15   your person approved the whole command. Nothing was sent
+       (APPROVAL_COMMAND_APPROVED)
+
 Error codes, the "code" of a JSON error:
 
   AUTH_REQUIRED           sign in ('onecli signup --computer agent' on your
@@ -40,4 +52,19 @@ Error codes, the "code" of a JSON error:
   RATE_LIMITED            too many calls: wait, then try again
   UNAVAILABLE             the server could not answer: try again later
   INTERRUPTED             stopped with Ctrl+C
+  APPROVAL_DENIED         'approvals wait': your person said no. Nothing was
+                          sent. Do not send the call again on your own
+  APPROVAL_EXPIRED        'approvals wait': nobody answered in 15 minutes.
+                          Nothing was sent
+  APPROVAL_CANCELLED      'approvals wait': the call was cancelled. Nothing
+                          was sent
+  APPROVAL_UNKNOWN        'approvals wait': the call was sent and no answer
+                          came back. Check whether it ran before sending it
+                          again
+  APPROVAL_PENDING        'approvals wait': still waiting when --timeout
+                          passed. Run it again: it sends nothing
+  APPROVAL_COMMAND_APPROVED
+                          'approvals wait': your person approved the whole
+                          command. Nothing was sent. Run the same command
+                          again
   ERROR                   anything else

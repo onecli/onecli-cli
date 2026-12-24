@@ -220,8 +220,8 @@ func newAPI(t *testing.T, g *gateway) *onecliAPI {
 		return sessionapi.Self{ID: "ses_1", Name: "e2e", Vault: sessionapi.IDName{ID: vault.ID, Name: vault.Name},
 			Gateway: sessionapi.Gateway{Address: g.address(), Scheme: "http"}}
 	})
-	serveJSON(mux, fakeToken, "GET /v2/agent-sessions/me/approvals", func(*http.Request) sessionapi.Held {
-		return sessionapi.Held{Calls: []sessionapi.HeldCall{}}
+	serveJSON(mux, fakeToken, "GET /v2/agent-sessions/me/approvals", func(*http.Request) sessionapi.Waiting {
+		return sessionapi.Waiting{Calls: []sessionapi.WaitingCall{}}
 	})
 	serveJSON(mux, fakeKey, "GET /v2/vaults", func(*http.Request) page[api.Vault] { return page[api.Vault]{Data: []api.Vault{vault}} })
 	serveJSON(mux, fakeKey, "GET /v2/vaults/{id}", func(*http.Request) api.Vault { return vault })

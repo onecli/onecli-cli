@@ -217,7 +217,7 @@ func (c *runOptions) run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyUser); err != nil {
+		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyName{}); err != nil {
 			return err
 		}
 		skillAPI = held.client.BaseURL()
@@ -471,8 +471,11 @@ func writeGatewayCACert(gatewayPEM string) (string, error) {
 	return path, nil
 }
 
-// caTrustKeys are env vars we inject locally for CA trust. These aren't in
-// the server response but may exist in the parent env and need stripping.
+// caTrustKeys are the env vars we set locally for CA trust, each to the
+// combined bundle. These aren't in the server response but may exist in the
+// parent env and need stripping. Every tool reads a name of its own: the AWS
+// CLI's S3 transfer commands (s3 cp, s3 rm) read AWS_CA_BUNDLE alone, and
+// without it they cannot reach the gateway and try again for minutes.
 var caTrustKeys = []string{
 	"NODE_EXTRA_CA_CERTS",
 	"SSL_CERT_FILE",
@@ -533,14 +536,9 @@ func buildChildEnv(current []string, serverEnv map[string]string, caPath string)
 	// Append CA trust vars pointing to the local cert file, replacing the
 	// Docker container path that the server returns in NODE_EXTRA_CA_CERTS.
 	if caPath != "" {
-		out = append(out,
-			"NODE_EXTRA_CA_CERTS="+caPath,
-			"SSL_CERT_FILE="+caPath,
-			"REQUESTS_CA_BUNDLE="+caPath,
-			"CURL_CA_BUNDLE="+caPath,
-			"GIT_SSL_CAINFO="+caPath,
-			"DENO_CERT="+caPath,
-		)
+		for _, k := range caTrustKeys {
+			out = append(out, k+"="+caPath)
+		}
 	}
 
 	return out

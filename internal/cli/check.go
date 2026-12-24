@@ -92,11 +92,12 @@ func newCheckCmd(f *Factory) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check <method> <url>",
 		Short: "Ask what a call would do, without sending it",
-		Long: "Ask the gateway what would happen to one call: allowed, held for your\n" +
+		Long: "Ask the gateway what would happen to one call: allowed, in need of your\n" +
 			"person's approval, or refused, and by which rule. Nothing is sent.\n" +
 			"An unknown answer is never an allow: the command then fails.\n\n" +
 			"With needs_approval, approve_url is the page where your person\n" +
-			"approves or denies the call once the gateway holds it.\n\n" +
+			"approves or denies the call once it was made: it then answers 403\n" +
+			"approval_pending, and 'onecli approvals wait <id>' gets its answer.\n\n" +
 			"When the vault has a service for the call and this session does not\n" +
 			"list it, the answer is no_service with the code not_in_session.\n" +
 			"'onecli request <app>' gives the line to send your person to add it.\n" +

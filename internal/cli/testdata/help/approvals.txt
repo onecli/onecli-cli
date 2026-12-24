@@ -1,0 +1,118 @@
+The calls of this agent session that need your person's approval.
+
+A call that needs approval is answered at once with 403 approval_pending:
+nothing is broken and nothing was sent. OneCLI kept the call. Then:
+
+  1. Run the command with 'onecli exec -- <command>'.
+  2. It stops with approval_pending and a link. Give your person the
+     link. They approve the call, or the whole command.
+  3. When they approved, run the same command again. If it stops again,
+     repeat.
+
+Say to your person what the call does. When they approve the call, OneCLI
+sends the kept call itself, once, and keeps the answer for you for 15
+minutes. The same command run again gets it, and so does 'onecli
+approvals wait <approval_id>'.
+
+When they approve the whole command, nothing was sent. One approval of a
+command covers one run of it: its calls to that service go through
+without asking. Approved on a read, it covers reads only: the first
+change asks again. 15 minutes at most. Another run, or another command,
+asks again. Approved on a read, only that command's waiting reads end: a
+waiting change of the same command stays waiting for its own answer. A
+read is a request that only reads: a GET or HEAD, or git's clone or
+fetch. A GET that runs code or changes data, as a few services have, is
+not one.
+
+For a command that makes several calls, ask your person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave you its answer: a new approval, and approving it does
+the write a second time.
+
+For this, 'onecli exec' tells the gateway the command line
+with each call of the command, and your person sees it on the approve
+page. Values that look like credentials are shown as ***. A command line
+longer than 512 bytes is not told: each of its calls is approved by
+itself.
+
+A few calls cannot be kept: a body over 1 MiB, git, a model provider.
+Under 'onecli exec' they stop at once too. Nothing of them is stored, so
+your person can only approve the whole command or deny. A read whose
+answer is over 1 MiB: ask your person to approve the command. A clone or
+fetch is covered whole by one approval of its command.
+
+A request whose answer carries a secret (GitHub's secret scanning alerts)
+cannot be kept either, and waits on its open connection for up to 3
+minutes, under 'onecli exec' too: only that one call can be approved, not
+its command.
+
+Do not send the call again in another form: a changed call is a new
+approval. To change it, cancel the old one first.
+
+Once a call that changes something has given you its answer, the same
+call sent again is a new call and a new approval. A GET or HEAD that the
+service answered with no error gets that same kept answer every time for
+those 15 minutes: 'onecli approvals cancel <approval_id>' drops it, so
+the read is asked for again.
+
+Every tool you have for a call that waits:
+
+  onecli approvals               list the calls that wait, and the approve
+                                 page
+  onecli approvals wait <id>     wait for a call's outcome, and print its
+                                 answer
+  onecli approvals cancel <id>   take a waiting call back, or drop a read's
+                                 kept answer
+  X-OneCLI-Replaces: <id>        a header of a new call: it takes the place
+                                 of the waiting call with this id
+  X-OneCLI-Keep: false           a header of a call: it is not kept, and
+                                 waits on its open connection for up to 3
+                                 minutes
+  onecli status                  prints the approve page as approve_url
+
+The states of a call, and what to do:
+
+  waiting            nobody answered yet. Give your person the link
+  sending            approved, and OneCLI is sending it. Wait for it
+  answered           sent, and its answer is kept. Run the same command
+                     again, or 'onecli approvals wait <id>'
+  command_approved   your person approved the whole command. Nothing was
+                     sent. Run the same command again
+  denied             nothing was sent. Do not send it again on your own
+  expired            nobody answered in 15 minutes. Nothing was sent. Run
+                     the command again when your person is there
+  cancelled          the call was taken back. Nothing was sent
+  unknown            approved and sent, and no answer came back. It may
+                     have run: check before you send it again
+
+Alone, 'onecli approvals' lists what waits, as 'onecli approvals list'
+does. Only a person approves or denies: no command here does.
+
+Usage:
+  onecli approvals <command> [flags]
+
+Commands:
+  list    List the calls of this session that wait for approval
+  wait    Wait for a call's approval and print the service's answer
+  cancel  Take back a call that waits for approval, or drop a kept answer
+
+Examples:
+  onecli approvals
+  onecli approvals list --fields id,state,approve_url
+  onecli approvals list --vault Production
+  onecli approvals wait 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
+  onecli approvals cancel 0f8e7c1a-5d1b-4c0e-9a57-2f6d3b1c9e44
+
+Flags:
+      --vault vault   Use this vault with your sign-in, not the session
+                      connected here (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  onecli approvals <command> --help  Flags and examples for one command

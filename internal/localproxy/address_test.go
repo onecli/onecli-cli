@@ -11,9 +11,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 const addrToken = "oc_agent_addr_TOKEN"
@@ -60,6 +64,10 @@ func newAddressGateway(t *testing.T) *addressGateway {
 			// The app refuses the call the gateway sent on: its own 401.
 			w.Header().Set("WWW-Authenticate", `Bearer realm="api.example.com"`)
 			w.WriteHeader(http.StatusUnauthorized)
+		case "/needs-approval":
+			// The gateway kept the call for a person's approval.
+			w.Header().Set(decisionHeader, DecisionNeedsApproval)
+			w.WriteHeader(http.StatusForbidden)
 		case "/echo":
 			// Both ways at once, as a streaming upstream answers.
 			_ = http.NewResponseController(w).EnableFullDuplex()
@@ -106,7 +114,7 @@ func addressClient(t *testing.T, g *addressGateway) *http.Client {
 
 func addressClientFor(t *testing.T, g *addressGateway, serviceID string) *http.Client {
 	t.Helper()
-	return addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{ServiceID: serviceID}})
+	return addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{Says: sessionenv.ProxyName{ServiceID: serviceID}}})
 }
 
 // addressClientWith is addressClientFor with the forwarder s, given its
@@ -353,6 +361,42 @@ func TestAddressFormKeepsTheCommandsOwnServiceHeader(t *testing.T) {
 	}
 }
 
+// The forwarder says the run and the command of exec on each request,
+// the command as base64url with no padding, in place of what the command
+// sent under those names itself. With neither to say, the command's own
+// headers go on, and its own X-OneCLI-Keep goes on either way.
+func TestAddressFormSaysTheRunAndTheCommand(t *testing.T) {
+	const run, encoded = "AAAAAAAAAAAAAAAAAAAAAA", "ZWNobyA-Pz8_"
+	for _, tc := range []struct {
+		says         sessionenv.ProxyName
+		run, command string
+	}{
+		{says: sessionenv.ProxyName{Run: run, Command: "echo >???"}, run: run, command: encoded},
+		{says: sessionenv.ProxyName{ServiceID: "svc_1", Run: run, Command: "echo >???"}, run: run, command: encoded},
+		{says: sessionenv.ProxyName{ServiceID: "svc_1"}, run: "own-run", command: "b3du"},
+		{run: "own-run", command: "b3du"},
+	} {
+		g := newAddressGateway(t)
+		c := addressClientWith(t, &Server{Upstream: static(g.upstream(t)), Address: &AddressForm{Says: tc.says}})
+		req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/models", nil)
+		req.Header.Set(RunHeader, "own-run")
+		req.Header.Set(CommandHeader, "b3du")
+		req.Header.Set("X-OneCLI-Keep", "false")
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		got := g.last(t).header
+		if r, c := got.Values(RunHeader), got.Values(CommandHeader); len(r) != 1 || r[0] != tc.run || len(c) != 1 || c[0] != tc.command {
+			t.Errorf("%+v: the gateway got %s %q and %s %q, want %q and %q", tc.says, RunHeader, r, CommandHeader, c, tc.run, tc.command)
+		}
+		if got.Get(ServiceIDHeader) != tc.says.ServiceID || got.Get("X-OneCLI-Keep") != "false" {
+			t.Errorf("%+v: the gateway got %v", tc.says, got)
+		}
+	}
+}
+
 // Only the gateway's own refusal of the token is a refused token: an
 // app's 401 goes to the command as it is, sent once, and the session is
 // kept.
@@ -403,5 +447,32 @@ func TestAddressFormAppRefusalIsNotATokenRefusal(t *testing.T) {
 	g.mu.Unlock()
 	if refused != 1 || sent != 1 {
 		t.Fatalf("the app's 401: refused %d times and sent %d times, want 1 and 1", refused, sent)
+	}
+}
+
+// In the address form the forwarder reads every answer, so it hears each
+// decision the gateway names, and no call goes past it in a tunnel.
+func TestAddressFormHearsEachDecision(t *testing.T) {
+	g := newAddressGateway(t)
+	var mu sync.Mutex
+	var heard []string
+	var tunnels atomic.Int32
+	c := addressClientWith(t, &Server{
+		Upstream:  static(g.upstream(t)),
+		Decided:   func(decision string) { mu.Lock(); heard = append(heard, decision); mu.Unlock() },
+		Tunnelled: func() { tunnels.Add(1) },
+		Address:   &AddressForm{},
+	})
+	for _, path := range []string{"/items", "/needs-approval", "/items"} {
+		resp, err := c.Get("https://api.example.com" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(heard, []string{DecisionNeedsApproval}) || tunnels.Load() != 0 {
+		t.Fatalf("heard %q and %d tunnels, want the one decision the gateway named", heard, tunnels.Load())
 	}
 }
