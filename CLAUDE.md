@@ -87,6 +87,11 @@ and no repo code runs in them: the tests have a step of their own, so keep
 trusts the new public key first, then sign with it. CI's `release` job
 builds and signs a snapshot with a throwaway key on every PR.
 
+Greptile does not review release-please's PR, so `release-pr-check.yml`
+writes the required `Greptile Review` check on it, and only when it changes
+nothing but `CHANGELOG.md`. Never name a job `Greptile Review`: it would
+count as the review.
+
 ## Output contract
 
 - Answers go to stdout, everything else (warnings, prompts, progress,
