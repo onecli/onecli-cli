@@ -400,8 +400,8 @@ func TestADeletedSkillIsWrittenAgain(t *testing.T) {
 }
 
 // The page changes with the API, which is deployed without a release of
-// this CLI, and an agent follows the copy it finds here. A copy read once
-// a day told agents how calls waited on the day that changed.
+// this CLI, and an agent follows the copy it finds here. Read once a day,
+// that copy could be a day behind what the gateway answers.
 func TestTheSkillIsReadAgainAnHourLater(t *testing.T) {
 	t.Parallel()
 	s, c := syncing(t)
@@ -583,6 +583,216 @@ func TestAFailedSyncKeepsWhatWasLeft(t *testing.T) {
 	fails()
 	if got := s.SkippedNotice(); len(got) != 0 {
 		t.Fatalf("a read that failed was told as something new: %v", got)
+	}
+}
+
+// A run with no sync due syncs nothing, and still looks whose file the
+// skill of the agent it starts is. One changed since the last sync is
+// never brought up to date again, and the agent is about to start on it:
+// a person is told at that run, not after the next sync.
+func TestARunFindsASkillChangedSinceTheLastSync(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	reads := 0
+	s.Fetch = func(context.Context) (string, error) { reads++; return "# OneCLI for agents\n", nil }
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	claude := Agent{Name: "Claude Code", Dir: ".claude"}
+	path := Path(s.Home, ".claude")
+	start := func() {
+		t.Helper()
+		c.add(time.Minute)
+		if got, err := s.Ensure(t.Context(), claude); err != nil || got != path || reads != 1 {
+			t.Fatalf("path %q, %v, %d reads: a run with no sync due reads nothing", got, err, reads)
+		}
+	}
+	start()
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told of a file the CLI wrote: %v", got)
+	}
+	if err := os.WriteFile(path, []byte("my own skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start()
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, []Agent{claude}) {
+		t.Fatalf("told of %v, want Claude Code, whose skill is not kept up to date from now on", got)
+	}
+	s.SkippedNoticed()
+
+	// The next run, and the sync that finds the same file, have nothing
+	// new to tell.
+	start()
+	again()
+	c.add(skippedNoticeInterval)
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told twice of one change: %v", got)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "my own skill" {
+		t.Fatalf("the file that was left changed: %q, %v", data, err)
+	}
+}
+
+// What a run finds joins what the last sync left, in the order of Agents,
+// as a sync records them: the sync after it finds the same agents, and so
+// nothing new to tell.
+func TestWhatARunFindsJoinsWhatTheLastSyncLeft(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	again()
+	claude, jcode := Agent{Name: "Claude Code", Dir: ".claude"}, Agent{Name: "jcode", Dir: ".jcode"}
+	if err := os.WriteFile(Path(s.Home, ".jcode"), []byte("my own skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again()
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, []Agent{jcode}) {
+		t.Fatalf("told of %v, want jcode", got)
+	}
+	s.SkippedNoticed()
+
+	// A day later the first agent's skill is changed too, and a run starts
+	// that agent before the next sync.
+	c.add(skippedNoticeInterval)
+	again()
+	if err := os.WriteFile(Path(s.Home, ".claude"), []byte("mine too"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.add(time.Minute)
+	if _, err := s.Ensure(t.Context(), claude); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, []Agent{claude, jcode}) {
+		t.Fatalf("told of %v, want both agents", got)
+	}
+	s.SkippedNoticed()
+	again()
+	c.add(skippedNoticeInterval)
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("the sync after the run told of the same files again: %v", got)
+	}
+}
+
+// With no sync yet that looked at the files (its read failed), the stamp
+// knows no file as the CLI's own. A run records nothing then: the sync
+// that reads the page records every file it leaves, and a person is told
+// of them once.
+func TestARunLeavesFilesNoSyncLookedAtToTheSync(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	claude := Agent{Name: "Claude Code", Dir: ".claude"}
+	path := Path(s.Home, ".claude")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("my own skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	page := s.Fetch
+	s.Fetch = func(context.Context) (string, error) { return "", errors.New("no network") }
+	if err := s.Sync(t.Context()); err == nil {
+		t.Fatal("a failed fetch succeeded")
+	}
+	c.add(time.Minute)
+	if got, err := s.Ensure(t.Context(), claude); err != nil || got != path {
+		t.Fatalf("path %q, %v", got, err)
+	}
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told of %v before any sync looked at the files", got)
+	}
+	s.Fetch = page
+	again()
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, []Agent{claude}) {
+		t.Fatalf("told of %v, want Claude Code", got)
+	}
+	s.SkippedNoticed()
+	again()
+	c.add(skippedNoticeInterval)
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told twice of one file: %v", got)
+	}
+}
+
+// A run whose own sync fails did not get to the files either. It still
+// finds a skill changed since the last sync that did, and its next run,
+// with no sync due, has nothing more to tell.
+func TestARunWhoseSyncFailsStillFindsAChangedSkill(t *testing.T) {
+	t.Parallel()
+	s, c, _ := leaving(t)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	claude := Agent{Name: "Claude Code", Dir: ".claude"}
+	path := Path(s.Home, ".claude")
+	if err := os.WriteFile(path, []byte("my own skill"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Fetch = func(context.Context) (string, error) { return "", errors.New("no network") }
+	c.add(syncInterval)
+	if got, err := s.Ensure(t.Context(), claude); err == nil || got != path {
+		t.Fatalf("path %q, %v: want the skill that is there, and the error of the sync", got, err)
+	}
+	if got := s.SkippedNotice(); !reflect.DeepEqual(got, []Agent{claude}) {
+		t.Fatalf("told of %v, want Claude Code", got)
+	}
+	s.SkippedNoticed()
+	c.add(time.Minute)
+	if _, err := s.Ensure(t.Context(), claude); err != nil {
+		t.Fatal(err)
+	}
+	c.add(skippedNoticeInterval)
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told twice of one change: %v", got)
+	}
+}
+
+// A sync writes a file before the stamp that makes the file its own, both
+// under the lock on the skill files. A run that looks meanwhile sees a
+// file the stamp does not know. It is not someone else's: the run looks
+// again under the lock, and records nothing when its time runs out first.
+func TestARunDoesNotTakeAFileASyncIsWritingForSomeoneElses(t *testing.T) {
+	t.Parallel()
+	s, c, _ := leaving(t)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.add(time.Minute)
+	claude := Agent{Name: "Claude Code", Dir: ".claude"}
+	path := Path(s.Home, ".claude")
+
+	// Another sync holds the lock: it wrote the new page, and not yet its
+	// stamp.
+	unlock, err := filelock.Acquire(filepath.Join(s.Dir, filesLock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(unlock)
+	defer release()
+	doc := []byte(Document("the new page"))
+	if err := os.WriteFile(path, doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if got, err := s.Ensure(ctx, claude); err != nil || got != path {
+		t.Fatalf("path %q, %v: the run still starts its agent", got, err)
+	}
+	st := s.readStamp()
+	if len(st.Skipped) != 0 {
+		t.Fatalf("a file a sync is writing was recorded as someone else's: %v", st.Skipped)
+	}
+
+	// That sync writes its stamp and ends. The next run finds the CLI's
+	// own file.
+	st.Files[ownKey(claude, filepath.Base(skillFile))] = hashOf(doc)
+	if err := s.writeStamp(st); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := s.Ensure(t.Context(), claude); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.SkippedNotice(); len(got) != 0 {
+		t.Fatalf("told of the CLI's own file: %v", got)
 	}
 }
 

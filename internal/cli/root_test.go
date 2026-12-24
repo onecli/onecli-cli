@@ -161,10 +161,8 @@ func TestHelpEnvironmentNamesTheCredentialsFolder(t *testing.T) {
 }
 
 // A word close to no command may be a command of a newer onecli, named by
-// a page or an answer that is newer than this binary: the gateway told
-// agents to run 'onecli approvals wait' on the day that command came out.
-// The error says how to get it. A typo gets its suggestion, and no such
-// hint.
+// a page or an answer that is newer than this binary. The error says how
+// to get it. A typo gets its suggestion, and no such hint.
 func TestAnUnknownCommandNamesTheUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name, help string

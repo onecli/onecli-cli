@@ -61,9 +61,10 @@ const maxPageBytes = 256 << 10
 // The files the sync keeps in Dir, beside the update check's. skill.json
 // is written by a sync, the background one or a run's (see Ensure), while
 // it holds skill-files.lock: so is every skill file, since the stamp is how
-// the CLI knows its own. skill-notified and skill-skipped-notified are
-// written by the run that shows a notice, and skill.lock is the claim on
-// the background sync.
+// the CLI knows its own. A run that could sync nothing writes it the same
+// way when it finds a file changed (see noteLeft). skill-notified and
+// skill-skipped-notified are written by the run that shows a notice, and
+// skill.lock is the claim on the background sync.
 const (
 	stampFile         = "skill.json"
 	noticeFile        = "skill-notified"
@@ -161,11 +162,12 @@ type stamp struct {
 	// A file it never wrote, or one changed since, is someone else's.
 	Files map[string]string `json:"files,omitempty"`
 	// Skipped is each agent whose skill file the last sync left as it is,
-	// because it is someone else's (see install): by the agent's name, in
-	// the order of Agents. Page is the SHA-256 of the page and its files as
-	// that sync read them. SkippedAt is when either last changed while a
-	// file was left: other agents, or another page those files lack too.
-	// It is what a person is told of (see SkippedNotice).
+	// because it is someone else's (see install), and each a run found so
+	// since (see noteLeft): by the agent's name, in the order of Agents.
+	// Page is the SHA-256 of the page and its files as that sync read them.
+	// SkippedAt is when either last changed while a file was left: other
+	// agents, or another page those files lack too. It is what a person is
+	// told of (see SkippedNotice).
 	Skipped   []string  `json:"skipped,omitempty"`
 	SkippedAt time.Time `json:"skipped_at,omitzero"`
 	Page      string    `json:"page,omitempty"`
@@ -245,23 +247,25 @@ func (s *Syncer) Sync(ctx context.Context) error {
 // earlier sync left: still a skill, though not brought up to date.
 //
 // With the file there and no sync due it reads nothing from the network.
-// Otherwise it syncs in this run, for every agent found and for a, whose
-// config folder it makes: a person is starting that agent, so it is here,
-// though it may never have run. It takes no claim and gives none back: a
-// background sync at the same moment waits for it, or it for that one, to
-// write the files (see sync).
+// It still looks whose file that is, and so it does after a sync that
+// failed, which may not have got to the files: one changed since the last
+// sync is someone else's from then on, and the agent is about to start on
+// it (see noteLeft). Otherwise it syncs in this run, for every agent found
+// and for a, whose config folder it makes: a person is starting that
+// agent, so it is here, though it may never have run. It takes no claim
+// and gives none back: a background sync at the same moment waits for it,
+// or it for that one, to write the files (see sync).
 func (s *Syncer) Ensure(ctx context.Context, a Agent) (string, error) {
 	path := Path(s.Home, a.Dir)
 	if _, err := os.Stat(path); err == nil && !s.due() {
+		s.noteLeft(ctx, a)
 		return path, nil
 	}
 	if err := os.MkdirAll(filepath.Join(s.Home, a.Dir), 0o750); err != nil {
 		return "", err
 	}
 	one := *s
-	if !slices.ContainsFunc(s.Agents, func(known Agent) bool { return known.Dir == a.Dir }) {
-		one.Agents = append(slices.Clone(s.Agents), a)
-	}
+	one.Agents = s.with(a)
 	err := one.sync(ctx)
 	if _, statErr := os.Stat(path); statErr != nil {
 		if err == nil {
@@ -269,7 +273,72 @@ func (s *Syncer) Ensure(ctx context.Context, a Agent) (string, error) {
 		}
 		return "", err
 	}
+	if err != nil {
+		s.noteLeft(ctx, a)
+	}
 	return path, err
+}
+
+// with returns the agents a run that starts a syncs for: Agents, and a
+// too when none of them keeps its skills in a's folder.
+func (s *Syncer) with(a Agent) []Agent {
+	if slices.ContainsFunc(s.Agents, func(known Agent) bool { return known.Dir == a.Dir }) {
+		return s.Agents
+	}
+	return append(slices.Clone(s.Agents), a)
+}
+
+// noteLeft records that the skill file of agent a is someone else's (see
+// install) when the last sync did not find it so: it was changed, or put
+// there, since. A run that starts a and syncs nothing, because no sync is
+// due or the one it tried failed (see Ensure), would start the agent on
+// that file, and a person be told only after the next sync.
+//
+// It reads files alone, never the network, and waits for the lock no
+// longer than a sync's file work takes. What it cannot do it leaves to the
+// next sync, which finds the same file.
+func (s *Syncer) noteLeft(ctx context.Context, a Agent) {
+	agents := s.with(a)
+	if i := slices.IndexFunc(agents, func(known Agent) bool { return known.Dir == a.Dir }); i >= 0 {
+		a = agents[i] // by the name a sync records it under
+	}
+	page := filepath.Base(skillFile)
+	// news reports whether st has yet to hold that a's file is left. A
+	// stamp with no page is of no sync that looked at the files: the
+	// first one that does records them all.
+	news := func(st stamp) bool {
+		if st.Page == "" || slices.Contains(st.Skipped, a.Name) {
+			return false
+		}
+		ours, err := mine(filepath.Dir(Path(s.Home, a.Dir)), page, ownKey(a, page), st.Files)
+		return err == nil && !ours
+	}
+	if !news(s.readStamp()) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, fileWorkTime)
+	defer cancel()
+	release, err := filelock.AcquireContext(ctx, filepath.Join(s.Dir, filesLock))
+	if err != nil {
+		return
+	}
+	defer release()
+	// Read again under the lock: a sync writes a file before the stamp
+	// that makes the file its own.
+	st := s.readStamp()
+	if !news(st) {
+		return
+	}
+	// In the order of Agents, as a sync records them: the next sync finds
+	// the same agents, and so nothing new to tell.
+	var skipped []string
+	for _, known := range agents {
+		if known.Name == a.Name || slices.Contains(st.Skipped, known.Name) {
+			skipped = append(skipped, known.Name)
+		}
+	}
+	st.skip(skipped, st.Page, s.Now())
+	_ = s.writeStamp(st)
 }
 
 // sync is Sync, without the claim. It reads from the network first, then
