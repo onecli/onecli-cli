@@ -21,6 +21,11 @@ type McpAppChange struct {
 	EndedSessionCount int `json:"endedSessionCount"`
 }
 
+// McpAppInput is the body that sets a chat app's switch.
+type McpAppInput struct {
+	Allowed bool `json:"allowed"`
+}
+
 // McpApps lists every chat app with whether it may connect.
 func (c *Client) McpApps(ctx context.Context) ([]McpApp, error) {
 	return listAll[McpApp](ctx, c, "/v2/org/mcp-apps", nil)
@@ -31,6 +36,6 @@ func (c *Client) McpApps(ctx context.Context) ([]McpApp, error) {
 func (c *Client) SetMcpAppAllowed(ctx context.Context, id string, allowed bool) (McpAppChange, error) {
 	var a McpAppChange
 	err := c.do(ctx, request{method: http.MethodPatch, path: "/v2/org/mcp-apps/" + esc(id),
-		body: map[string]bool{"allowed": allowed}}, &a)
+		body: McpAppInput{Allowed: allowed}}, &a)
 	return a, err
 }

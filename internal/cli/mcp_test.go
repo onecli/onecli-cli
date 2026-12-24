@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 )
 
@@ -34,6 +35,12 @@ func TestMcpAppsAllow(t *testing.T) {
 	const route = "PATCH /v2/org/mcp-apps/other"
 	h := ownerHarness(t)
 	h.ok("mcp", "apps", "allow", "other", "--dry-run")
+	dry := decodeAs[struct {
+		Payload mcpAppCall `json:"payload"`
+	}](t, h.stdout.Bytes())
+	if want := (mcpAppCall{Method: "PATCH", Path: "/v2/org/mcp-apps/other", Body: api.McpAppInput{Allowed: true}}); dry.Payload != want {
+		t.Fatalf("dry run = %s", h.stdout)
+	}
 	if len(h.api.callsTo(route)) != 0 {
 		t.Fatal("a dry run called")
 	}
@@ -62,11 +69,14 @@ func TestMcpAppsBlock(t *testing.T) {
 		t.Fatalf("error = %+v", e)
 	}
 	h.ok("mcp", "apps", "block", "chatgpt", "--dry-run", "--yes")
-	if description, _ := h.object()["description"].(string); description != `Would stop "ChatGPT" (chatgpt) and end the agent sessions it started` {
+	dry := decodeAs[struct {
+		Description string     `json:"description"`
+		Payload     mcpAppCall `json:"payload"`
+	}](t, h.stdout.Bytes())
+	if dry.Description != `Would stop "ChatGPT" (chatgpt) and end the agent sessions it started` {
 		t.Fatalf("dry run = %s", h.stdout)
 	}
-	if payload, _ := h.object()["payload"].(map[string]any); payload["path"] != "/v2/org/mcp-apps/chatgpt" ||
-		payload["body"].(map[string]any)["allowed"] != false {
+	if want := (mcpAppCall{Method: "PATCH", Path: "/v2/org/mcp-apps/chatgpt", Body: api.McpAppInput{Allowed: false}}); dry.Payload != want {
 		t.Fatalf("dry run = %s", h.stdout)
 	}
 	h.terminal().in = "n\n"

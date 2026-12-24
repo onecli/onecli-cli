@@ -658,8 +658,13 @@ func (f *fakeAPI) serveOwner() {
 			notFound(w)
 			return
 		}
+		var in api.McpAppInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeV2Error(w, 400, "bad_request", "The body is not valid.")
+			return
+		}
 		change := api.McpAppChange{McpApp: a}
-		change.Allowed = body(r)["allowed"].(bool)
+		change.Allowed = in.Allowed
 		// Turning an app off ends the two sessions it started.
 		if a.Allowed && !change.Allowed {
 			change.EndedSessionCount = 2

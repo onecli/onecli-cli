@@ -143,8 +143,8 @@ signs in and approves a vault for it. Only an admin can do this.
 			if allowed {
 				summary = "Would let " + named + " connect"
 			}
-			return f.Printer().DryRun(summary, map[string]any{
-				"method": "PATCH", "path": "/v2/org/mcp-apps/" + app.ID, "body": map[string]bool{"allowed": allowed}})
+			return f.Printer().DryRun(summary, mcpAppCall{
+				Method: "PATCH", Path: "/v2/org/mcp-apps/" + app.ID, Body: api.McpAppInput{Allowed: allowed}})
 		}
 		if !allowed {
 			if err := f.confirm(yes, "Block "+named+"? Every agent session it started in your organization ends at once."); err != nil {
@@ -159,6 +159,13 @@ signs in and approves a vault for it. Only an admin can do this.
 	}
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
+}
+
+// mcpAppCall is the call a dry run would make.
+type mcpAppCall struct {
+	Method string          `json:"method"`
+	Path   string          `json:"path"`
+	Body   api.McpAppInput `json:"body"`
 }
 
 // mcpAppFail is ownerFail for the switch of a chat app. The message stays
