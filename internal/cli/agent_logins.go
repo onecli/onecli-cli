@@ -343,27 +343,41 @@ func writeFileAtomic(path string, data []byte) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// removeJcodeStandIn takes the stand-in login out of jcode's auth.json at
-// path, and reports whether it did. jcode writes the file again as it uses
-// it (it adds the account's address), so the login is known by its token,
-// not by the file's bytes. The file goes when nothing else is in it. A
-// login of the person's own, of Anthropic or of another provider, stays,
-// and the file that holds it is replaced in one step, never cut short.
-func removeJcodeStandIn(path string) (bool, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+// realPath is the file path leads to: path itself, or the file a link at
+// path names, so a write goes into that file and the link stays.
+func realPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
 	}
-	if err != nil {
-		return false, err
+	return path
+}
+
+// removeLogin deletes the login file at path. Where path is a link, the
+// file it names goes too: that file is the one that holds the stand-in.
+func removeLogin(path string) error {
+	if real := realPath(path); real != path {
+		if err := os.Remove(real); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
-	// Every account is kept as its own bytes: what is not the stand-in is
-	// written back exactly as it was read. A file that is not jcode's
-	// shape holds no stand-in to take out.
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// jcodeWithoutStandIn is jcode's auth.json data with the stand-in login
+// taken out. found is false when data holds none. out is nil when nothing
+// else is in the file. jcode writes the file again as it uses it (it adds
+// the account's address), so the login is known by its token, not by the
+// file's bytes. A login of the person's own, of Anthropic or of another
+// provider, stays as the bytes it was read as.
+func jcodeWithoutStandIn(data []byte) (out []byte, found bool, err error) {
+	// A file that is not jcode's shape holds no stand-in to take out.
 	var file map[string]json.RawMessage
 	var accounts []json.RawMessage
 	if json.Unmarshal(data, &file) != nil || json.Unmarshal(file["anthropic_accounts"], &accounts) != nil {
-		return false, nil
+		return nil, false, nil
 	}
 	standIn := "sk-ant-oat01-" + gatewayManagedToken
 	kept := make([]json.RawMessage, 0, len(accounts))
@@ -377,7 +391,7 @@ func removeJcodeStandIn(path string) (bool, error) {
 		kept = append(kept, raw)
 	}
 	if len(kept) == len(accounts) {
-		return false, nil
+		return nil, false, nil
 	}
 	var active string
 	if json.Unmarshal(file["active_anthropic_account"], &active) == nil && labels[active] {
@@ -385,27 +399,86 @@ func removeJcodeStandIn(path string) (bool, error) {
 	}
 	delete(file, "anthropic_accounts")
 	if len(kept) == 0 && len(file) == 0 {
-		return true, os.Remove(path)
+		return nil, true, nil
 	}
 	if len(kept) > 0 {
 		if file["anthropic_accounts"], err = json.Marshal(kept); err != nil {
-			return false, err
+			return nil, false, err
 		}
 	}
-	out, err := json.MarshalIndent(file, "", "  ")
+	if out, err = json.MarshalIndent(file, "", "  "); err != nil {
+		return nil, false, err
+	}
+	return append(out, '\n'), true, nil
+}
+
+// removeJcodeStandIn takes the stand-in login out of jcode's auth.json at
+// path, and reports whether it did. The file goes when nothing else is in
+// it. A file that holds a login of the person's own is replaced in one
+// step, never cut short, and where path is a link, it is the file the
+// link names that is replaced: the link stays.
+func removeJcodeStandIn(path string) (bool, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	return true, writeFileAtomic(path, append(out, '\n'))
+	out, found, err := jcodeWithoutStandIn(data)
+	switch {
+	case err != nil || !found:
+		return false, err
+	case out == nil:
+		return true, removeLogin(path)
+	}
+	return true, writeFileAtomic(realPath(path), out)
+}
+
+// claudeHoldsStandIn reports whether Claude Code's settings under home
+// hold the stand-in token.
+func claudeHoldsStandIn(home string) bool {
+	var settings claudeLoginSettings
+	if readJSONFile(filepath.Join(home, ".claude", "settings.json"), &settings) != nil {
+		return false
+	}
+	standIn, _ := json.Marshal(claudeTokenPlaceholder)
+	v, ok := settings.Env[claudeTokenVar]
+	return ok && bytes.Equal(bytes.TrimSpace(v), standIn)
+}
+
+// heldStandIns names the files that hold a stand-in login now: the ones
+// disconnect would change. It changes nothing.
+func heldStandIns(home, jcodeHome string) []string {
+	var held []string
+	if claudeHoldsStandIn(home) {
+		held = append(held, filepath.Join(home, ".claude", "settings.json"))
+	}
+	jcode := filepath.Join(jcodeDir(jcodeHome, home), "auth.json")
+	if data, err := os.ReadFile(jcode); err == nil { //nolint:gosec // a fixed file under the home folder
+		if _, found, err := jcodeWithoutStandIn(data); err == nil && found {
+			held = append(held, jcode)
+		}
+	}
+	codex := filepath.Join(home, ".codex", "auth.json")
+	if data, err := os.ReadFile(codex); err == nil && codexStandIn(data) { //nolint:gosec // a fixed file under the home folder
+		held = append(held, codex)
+	}
+	return held
 }
 
 // undoAgentLogins removes the stand-in logins that are still as they were
 // written: the auth.json of jcode (in jcodeHome when it is named, else
 // under home) and of Codex. Claude Code's token goes with the session's
-// values (see undoAgentSettings). A login someone changed since, or made
-// themselves, is left. It returns the files it changed, and for each one
-// it could not, the file and why: that login is still there.
+// values (see undoAgentSettings, which runs first): one that is still
+// there after it is named here as left. A login someone changed since, or
+// made themselves, is left. It returns the files it changed, and for each
+// one it could not change or read, the file and why: that login may still
+// be there.
 func undoAgentLogins(home, jcodeHome string) (removed, left []string) {
+	if claudeHoldsStandIn(home) {
+		left = append(left, filepath.Join(home, ".claude", "settings.json")+" (its "+claudeTokenVar+" could not be removed)")
+	}
 	jcode := filepath.Join(jcodeDir(jcodeHome, home), "auth.json")
 	switch done, err := removeJcodeStandIn(jcode); {
 	case err != nil:
@@ -414,8 +487,13 @@ func undoAgentLogins(home, jcodeHome string) (removed, left []string) {
 		removed = append(removed, jcode)
 	}
 	codex := filepath.Join(home, ".codex", "auth.json")
-	if held, err := os.ReadFile(codex); err == nil && codexStandIn(held) { //nolint:gosec // a fixed file under the home folder
-		if err := os.Remove(codex); err != nil {
+	held, err := os.ReadFile(codex) //nolint:gosec // a fixed file under the home folder
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		left = append(left, codex+" ("+err.Error()+")")
+	case codexStandIn(held):
+		if err := removeLogin(codex); err != nil {
 			left = append(left, codex+" ("+err.Error()+")")
 		} else {
 			removed = append(removed, codex)

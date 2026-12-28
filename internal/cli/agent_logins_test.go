@@ -546,3 +546,134 @@ func TestTheProxyGoesUnderANetworkTableThatIsThere(t *testing.T) {
 		t.Errorf("removed = %v:\n%s", ok, back)
 	}
 }
+
+// standInsWithNoSession is a home whose agents hold stand-in logins and
+// that holds no session: what a signed-in 'onecli run' leaves.
+func standInsWithNoSession(t *testing.T) (home string, h *harness) {
+	t.Helper()
+	home = agentHome(t, ".claude", ".codex", ".jcode")
+	h = newHarness(t)
+	modelServices(h, "anthropic", "openai")
+	h.ok("connect", "--from-env")
+	dir, err := sessionenv.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, sessionenv.FileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Unsetenv(sessionenv.TokenVar); err != nil {
+		t.Fatal(err)
+	}
+	return home, h
+}
+
+// A dry run shows the stand-in logins a disconnect would take out, also
+// with no session held, and changes none of them.
+func TestDisconnectDryRunShowsTheStandInsItWouldRemove(t *testing.T) {
+	home, h := standInsWithNoSession(t)
+	files := []string{
+		filepath.Join(home, ".claude", "settings.json"),
+		filepath.Join(home, ".jcode", "auth.json"),
+		filepath.Join(home, ".codex", "auth.json"),
+	}
+	before := map[string]string{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[f] = string(data)
+	}
+	h.ok("disconnect", "--dry-run")
+	payload, _ := h.object()["payload"].(map[string]any)
+	shown, _ := payload["agent_logins"].([]any)
+	if h.object()["dry_run"] != true || len(shown) != len(files) {
+		t.Fatalf("dry run = %v", h.object())
+	}
+	for i, f := range files {
+		if shown[i] != f {
+			t.Errorf("agent_logins[%d] = %v, want %s", i, shown[i], f)
+		}
+		if data, err := os.ReadFile(f); err != nil || string(data) != before[f] {
+			t.Errorf("the dry run changed %s (%v)", f, err)
+		}
+	}
+	// And the disconnect then takes out what the dry run showed.
+	h.ok("disconnect")
+	if left := heldStandIns(home, ""); len(left) != 0 {
+		t.Errorf("stand-ins stay: %v", left)
+	}
+	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "disconnect", "--dry-run")
+}
+
+// A jcode auth.json that is a link stays a link: the stand-in is taken
+// out of the file it names, where the person's own logins are.
+func TestDisconnectKeepsALinkedJcodeLoginFileALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need a privilege on Windows")
+	}
+	home := agentHome(t, ".jcode")
+	target := filepath.Join(home, "dotfiles", "jcode-auth.json")
+	put(t, target, `{"anthropic_accounts":[`+
+		`{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000},`+
+		`{"label":"mine","access":"sk-ant-oat01-mine","refresh":"r","expires":1}]}`)
+	path := filepath.Join(home, ".jcode", "auth.json")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.ok("disconnect", "--local-only")
+	if fi, err := os.Lstat(path); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("auth.json is no longer a link (%v)", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "onecli-managed") || !strings.Contains(string(data), "sk-ant-oat01-mine") {
+		t.Errorf("the linked file = %s", data)
+	}
+}
+
+// A linked login file that holds only the stand-in goes, with the file it
+// names: none of it is the person's.
+func TestDisconnectRemovesALinkedStandInAndItsFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need a privilege on Windows")
+	}
+	home := agentHome(t, ".codex")
+	target := filepath.Join(home, "dotfiles", "codex-auth.json")
+	put(t, target, codexAPIKeyStandIn)
+	path := filepath.Join(home, ".codex", "auth.json")
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.ok("disconnect", "--local-only")
+	for _, f := range []string{path, target} {
+		if _, err := os.Lstat(f); !os.IsNotExist(err) {
+			t.Errorf("%s stays (%v)", f, err)
+		}
+	}
+}
+
+// A login file that cannot be read may hold a stand-in: disconnect says
+// so, and does not call the place clean.
+func TestDisconnectSaysALoginFileItCouldNotRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a file that refuses a read needs permissions that hold")
+	}
+	home := agentHome(t, ".codex")
+	path := filepath.Join(home, ".codex", "auth.json")
+	put(t, path, codexAPIKeyStandIn)
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	h.ok("disconnect", "--local-only")
+	left, _ := h.object()["agent_logins_left"].([]any)
+	if len(left) != 1 || !strings.Contains(left[0].(string), path) {
+		t.Errorf("agent_logins_left = %v", left)
+	}
+}

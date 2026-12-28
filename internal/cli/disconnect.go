@@ -103,23 +103,33 @@ func loginsLeftWarning(left []string) string {
 }
 
 // undoStandInsAlone takes out the stand-in logins of a place that holds
-// no session, and Claude Code's stand-in token with them. ok is false
-// when there was none to take out, on a dry run, which changes nothing,
-// and inside 'onecli run'.
+// no session, and what else connect or run set up with them. ok is false
+// when no stand-in is held (see standInsAlone).
 func (o *disconnectOptions) undoStandInsAlone() (disconnectResult, bool) {
-	// Not inside a run: its agent is using the stand-in it was given, and
-	// the run's session is not this command's to end either.
-	if o.DryRun || insideRun() {
-		return disconnectResult{}, false
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	home, held := o.standInsAlone()
+	if len(held) == 0 {
 		return disconnectResult{}, false
 	}
 	res := disconnectResult{Reason: "this place holds none"}
 	res.Detached = undoAgentSettings(home, [][2]string{{claudeTokenVar, claudeTokenPlaceholder}})
 	res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, o.f.Getenv("JCODE_HOME"))
-	return res, len(res.Detached)+len(res.LoginsRemoved)+len(res.LoginsLeft) > 0
+	return res, true
+}
+
+// standInsAlone names the files that hold a stand-in login in a place
+// that holds no session, under home. It changes nothing, so a dry run
+// shows the same files a disconnect would change.
+func (o *disconnectOptions) standInsAlone() (home string, held []string) {
+	// Not inside a run: its agent is using the stand-in it was given, and
+	// the run's session is not this command's to end either.
+	if insideRun() {
+		return "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", nil
+	}
+	return home, heldStandIns(home, o.f.Getenv("JCODE_HOME"))
 }
 
 type disconnectResult struct {
@@ -235,7 +245,11 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		// No session here, but a stand-in login may be: one 'onecli run'
 		// gave an agent, or one an earlier disconnect could not take out.
 		// It is taken out, and that is this command's answer.
-		if res, ok := o.undoStandInsAlone(); ok {
+		if _, held := o.standInsAlone(); o.DryRun && len(held) > 0 {
+			return f.Printer().DryRun("Would remove the stand-in logins. No agent session is held here",
+				map[string]any{"agent_logins": held})
+		}
+		if res, ok := o.undoStandInsAlone(); ok && !o.DryRun {
 			if len(res.LoginsLeft) > 0 {
 				f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
 			}
@@ -254,6 +268,11 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 			payload["request"] = map[string]any{"method": "DELETE", "path": "/v2/agent-sessions/me"}
 			if shellToken != "" {
 				payload["shell_session"] = "ONECLI_AGENT_TOKEN in this shell is another session's token: that session would be ended too"
+			}
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			if held := heldStandIns(home, f.Getenv("JCODE_HOME")); len(held) > 0 {
+				payload["agent_logins"] = held
 			}
 		}
 		return f.Printer().DryRun("Would end this agent session and delete agent.env", payload)
