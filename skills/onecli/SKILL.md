@@ -331,8 +331,9 @@ onecli disconnect                 # end the session when you are done
   every id. `onecli check <method> <url> --service-id <id>` answers for
   that one service.
 - git and gh work through the gateway as they are: GitHub SSH remotes are
-  rewritten to https, and `GH_TOKEN` is a placeholder the gateway
-  replaces. Do not add an SSH key or a token of your own. When git lists
+  rewritten to https, and gh holds a placeholder the gateway replaces, in
+  its own folder or in `GH_TOKEN`. A script that needs `GH_TOKEN` can set it
+  to `$(gh auth token)`. Do not add an SSH key or a token of your own. When git lists
   several services, run the line it prints to pin one: it is scoped to the
   repository's URL, so Git LFS's file host is not sent the header. gh's
   GraphQL calls (`gh repo view`, `gh pr create`) name no account and use

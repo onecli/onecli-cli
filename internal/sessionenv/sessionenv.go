@@ -288,6 +288,9 @@ type Settings struct {
 	Address    string
 	CAFile     string
 	BundleFile string
+	// GHConfigDir is gh's login folder (see WriteGHConfig). Empty leaves
+	// gh's placeholder in GH_TOKEN alone.
+	GHConfigDir string
 }
 
 // Check refuses any value that is not plainly safe inside single quotes.
@@ -312,6 +315,9 @@ func (s Settings) Check() error {
 	}
 	if s.BundleFile == "" || !safePath(s.BundleFile) {
 		return errors.New("the certificate bundle path is not safe to write")
+	}
+	if s.GHConfigDir != "" && !safePath(s.GHConfigDir) {
+		return errors.New("the path of gh's login folder is not safe to write")
 	}
 	return nil
 }
@@ -616,6 +622,9 @@ func (s Settings) Render() string {
 		b.WriteString("export " + kv[0] + "='" + kv[1] + "'\n")
 	}
 	b.WriteString(gitConfigText)
+	if s.GHConfigDir != "" {
+		b.WriteString(ghConfigText(s.GHConfigDir))
+	}
 	return b.String()
 }
 

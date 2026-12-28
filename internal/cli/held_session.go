@@ -90,8 +90,8 @@ func writeCA(ctx context.Context, dir string, pem []byte) error {
 	return writeCALocked(dir, pem)
 }
 
-// writeAgentEnv writes agent.env for s with its certificates, as one step
-// for a refresh. They are written again here: since writeCA, a refresh for
+// writeAgentEnv writes agent.env for s with its certificates and gh's login
+// folder, as one step for a refresh. They are written again here: since writeCA, a refresh for
 // the session this one replaces may have put that one's in their place. A
 // session that was started is written even when ctx has ended, or nothing
 // would hold it.
@@ -102,6 +102,9 @@ func writeAgentEnv(ctx context.Context, dir string, pem []byte, s sessionenv.Set
 	}
 	defer release()
 	if err := writeCALocked(dir, pem); err != nil {
+		return "", err
+	}
+	if s.GHConfigDir, err = sessionenv.WriteGHConfig(dir); err != nil {
 		return "", err
 	}
 	return sessionenv.Write(dir, s)

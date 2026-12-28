@@ -215,6 +215,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 		"api":       client.BaseURL(),
 		"agent_env": dir + "/" + sessionenv.FileName,
 		"ca_file":   dir + "/" + sessionenv.CAFileName,
+		"gh_config": dir + "/" + sessionenv.GHConfigDirName,
 	}
 
 	addConnectSettingsFile(files)

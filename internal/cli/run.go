@@ -257,6 +257,9 @@ func (c *runOptions) run(ctx context.Context) error {
 			injected = append(injected, caTrustKeys...)
 		}
 		injected = append(injected, gitAndGHNames(!c.NoCA)...)
+		if os.Getenv(sessionenv.GitHubTokenVar) == "" {
+			injected = append(injected, sessionenv.GHConfigDirVar)
+		}
 		if spec, known := agentSkillDir(c.Args[0]); known {
 			for _, v := range spec.extraEnv() {
 				injected = append(injected, v.key)
@@ -328,6 +331,7 @@ func (c *runOptions) run(ctx context.Context) error {
 	} else {
 		env = f.childEnv(cfg, caPath, true)
 	}
+	env = withGHConfig(out, env)
 	env = append(env, "ONECLI_GATEWAY=true")
 
 	// The agent learns how to work here from the one OneCLI skill, the
@@ -469,6 +473,28 @@ func writeGatewayCACert(gatewayPEM string) (string, error) {
 		return "", fmt.Errorf("writing CA bundle: %w", err)
 	}
 	return path, nil
+}
+
+// withGHConfig moves gh's placeholder from GH_TOKEN into a login folder of
+// its own, ~/.onecli/gh-config, as agent.env does: an agent that takes a
+// GH_TOKEN for a GitHub Copilot login (jcode does) would start on Copilot
+// and fail. GH_TOKEN is set empty, so one of the shell never reaches the
+// agent. With a GITHUB_TOKEN gh would use that one next, so GH_TOKEN keeps
+// the placeholder then, and when the folder cannot be written.
+func withGHConfig(out *output.Printer, env []string) []string {
+	if envLookup(env, sessionenv.GitHubTokenVar) != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	folder := ""
+	if err == nil {
+		folder, err = sessionenv.WriteGHConfig(filepath.Join(home, ".onecli"))
+	}
+	if err != nil {
+		out.Stderr(fmt.Sprintf("onecli: warning: %v; gh reads its placeholder from GH_TOKEN instead", err))
+		return env
+	}
+	return setVar(setVar(env, sessionenv.GHTokenVar, ""), sessionenv.GHConfigDirVar, folder)
 }
 
 // caTrustKeys are the env vars we set locally for CA trust, each to the

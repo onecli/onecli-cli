@@ -538,14 +538,23 @@ gateway, so `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and `GIT_CONFIG_VALUE_n`
 (git 2.31 or later) rewrite GitHub and Gist SSH remotes to https. They go
 after any settings your shell already passes git this way, such as a
 container's `safe.directory`, and `ONECLI_GIT_CONFIG_AT` says where they
-start, so a shell started from one that has them adds none. `GH_TOKEN` is a
-placeholder, since gh refuses to run without one: the gateway replaces it
-with the session's credential. It replaces any `GH_TOKEN` of your shell, so
-a real token never reaches the agent.
+start, so a shell started from one that has them adds none.
 
-`connect` writes the same into Claude Code's `~/.claude/settings.json`, so
-Claude Code started from an editor, without agent.env, has them too. The
-rewrites go after any git settings that file's `env` already passes. Its
+gh refuses to run without a token, so it gets a placeholder that the gateway
+replaces with the session's credential. agent.env and `onecli run` keep it in
+a folder of its own, `gh-config`, named by `GH_CONFIG_DIR`, and set
+`GH_TOKEN` empty: some tools take any `GH_TOKEN` for a GitHub Copilot login.
+`GH_TOKEN` replaces one of your shell, so a real token never reaches the
+agent. Your own gh login is not read or changed, and neither are your gh
+aliases and settings. A script that reads `GH_TOKEN` itself can use
+`GH_TOKEN=$(gh auth token)`. `onecli exec` starts one command, so it keeps
+the placeholder in `GH_TOKEN`. So do agent.env and `onecli run` when your
+shell has a `GITHUB_TOKEN`, which gh would use in its place. `disconnect`
+removes agent.env's folder.
+
+`connect` writes the git settings and a `GH_TOKEN` placeholder into Claude
+Code's `~/.claude/settings.json`, so Claude Code started from an editor,
+without agent.env, has them too. The rewrites go after any git settings that file's `env` already passes. Its
 values are fixed, so they take the place of git settings a shell passes
 the same way: put such a setting in that `env`, or in a git config file.
 `disconnect` takes the rewrites out and puts the file's own count back.
