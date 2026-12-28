@@ -34,8 +34,9 @@ func newDisconnectCmd(f *Factory) *cobra.Command {
 		Long: `End this agent session: its token stops working for good. It also takes
 the proxy settings out of Claude Code's settings.json, and the proxy lines
 'onecli run' wrote out of Codex's config.toml and Cursor's settings.json.
-It deletes agent.env and the profile line that reads it. The OneCLI skill
-stays installed.
+It deletes agent.env and the profile line that reads it, and the stand-in
+logins 'onecli connect' and 'onecli run' gave Claude Code, Codex and
+jcode. A login of an agent's own is left. The OneCLI skill stays installed.
 
 The session ended is the one agent.env holds. When ONECLI_AGENT_TOKEN in
 this shell is another session's token, that session is ended too, and the
@@ -84,6 +85,9 @@ var disconnectView = output.Message(func(r disconnectResult, st output.Style) st
 	for _, d := range r.Detached {
 		b.WriteString(st.Success("Removed proxy settings from "+d) + "\n")
 	}
+	for _, d := range r.LoginsRemoved {
+		b.WriteString(st.Success("Removed the stand-in login "+d) + "\n")
+	}
 	if r.Next != "" {
 		b.WriteString("\n" + r.Next + "\n")
 	}
@@ -97,6 +101,9 @@ type disconnectResult struct {
 	AgentEnvDeleted bool     `json:"agent_env_deleted"`
 	ProfileUpdated  bool     `json:"profile_updated"`
 	Detached        []string `json:"detached,omitempty"`
+	// LoginsRemoved are the stand-in logins taken out again: the files of
+	// the agents connect or run gave one (see undoAgentLogins).
+	LoginsRemoved []string `json:"agent_logins_removed,omitempty"`
 	// ShellSession is set when ONECLI_AGENT_TOKEN in this shell is the
 	// token of another session than the one agent.env holds: that one is
 	// ended too, and said apart, by its own id.
@@ -238,7 +245,10 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		for k, v := range vals {
 			pairs = append(pairs, [2]string{k, v})
 		}
+		// The stand-in token connect gave Claude Code is not in agent.env.
+		pairs = append(pairs, [2]string{claudeTokenVar, claudeTokenPlaceholder})
 		res.Detached = undoAgentSettings(home, pairs)
+		res.LoginsRemoved = undoAgentLogins(home)
 	}
 	if err := os.Remove(envPath); err == nil {
 		res.AgentEnvDeleted = true

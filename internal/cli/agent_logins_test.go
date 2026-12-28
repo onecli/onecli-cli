@@ -1,0 +1,380 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
+)
+
+// modelServices makes the held session's services the model keys of the
+// providers named, beside an app.
+func modelServices(h *harness, providers ...string) {
+	data := []any{map[string]any{"id": "svc_1", "kind": "app", "name": "GitHub", "app": "github", "hosts": []string{"api.github.com"}}}
+	for _, p := range providers {
+		data = append(data, map[string]any{"id": "svc_" + p, "kind": "llm_key", "name": p, "app": p, "hosts": []string{"api." + p + ".com"}})
+	}
+	h.api.on("GET /v2/agent-sessions/me/services", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"data": data, "nextCursor": nil})
+	}))
+}
+
+// agentHome is a session home where the agents named are set up: each has
+// its folder, and nothing in it.
+func agentHome(t *testing.T, agents ...string) (home string) {
+	t.Helper()
+	home, dir := sessionHome(t)
+	writeEnvFile(t, dir)
+	for _, a := range agents {
+		if err := os.MkdirAll(filepath.Join(home, a), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range claudeLoginVars {
+		t.Setenv(name, "") // restored after the test
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(sessionenv.TokenVar, testToken)
+	managed := claudeManagedSettings
+	claudeManagedSettings = func() []string { return nil }
+	t.Cleanup(func() { claudeManagedSettings = managed })
+	return home
+}
+
+func put(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func claudeEnv(t *testing.T, home string) map[string]any {
+	t.Helper()
+	var s map[string]any
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	env, _ := s["env"].(map[string]any)
+	return env
+}
+
+// An agent that is set up here with no login of its own sends no model
+// call. For the model keys its session holds, connect gives it a stand-in,
+// and disconnect takes each one out again.
+func TestConnectGivesAgentsAStandInLoginAndDisconnectTakesItOut(t *testing.T) {
+	home := agentHome(t, ".claude", ".codex", ".jcode")
+	h := newHarness(t)
+	modelServices(h, "anthropic", "openai")
+	h.ok("connect", "--from-env")
+
+	jcode := filepath.Join(home, ".jcode", "auth.json")
+	codex := filepath.Join(home, ".codex", "auth.json")
+	settings := filepath.Join(home, ".claude", "settings.json")
+	var res struct {
+		AgentLogins []agentLogin `json:"agent_logins"`
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	want := []agentLogin{{"Claude Code", settings}, {"jcode", jcode}, {"Codex", codex}}
+	if len(res.AgentLogins) != len(want) {
+		t.Fatalf("agent_logins = %+v, want %+v", res.AgentLogins, want)
+	}
+	for i, w := range want {
+		if res.AgentLogins[i] != w {
+			t.Errorf("agent_logins[%d] = %+v, want %+v", i, res.AgentLogins[i], w)
+		}
+	}
+	if got := claudeEnv(t, home)[claudeTokenVar]; got != claudeTokenPlaceholder {
+		t.Errorf("%s = %v", claudeTokenVar, got)
+	}
+	stub, _ := jcodeAuthStub()
+	if data, err := os.ReadFile(jcode); err != nil || string(data) != string(stub) {
+		t.Errorf("jcode auth.json = %q, %v", data, err)
+	}
+	if !codexHoldsStandIn(codex) {
+		t.Error("Codex's auth.json is not the stand-in login")
+	}
+	config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
+	if !strings.Contains(string(config), `proxy_url = "http://x:`+testToken+`@gw.example.com:10255"`) {
+		t.Errorf("Codex's config.toml does not send it through the gateway: %q", config)
+	}
+	if runtime.GOOS != "windows" {
+		for _, path := range []string{jcode, codex, filepath.Join(home, ".codex", "config.toml"), settings} {
+			if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Errorf("%s: mode %v, %v; want 0600", path, fi.Mode().Perm(), err)
+			}
+		}
+	}
+	// No stand-in is a credential, and none goes into agent.env.
+	if env, _ := os.ReadFile(filepath.Join(os.Getenv(sessionenv.HomeVar), sessionenv.FileName)); strings.Contains(string(env), claudeTokenVar) {
+		t.Error("agent.env holds Claude Code's stand-in token: it is for Claude Code alone")
+	}
+
+	// jcode writes its file again as it uses the login: it is still the
+	// stand-in, and still taken out.
+	put(t, jcode, `{"anthropic_accounts":[{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000,`+
+		`"email":"ada@example.com"}],"active_anthropic_account":"onecli"}`)
+
+	h.ok("disconnect", "--local-only")
+	var gone struct {
+		LoginsRemoved []string `json:"agent_logins_removed"`
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &gone); err != nil {
+		t.Fatal(err)
+	}
+	if len(gone.LoginsRemoved) != 2 || gone.LoginsRemoved[0] != jcode || gone.LoginsRemoved[1] != codex {
+		t.Errorf("agent_logins_removed = %v", gone.LoginsRemoved)
+	}
+	if _, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
+		t.Error("Claude Code's stand-in token stays after disconnect")
+	}
+	for _, path := range []string{jcode, codex} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s stays after disconnect (%v)", path, err)
+		}
+	}
+	if config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); strings.Contains(string(config), testToken) {
+		t.Errorf("the token stays in Codex's config.toml after disconnect: %q", config)
+	}
+}
+
+// A login of the agent's own is never replaced, by connect or by
+// disconnect, and Codex with its own login is not sent through the gateway.
+func TestConnectAndDisconnectLeaveAnAgentsOwnLogin(t *testing.T) {
+	const mine = `{"mine":true}`
+	for name, own := range map[string]func(t *testing.T, home string){
+		"stored credentials": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude", ".credentials.json"), mine)
+		},
+		"an account in the state file": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude.json"), `{"oauthAccount":{"emailAddress":"ada@example.com"}}`)
+		},
+		"a key in the state file": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude.json"), `{"primaryApiKey":"mine"}`)
+		},
+		"a state file that cannot be read": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude.json"), `{not json`)
+		},
+		"a key helper": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude", "settings.json"), `{"apiKeyHelper":"/bin/key"}`)
+		},
+		"a token in its settings": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude", "settings.json"), `{"env":{"CLAUDE_CODE_OAUTH_TOKEN":"mine"}}`)
+		},
+		"a key in the environment": func(t *testing.T, _ string) { t.Setenv("ANTHROPIC_API_KEY", "mine") },
+		"settings an organization manages": func(t *testing.T, home string) {
+			path := filepath.Join(home, "managed-settings.json")
+			put(t, path, `{"apiKeyHelper":"/bin/key"}`)
+			claudeManagedSettings = func() []string { return []string{path} }
+		},
+		"another config folder":    func(t *testing.T, home string) { t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "other")) },
+		"a cloud provider's login": func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1") },
+	} {
+		t.Run("Claude Code with "+name, func(t *testing.T) {
+			home := agentHome(t, ".claude")
+			own(t, home)
+			h := newHarness(t)
+			modelServices(h, "anthropic")
+			h.ok("connect", "--from-env")
+			if _, ok := h.object()["agent_logins"]; ok {
+				t.Errorf("agent_logins = %v", h.object()["agent_logins"])
+			}
+			if got, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
+				t.Errorf("%s = %v: Claude Code has a login of its own", claudeTokenVar, got)
+			}
+		})
+	}
+
+	t.Run("jcode and Codex", func(t *testing.T) {
+		home := agentHome(t, ".codex", ".jcode")
+		jcode := filepath.Join(home, ".jcode", "auth.json")
+		codex := filepath.Join(home, ".codex", "auth.json")
+		put(t, jcode, mine)
+		put(t, codex, `{"auth_mode":"chatgpt","tokens":{"access_token":"mine","refresh_token":"mine","id_token":"mine"}}`)
+		h := newHarness(t)
+		modelServices(h, "anthropic", "openai")
+		h.ok("connect", "--from-env")
+		if _, ok := h.object()["agent_logins"]; ok {
+			t.Errorf("agent_logins = %v", h.object()["agent_logins"])
+		}
+		if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); !os.IsNotExist(err) {
+			t.Errorf("Codex with a login of its own was sent through the gateway (%v)", err)
+		}
+		h.ok("disconnect", "--local-only")
+		if _, ok := h.object()["agent_logins_removed"]; ok {
+			t.Errorf("agent_logins_removed = %v", h.object()["agent_logins_removed"])
+		}
+		for path, want := range map[string]string{jcode: mine, codex: `"access_token":"mine"`} {
+			if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), want) {
+				t.Errorf("%s = %q, %v", path, data, err)
+			}
+		}
+	})
+}
+
+// jcode keeps every login in one file. Only the stand-in goes: a login of
+// the person's own beside it stays, and so does the file.
+func TestDisconnectTakesOnlyTheStandInOutOfJcodesLogins(t *testing.T) {
+	home := agentHome(t, ".jcode")
+	path := filepath.Join(home, ".jcode", "auth.json")
+	put(t, path, `{"anthropic_accounts":[`+
+		`{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000},`+
+		`{"label":"mine","access":"sk-ant-oat01-mine","refresh":"r","expires":9007199254740993,"other":{"b":1,"a":2}}],`+
+		`"active_anthropic_account":"onecli","openai_accounts":[{"label":"work"}]}`)
+	h := newHarness(t)
+	h.ok("disconnect", "--local-only")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Anthropic []map[string]any `json:"anthropic_accounts"`
+		Active    *string          `json:"active_anthropic_account"`
+		OpenAI    []map[string]any `json:"openai_accounts"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Anthropic) != 1 || file.Anthropic[0]["label"] != "mine" || file.Active != nil || len(file.OpenAI) != 1 {
+		t.Errorf("auth.json = %s", data)
+	}
+	if strings.Contains(string(data), "onecli-managed") {
+		t.Errorf("the stand-in stays: %s", data)
+	}
+	// What is not the stand-in is not read into numbers and written back
+	// rounded, nor its keys sorted: only the white space may differ.
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, data); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(compact.String(), `"expires":9007199254740993,"other":{"b":1,"a":2}`) {
+		t.Errorf("the person's own account was rewritten: %s", data)
+	}
+}
+
+// The stand-in connect wrote is not a login of Claude Code's own: a place
+// connected again gets it again.
+func TestAStandInTokenIsNotALoginOfClaudeCodesOwn(t *testing.T) {
+	home := agentHome(t, ".claude")
+	put(t, filepath.Join(home, ".claude", "settings.json"), `{"env":{"`+claudeTokenVar+`":"`+claudeTokenPlaceholder+`"}}`)
+	if claudeHasLogin(home, os.Getenv) {
+		t.Error("the stand-in token counts as a login")
+	}
+	put(t, filepath.Join(home, ".claude", "settings.json"), `{"env":{"`+claudeTokenVar+`":"mine"}}`)
+	if !claudeHasLogin(home, os.Getenv) {
+		t.Error("a token of the person's own does not count as a login")
+	}
+}
+
+// No model key in the session, no stand-in: an agent would then send the
+// stand-in itself to its provider. And connect makes no agent's folder.
+func TestConnectGivesNoStandInWithoutAModelKeyOrAnAgent(t *testing.T) {
+	t.Run("no model key", func(t *testing.T) {
+		home := agentHome(t, ".claude", ".codex", ".jcode")
+		h := newHarness(t)
+		h.ok("connect", "--from-env")
+		if _, ok := h.object()["agent_logins"]; ok {
+			t.Errorf("agent_logins = %v", h.object()["agent_logins"])
+		}
+		if _, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
+			t.Error("Claude Code got a stand-in token with no Anthropic key in the session")
+		}
+		for _, path := range []string{filepath.Join(home, ".jcode", "auth.json"), filepath.Join(home, ".codex", "auth.json")} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("%s was written (%v)", path, err)
+			}
+		}
+	})
+	t.Run("one provider", func(t *testing.T) {
+		home := agentHome(t, ".claude", ".codex")
+		h := newHarness(t)
+		modelServices(h, "openai")
+		h.ok("connect", "--from-env")
+		if _, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
+			t.Error("Claude Code got a stand-in token for an OpenAI key")
+		}
+		if !codexHoldsStandIn(filepath.Join(home, ".codex", "auth.json")) {
+			t.Error("Codex got no stand-in login for an OpenAI key")
+		}
+	})
+	t.Run("no agent", func(t *testing.T) {
+		home := agentHome(t)
+		h := newHarness(t)
+		modelServices(h, "anthropic", "openai")
+		h.ok("connect", "--from-env")
+		for _, dir := range []string{".claude", ".codex", ".jcode"} {
+			if _, err := os.Stat(filepath.Join(home, dir)); !os.IsNotExist(err) {
+				t.Errorf("connect made %s (%v)", dir, err)
+			}
+		}
+	})
+}
+
+// The services could not be read: the session is connected all the same,
+// and the answer says what was not done.
+func TestConnectStaysConnectedWhenTheServicesCannotBeRead(t *testing.T) {
+	home := agentHome(t, ".claude")
+	h := newHarness(t)
+	h.api.on("GET /v2/agent-sessions/me/services", session(func(w http.ResponseWriter, _ *http.Request) {
+		writeV2Error(w, 500, "internal", "boom")
+	}))
+	h.ok("connect", "--from-env")
+	res := h.object()
+	if res["connected"] != true {
+		t.Fatalf("result = %v", res)
+	}
+	warning, _ := res["agent_logins_warning"].(string)
+	if !strings.Contains(warning, "could not read the session's services") || !strings.Contains(h.stderr.String(), warning) {
+		t.Errorf("warning = %q, stderr = %q", warning, h.stderr)
+	}
+	if _, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
+		t.Error("Claude Code got a stand-in token though the services were not read")
+	}
+}
+
+// Under run, Claude Code with no login of its own gets the stand-in token
+// in its environment and nowhere else. With a login of its own it gets none.
+func TestRunGivesClaudeCodeAStandInTokenOnlyWithNoLoginOfItsOwn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in agent is a shell script")
+	}
+	t.Run("no login", func(t *testing.T) {
+		home := agentHome(t, ".claude")
+		env := runAs(t, newHarness(t), "claude")
+		if v, ok := envValue(env, claudeTokenVar); !ok || v != claudeTokenPlaceholder {
+			t.Errorf("%s = %q, %v", claudeTokenVar, v, ok)
+		}
+		if data, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json")); strings.Contains(string(data), claudeTokenVar) {
+			t.Error("run wrote the stand-in token into Claude Code's settings")
+		}
+	})
+	t.Run("its own login", func(t *testing.T) {
+		home := agentHome(t, ".claude")
+		put(t, filepath.Join(home, ".claude", ".credentials.json"), `{}`)
+		if v, ok := envValue(runAs(t, newHarness(t), "claude"), claudeTokenVar); ok {
+			t.Errorf("%s = %q: Claude Code has a login of its own", claudeTokenVar, v)
+		}
+	})
+	t.Run("another agent", func(t *testing.T) {
+		agentHome(t)
+		if v, ok := envValue(runAs(t, newHarness(t), "opencode"), claudeTokenVar); ok {
+			t.Errorf("%s = %q for another agent", claudeTokenVar, v)
+		}
+	})
+}

@@ -656,6 +656,27 @@ delete the file.
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.
 `disconnect` removes those settings, but leaves the skill installed.
 
+An agent sends no model call before it has a login, so in a fresh sandbox
+Claude Code and Codex say "Not logged in" although the vault holds a model
+key. For each model key the session holds, `connect` gives the agents that
+are set up here, and have no login of their own, a stand-in:
+
+| Agent | Model key | The stand-in |
+| --- | --- | --- |
+| Claude Code | Anthropic | `ANTHROPIC_AUTH_TOKEN` in the `env` of `~/.claude/settings.json` |
+| jcode | Anthropic | a login in `~/.jcode/auth.json` |
+| Codex | OpenAI | a login in `~/.codex/auth.json`, and the proxy in `~/.codex/config.toml` |
+
+A stand-in is a fixed value and no credential: the gateway replaces it with
+the vault's on each call. An agent that has a login of its own keeps it,
+and `connect` makes no agent's folder. `onecli run -- claude` gives Claude
+Code the same token in its environment. `disconnect` takes the stand-ins
+out, and leaves a login that is not one.
+
+While Claude Code's stand-in is in its settings, it is used in place of a
+login you make there later. To use your own login, run `onecli disconnect`
+first.
+
 It syncs once a day, and when the CLI's version or the API changes. A failed
 try is made again after an hour. After a command, a person at a terminal is
 told once which agents got the skill. In CI (`CI` set) nothing is synced.

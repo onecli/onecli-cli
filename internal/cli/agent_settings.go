@@ -141,6 +141,8 @@ func addConnectSettingsFile(files map[string]any) {
 	if path := claudeSettingsPath(); path != "" {
 		files["settings"] = path
 	}
+	files["agent_logins_given"] = "for each model key the session holds, a stand-in login for Claude Code, Codex or jcode, " +
+		"where it is set up here and has no login of its own"
 }
 
 // undoAgentSettings takes this session's values out of Claude Code's

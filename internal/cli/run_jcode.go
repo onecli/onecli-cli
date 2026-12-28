@@ -55,21 +55,33 @@ func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
 		}
 		dir, shown = filepath.Join(home, ".jcode"), "~/.jcode/auth.json"
 	}
-	content, err := jcodeAuthStub()
+	err := os.MkdirAll(dir, 0o700)
+	created := false
 	if err == nil {
-		err = os.MkdirAll(dir, 0o700)
-	}
-	if err == nil {
-		err = writeNewFile(filepath.Join(dir, "auth.json"), content)
-	}
-	if errors.Is(err, fs.ErrExist) {
-		return
+		created, err = createJcodeAuthStub(dir)
 	}
 	if err != nil {
 		out.Stderr(fmt.Sprintf("onecli: warning: could not write jcode auth stub: %v", err))
 		return
 	}
-	out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", shown))
+	if created {
+		out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", shown))
+	}
+}
+
+// createJcodeAuthStub writes the placeholder login as auth.json in dir,
+// jcode's folder, when there is none, and reports whether it wrote it. A
+// file that is there is left as it is.
+func createJcodeAuthStub(dir string) (bool, error) {
+	content, err := jcodeAuthStub()
+	if err != nil {
+		return false, err
+	}
+	err = writeNewFile(filepath.Join(dir, "auth.json"), content)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // writeNewFile publishes data at path with mode 0600, and fails with

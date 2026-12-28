@@ -342,6 +342,9 @@ func TestNamingServicesNeedsOnlyAUseKey(t *testing.T) {
 	useOnly := map[string]bool{
 		"GET /v2/vaults": true, "GET /v2/vaults/vlt_1/services": true, "POST /v2/agent-sessions": true,
 		"GET /v1/gateway/ca": true,
+		// Not the key's call: connect asks the new session, by its own
+		// token, which model keys it holds (see giveAgentLogins).
+		"GET /v2/agent-sessions/me/services": true,
 	}
 	for name, args := range map[string][]string{
 		"sessions create": {"sessions", "create", "--vault", "Team", "--services", "github,api.stripe.com"},

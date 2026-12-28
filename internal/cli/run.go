@@ -77,6 +77,12 @@ file), then replaces itself with the agent.
 A person runs it once, to start the agent. Inside it, the agent uses
 'onecli exec' to send one command through the gateway.
 
+An agent sends no model call before it has a login. Codex and jcode with
+none get a stand-in one in their own folder, and Claude Code with none a
+stand-in token in its environment: fixed values that are no credential,
+which the gateway replaces with the vault's on each call. A login of the
+agent's own is left as it is.
+
 Signed in with 'onecli login' and no session connected here (or with
 --vault), it starts an agent session for this run on a vault the sign-in
 reaches, picked as for 'onecli exec': for all the vault's services, or
@@ -262,6 +268,9 @@ func (c *runOptions) run(ctx context.Context) error {
 				injected = append(injected, v.key)
 			}
 		}
+		if claudeNeedsLogin(strings.ToLower(filepath.Base(c.Args[0])), os.Environ()) {
+			injected = append(injected, claudeTokenVar)
+		}
 		slices.Sort(injected)
 		injected = slices.Compact(injected)
 		payload := map[string]any{
@@ -351,6 +360,9 @@ func (c *runOptions) run(ctx context.Context) error {
 
 		for _, v := range a.extraEnv() {
 			env = ensureEnv(env, v.key, v.value)
+		}
+		if claudeNeedsLogin(agentFramework, env) {
+			env = ensureEnv(env, claudeTokenVar, claudeTokenPlaceholder)
 		}
 
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
