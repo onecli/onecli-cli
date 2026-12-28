@@ -564,12 +564,24 @@ func TestTheProxyGoesUnderANetworkTableThatIsThere(t *testing.T) {
 // proxy setting is left, so that login is not sent through the gateway.
 func TestCodexsOwnLoginIsNotSentThroughTheGateway(t *testing.T) {
 	home := agentHome(t, ".codex")
-	put(t, filepath.Join(home, ".codex", "auth.json"), `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
-	h := newHarness(t)
-	modelServices(h, "openai")
-	h.ok("connect", "--from-env")
-	if owned := ownedRunConfig(home); len(owned) != 0 {
-		t.Errorf("a proxy line was written beside a login of the person's own: %v", owned)
+	auth, config := filepath.Join(home, ".codex", "auth.json"), filepath.Join(home, ".codex", "config.toml")
+	const mine, withProxy = "model = \"x\"\n", "model = \"x\"\n\n[network]\nproxy_url = \"http://gw.example.com\"\n"
+	put(t, config, mine)
+	// The step after the first read, with a login that appeared since.
+	put(t, auth, `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
+	if set, err := setCodexProxy(auth, config, withProxy); set || err != nil {
+		t.Errorf("set = %v, err = %v", set, err)
+	}
+	if data, err := os.ReadFile(config); err != nil || string(data) != mine {
+		t.Errorf("config.toml changed beside a login of the person's own (%v):\n%s", err, data)
+	}
+	// With the stand-in still there, the proxy is written.
+	put(t, auth, codexAPIKeyStandIn)
+	if set, err := setCodexProxy(auth, config, withProxy); !set || err != nil {
+		t.Errorf("set = %v, err = %v", set, err)
+	}
+	if data, err := os.ReadFile(config); err != nil || string(data) != withProxy {
+		t.Errorf("config.toml (%v):\n%s", err, data)
 	}
 }
 
