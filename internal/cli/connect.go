@@ -317,11 +317,11 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if res.SettingsWarning != "" {
-		f.Printer().Warn(res.SettingsWarning)
-	}
 	if res.GHWarning != "" {
 		f.Printer().Warn(res.GHWarning)
+	}
+	if res.SettingsWarning != "" {
+		f.Printer().Warn(res.SettingsWarning)
 	}
 	return f.Printer().Print(res, connectedView)
 }

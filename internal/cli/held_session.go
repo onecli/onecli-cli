@@ -163,6 +163,8 @@ type connectedResult struct {
 	Gateway   string  `json:"gateway"`
 	AgentEnv  string  `json:"agent_env"`
 	CAFile    string  `json:"ca_file"`
+	// GHWarning says why gh has no login folder of its own. gh works.
+	GHWarning string `json:"gh_warning,omitempty"`
 	// Profiles are the shell login files that now read agent.env: one for
 	// each shell here that reads its own (see sessionenv.ProfilePaths).
 	// Profile is the first of them, as it was before there could be more.
@@ -173,9 +175,7 @@ type connectedResult struct {
 	// SettingsWarning says what failed without losing a session that was
 	// already started: agent.env is kept, and this says how to retry.
 	SettingsWarning string `json:"settings_warning,omitempty"`
-	// GHWarning says why gh has no login folder of its own. gh works.
-	GHWarning string `json:"gh_warning,omitempty"`
-	Next      string `json:"next"`
+	Next            string `json:"next"`
 }
 
 // saveSession writes agent.env for a, with the gateway's certificates pem
