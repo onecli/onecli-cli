@@ -47,14 +47,16 @@ func jcodeAuthStub() ([]byte, error) {
 // there is left as it is: the gateway replaces its tokens on the wire.
 // A failure is a warning: the run goes on.
 func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
-	dir, shown := envLookup(env, "JCODE_HOME"), "$JCODE_HOME/auth.json"
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+	jcodeHome, shown := envLookup(env, "JCODE_HOME"), "$JCODE_HOME/auth.json"
+	home := ""
+	if jcodeHome == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
 			return
 		}
-		dir, shown = filepath.Join(home, ".jcode"), "~/.jcode/auth.json"
+		shown = "~/.jcode/auth.json"
 	}
+	dir := jcodeDir(jcodeHome, home)
 	err := os.MkdirAll(dir, 0o700)
 	created := false
 	if err == nil {

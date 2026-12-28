@@ -895,18 +895,30 @@ func ownProxyURL(raw string) bool {
 
 var proxyURLLineRE = regexp.MustCompile(`^([ \t]*proxy_url[ \t]*=[ \t]*)"([^"]*)"[ \t]*$`)
 
+// networkTableRE is the header of a TOML [network] table, with or without
+// a comment after it.
+var networkTableRE = regexp.MustCompile(`^[ \t]*\[network\][ \t]*(#.*)?$`)
+
 // upsertGatewayProxyURL ensures content carries proxy_url = "<proxyURL>",
-// appending a [network] section when the file has none. A value an
+// under the [network] table, which is appended when the file has none. A value an
 // earlier run wrote goes stale (a new session token, or a new local
 // forwarder), so only values onecli wrote are rewritten (see ownProxyURL),
 // in place, preserving the rest of the file. A user-managed proxy_url:
 // or one on a line we cannot parse, e.g. with a trailing comment: is left
 // untouched.
 func upsertGatewayProxyURL(content, proxyURL string) (string, proxyURLStatus) {
+	lines := strings.Split(content, "\n")
 	if !strings.Contains(content, "proxy_url") {
+		// A [network] table that is there takes the line: a second
+		// header of the same name is not valid TOML, and Codex would
+		// load none of the file.
+		for i, line := range lines {
+			if networkTableRE.MatchString(line) {
+				return strings.Join(slices.Insert(lines, i+1, `proxy_url = "`+proxyURL+`"`), "\n"), proxyURLAdded
+			}
+		}
 		return content + "\n[network]\nproxy_url = \"" + proxyURL + "\"\n", proxyURLAdded
 	}
-	lines := strings.Split(content, "\n")
 	for i, line := range lines {
 		m := proxyURLLineRE.FindStringSubmatch(line)
 		if m == nil {

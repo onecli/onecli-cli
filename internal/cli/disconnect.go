@@ -36,7 +36,8 @@ the proxy settings out of Claude Code's settings.json, and the proxy lines
 'onecli run' wrote out of Codex's config.toml and Cursor's settings.json.
 It deletes agent.env and the profile line that reads it, and the stand-in
 logins 'onecli connect' and 'onecli run' gave Claude Code, Codex and
-jcode. A login of an agent's own is left. The OneCLI skill stays installed.
+jcode, also where no session is held any more. A login of an agent's own
+is left. The OneCLI skill stays installed.
 
 The session ended is the one agent.env holds. When ONECLI_AGENT_TOKEN in
 this shell is another session's token, that session is ended too, and the
@@ -94,6 +95,33 @@ var disconnectView = output.Message(func(r disconnectResult, st output.Style) st
 	return b.String()
 })
 
+// loginsLeftWarning says which stand-in logins are still there, and how to
+// try again.
+func loginsLeftWarning(left []string) string {
+	return "could not remove the stand-in login " + strings.Join(left, ", ") +
+		". An agent that reads it will not be signed in. Remove the file, or run 'onecli disconnect' again"
+}
+
+// undoStandInsAlone takes out the stand-in logins of a place that holds
+// no session, and Claude Code's stand-in token with them. ok is false
+// when there was none to take out, on a dry run, which changes nothing,
+// and inside 'onecli run'.
+func (o *disconnectOptions) undoStandInsAlone() (disconnectResult, bool) {
+	// Not inside a run: its agent is using the stand-in it was given, and
+	// the run's session is not this command's to end either.
+	if o.DryRun || insideRun() {
+		return disconnectResult{}, false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return disconnectResult{}, false
+	}
+	res := disconnectResult{Reason: "this place holds none"}
+	res.Detached = undoAgentSettings(home, [][2]string{{claudeTokenVar, claudeTokenPlaceholder}})
+	res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, o.f.Getenv("JCODE_HOME"))
+	return res, len(res.Detached)+len(res.LoginsRemoved)+len(res.LoginsLeft) > 0
+}
+
 type disconnectResult struct {
 	SessionID       string   `json:"session_id"`
 	Ended           bool     `json:"ended"`
@@ -104,6 +132,10 @@ type disconnectResult struct {
 	// LoginsRemoved are the stand-in logins taken out again: the files of
 	// the agents connect or run gave one (see undoAgentLogins).
 	LoginsRemoved []string `json:"agent_logins_removed,omitempty"`
+	// LoginsLeft are the stand-in logins that could not be taken out,
+	// each with why. 'onecli disconnect' again tries them again, also
+	// with no session here any more.
+	LoginsLeft []string `json:"agent_logins_left,omitempty"`
 	// ShellSession is set when ONECLI_AGENT_TOKEN in this shell is the
 	// token of another session than the one agent.env holds: that one is
 	// ended too, and said apart, by its own id.
@@ -200,6 +232,15 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		token, client, shellToken = shellToken, f.SessionAPI(), ""
 	}
 	if readErr != nil && token == "" {
+		// No session here, but a stand-in login may be: one 'onecli run'
+		// gave an agent, or one an earlier disconnect could not take out.
+		// It is taken out, and that is this command's answer.
+		if res, ok := o.undoStandInsAlone(); ok {
+			if len(res.LoginsLeft) > 0 {
+				f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
+			}
+			return f.Printer().Print(res, disconnectView)
+		}
 		return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
 	}
 	sessionID := vals[sessionenv.SessionIDVar]
@@ -248,7 +289,10 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		// The stand-in token connect gave Claude Code is not in agent.env.
 		pairs = append(pairs, [2]string{claudeTokenVar, claudeTokenPlaceholder})
 		res.Detached = undoAgentSettings(home, pairs)
-		res.LoginsRemoved = undoAgentLogins(home)
+		res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, f.Getenv("JCODE_HOME"))
+	}
+	if len(res.LoginsLeft) > 0 {
+		f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
 	}
 	if err := os.Remove(envPath); err == nil {
 		res.AgentEnvDeleted = true

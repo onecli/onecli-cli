@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -18,7 +19,15 @@ import (
 func modelServices(h *harness, providers ...string) {
 	data := []any{map[string]any{"id": "svc_1", "kind": "app", "name": "GitHub", "app": "github", "hosts": []string{"api.github.com"}}}
 	for _, p := range providers {
-		data = append(data, map[string]any{"id": "svc_" + p, "kind": "llm_key", "name": p, "app": p, "hosts": []string{"api." + p + ".com"}})
+		// "openai" is a ChatGPT sign-in, "openai-key" an OpenAI API key.
+		app, host := p, "api."+p+".com"
+		switch p {
+		case "openai":
+			host = chatGPTHost
+		case "openai-key":
+			app, host = "openai", "api.openai.com"
+		}
+		data = append(data, map[string]any{"id": "svc_" + p, "kind": "llm_key", "name": p, "app": app, "hosts": []string{host}})
 	}
 	h.api.on("GET /v2/agent-sessions/me/services", session(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"data": data, "nextCursor": nil})
@@ -47,6 +56,12 @@ func agentHome(t *testing.T, agents ...string) (home string) {
 	claudeManagedSettings = func() []string { return nil }
 	t.Cleanup(func() { claudeManagedSettings = managed })
 	return home
+}
+
+// holdsCodexStandIn reports whether the auth.json at path is a stand-in.
+func holdsCodexStandIn(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && codexStandIn(data)
 }
 
 func put(t *testing.T, path, content string) {
@@ -107,7 +122,7 @@ func TestConnectGivesAgentsAStandInLoginAndDisconnectTakesItOut(t *testing.T) {
 	if data, err := os.ReadFile(jcode); err != nil || string(data) != string(stub) {
 		t.Errorf("jcode auth.json = %q, %v", data, err)
 	}
-	if !codexHoldsStandIn(codex) {
+	if !holdsCodexStandIn(codex) {
 		t.Error("Codex's auth.json is not the stand-in login")
 	}
 	config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
@@ -309,7 +324,7 @@ func TestConnectGivesNoStandInWithoutAModelKeyOrAnAgent(t *testing.T) {
 		if _, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
 			t.Error("Claude Code got a stand-in token for an OpenAI key")
 		}
-		if !codexHoldsStandIn(filepath.Join(home, ".codex", "auth.json")) {
+		if !holdsCodexStandIn(filepath.Join(home, ".codex", "auth.json")) {
 			t.Error("Codex got no stand-in login for an OpenAI key")
 		}
 	})
@@ -377,4 +392,157 @@ func TestRunGivesClaudeCodeAStandInTokenOnlyWithNoLoginOfItsOwn(t *testing.T) {
 			t.Errorf("%s = %q for another agent", claudeTokenVar, v)
 		}
 	})
+}
+
+// A vault with an OpenAI key and no ChatGPT sign-in: Codex must send a
+// key to be given one, so its stand-in is a key, as run writes it there.
+// Disconnect knows that form too, and a real key is not one.
+func TestCodexGetsAStandInKeyForAnOpenAIKey(t *testing.T) {
+	home := agentHome(t, ".codex")
+	path := filepath.Join(home, ".codex", "auth.json")
+	h := newHarness(t)
+	modelServices(h, "openai-key")
+	h.ok("connect", "--from-env")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := codexAuthIn(data); got.AuthMode != codexAPIKeyMode || got.OpenAIKey == nil || *got.OpenAIKey != gatewayManagedToken {
+		t.Errorf("auth.json = %s", data)
+	}
+	if config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); !strings.Contains(string(config), "proxy_url") {
+		t.Errorf("Codex with a stand-in key is not sent through the gateway: %q", config)
+	}
+	h.ok("disconnect", "--local-only")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the stand-in key stays after disconnect (%v)", err)
+	}
+
+	put(t, path, `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
+	if holdsCodexStandIn(path) {
+		t.Error("a key of the person's own counts as the stand-in")
+	}
+}
+
+// A stand-in of the other form, left by a session that held the other
+// kind of key, is replaced: Codex would call a host this one has no key for.
+func TestCodexsStandInFollowsTheKindOfKeyTheSessionHolds(t *testing.T) {
+	home := agentHome(t, ".codex")
+	path := filepath.Join(home, ".codex", "auth.json")
+	put(t, path, codexAPIKeyStandIn)
+	h := newHarness(t)
+	modelServices(h, "openai")
+	h.ok("connect", "--from-env")
+	data, _ := os.ReadFile(path)
+	if got := codexAuthIn(data); got.AuthMode != "chatgpt" || got.Tokens.AccessToken != gatewayManagedToken {
+		t.Errorf("auth.json = %s", data)
+	}
+}
+
+// Codex with a proxy of its own would send the stand-in somewhere else
+// than the gateway: it gets none, and the answer says why.
+func TestCodexWithAProxyOfItsOwnGetsNoStandIn(t *testing.T) {
+	home := agentHome(t, ".codex")
+	config := filepath.Join(home, ".codex", "config.toml")
+	const mine = "[network]\nproxy_url = \"http://proxy.example.com:3128\"\n"
+	put(t, config, mine)
+	h := newHarness(t)
+	modelServices(h, "openai")
+	h.ok("connect", "--from-env")
+	res := h.object()
+	if _, ok := res["agent_logins"]; ok {
+		t.Errorf("agent_logins = %v", res["agent_logins"])
+	}
+	if warning, _ := res["agent_logins_warning"].(string); !strings.Contains(warning, "Codex") || !strings.Contains(warning, "proxy_url of its own") {
+		t.Errorf("warning = %q", warning)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex", "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("Codex got a stand-in it would send past the gateway (%v)", err)
+	}
+	if data, _ := os.ReadFile(config); string(data) != mine {
+		t.Errorf("config.toml = %q", data)
+	}
+}
+
+// jcode reads its login in the folder JCODE_HOME names: the stand-in goes
+// there, and comes out of there.
+func TestJcodesStandInIsInTheFolderJcodeReads(t *testing.T) {
+	home := agentHome(t, ".jcode")
+	custom := filepath.Join(home, "elsewhere")
+	if err := os.MkdirAll(custom, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JCODE_HOME", custom)
+	h := newHarness(t)
+	modelServices(h, "anthropic")
+	h.ok("connect", "--from-env")
+	if _, err := os.Stat(filepath.Join(custom, "auth.json")); err != nil {
+		t.Errorf("no stand-in in the folder jcode reads: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".jcode", "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("a stand-in in a folder jcode does not read (%v)", err)
+	}
+	h.ok("disconnect", "--local-only")
+	if _, err := os.Stat(filepath.Join(custom, "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("the stand-in stays after disconnect (%v)", err)
+	}
+}
+
+// A stand-in that cannot be taken out is said, with its file, and a
+// second disconnect takes it out although no session is held any more.
+// So does a disconnect in a place that only ever ran 'onecli run'.
+func TestDisconnectSaysAStandInItCouldNotRemoveAndTriesAgainWithNoSession(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a folder that refuses a removal needs permissions that hold")
+	}
+	home := agentHome(t, ".codex")
+	path := filepath.Join(home, ".codex", "auth.json")
+	h := newHarness(t)
+	modelServices(h, "openai")
+	h.ok("connect", "--from-env")
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) })
+	h.ok("disconnect", "--local-only")
+	left, _ := h.object()["agent_logins_left"].([]any)
+	if len(left) != 1 || !strings.Contains(left[0].(string), path) || !strings.Contains(h.stderr.String(), "could not remove the stand-in login") {
+		t.Fatalf("agent_logins_left = %v, stderr = %q", left, h.stderr)
+	}
+
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Unsetenv(sessionenv.TokenVar); err != nil {
+		t.Fatal(err)
+	}
+	h.ok("disconnect")
+	removed, _ := h.object()["agent_logins_removed"].([]any)
+	if len(removed) != 1 || removed[0] != path {
+		t.Errorf("agent_logins_removed = %v", removed)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the stand-in stays (%v)", err)
+	}
+	// Nothing held and nothing to take out: as before, there is nothing
+	// to disconnect.
+	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "disconnect")
+}
+
+// A [network] table that is there takes the proxy line: a second header
+// of the same name would stop Codex from loading its config.
+func TestTheProxyGoesUnderANetworkTableThatIsThere(t *testing.T) {
+	const proxy = "http://x:" + testToken + "@gw.example.com:10255"
+	got, status := upsertGatewayProxyURL("model = \"x\"\n\n[network] # mine\nallowed = true\n\n[other]\na = 1\n", proxy)
+	want := "model = \"x\"\n\n[network] # mine\nproxy_url = \"" + proxy + "\"\nallowed = true\n\n[other]\na = 1\n"
+	if status != proxyURLAdded || got != want {
+		t.Errorf("status %v, config:\n%s", status, got)
+	}
+	if strings.Count(got, "[network]") != 1 {
+		t.Errorf("more than one [network] table:\n%s", got)
+	}
+	// And it comes out again, the table and what was in it left.
+	if back, ok := removeOwnProxyURL(got); !ok || strings.Contains(back, "proxy_url") || !strings.Contains(back, "[network] # mine\nallowed = true") {
+		t.Errorf("removed = %v:\n%s", ok, back)
+	}
 }

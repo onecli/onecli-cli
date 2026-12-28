@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
@@ -41,6 +42,10 @@ const (
 	llmKeyKind        = "llm_key"
 	anthropicProvider = "anthropic"
 	openAIProvider    = "openai"
+
+	// chatGPTHost is the host a ChatGPT sign-in is used on. Codex calls it
+	// when its login is a ChatGPT one, and api.openai.com with a key.
+	chatGPTHost = "chatgpt.com"
 )
 
 // claudeLoginVars are the variables that give Claude Code a login, or
@@ -66,24 +71,63 @@ var claudeManagedSettings = func() []string {
 	}
 }
 
-// modelProviders are the providers whose model keys the services hold.
-func modelProviders(services []sessionapi.Service) map[string]bool {
-	found := map[string]bool{}
+// modelProviders are the providers whose model keys the services hold,
+// each with the hosts its keys are for.
+func modelProviders(services []sessionapi.Service) map[string][]string {
+	found := map[string][]string{}
 	for _, s := range services {
 		if s.Kind == llmKeyKind && s.App != nil {
-			found[*s.App] = true
+			found[*s.App] = append(found[*s.App], s.Hosts...)
 		}
 	}
 	return found
+}
+
+// claudeLoginSettings is what a login shows as in Claude Code's settings.
+type claudeLoginSettings struct {
+	// APIKeyHelper is a command that prints a key.
+	APIKeyHelper json.RawMessage `json:"apiKeyHelper"`
+	// Env are the variables Claude Code starts with.
+	Env map[string]json.RawMessage `json:"env"`
+}
+
+// claudeState is what a login shows as in Claude Code's state file.
+type claudeState struct {
+	// OAuthAccount is the account signed in, with its credentials in the
+	// system's keychain where there is one.
+	OAuthAccount json.RawMessage `json:"oauthAccount"`
+	// PrimaryAPIKey is a key a person gave Claude Code.
+	PrimaryAPIKey string `json:"primaryApiKey"`
+}
+
+// readJSONFile reads the JSON file at path into v. A missing file reads as
+// nothing and is no error.
+func readJSONFile(path string, v any) error {
+	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, v)
+}
+
+// present reports whether a JSON value is there and not null.
+func present(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && !bytes.Equal(raw, []byte("null"))
 }
 
 // claudeHasLogin reports whether Claude Code under home has a login of its
 // own: one of claudeLoginVars in the environment or in its settings, a
 // helper that prints a key, settings an organization manages, its stored
 // credentials, or the account its state file names (where the credentials
-// are in the system's keychain).
-// Settings or a state file that cannot be read count as a login: connect
-// then leaves Claude Code as it is.
+// are in the system's keychain). Settings or a state file that cannot be
+// read count as a login: connect then leaves Claude Code as it is.
 func claudeHasLogin(home string, getenv func(string) string) bool {
 	for _, name := range claudeLoginVars {
 		if getenv(name) != "" {
@@ -102,35 +146,21 @@ func claudeHasLogin(home string, getenv func(string) string) bool {
 	if _, err := os.Stat(filepath.Join(dir, ".credentials.json")); err == nil {
 		return true
 	}
-	settings, err := readSettings(filepath.Join(dir, "settings.json"))
-	if err != nil {
+	var settings claudeLoginSettings
+	if readJSONFile(filepath.Join(dir, "settings.json"), &settings) != nil || present(settings.APIKeyHelper) {
 		return true
 	}
-	if _, ok := settings["apiKeyHelper"]; ok {
-		return true
-	}
-	env, _ := settings["env"].(map[string]any)
+	standIn, _ := json.Marshal(claudeTokenPlaceholder)
 	for _, name := range claudeLoginVars {
-		if v, ok := env[name]; ok && v != claudeTokenPlaceholder {
+		if v, ok := settings.Env[name]; ok && !bytes.Equal(bytes.TrimSpace(v), standIn) {
 			return true
 		}
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".claude.json")) //nolint:gosec // a fixed file under the home folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return false
-	}
-	if err != nil {
+	var state claudeState
+	if readJSONFile(filepath.Join(home, ".claude.json"), &state) != nil {
 		return true
 	}
-	var state struct {
-		OAuthAccount  json.RawMessage `json:"oauthAccount"`
-		PrimaryAPIKey string          `json:"primaryApiKey"`
-	}
-	if json.Unmarshal(data, &state) != nil {
-		return true
-	}
-	account := bytes.TrimSpace(state.OAuthAccount)
-	return state.PrimaryAPIKey != "" || (len(account) > 0 && !bytes.Equal(account, []byte("null")))
+	return state.PrimaryAPIKey != "" || present(state.OAuthAccount)
 }
 
 // claudeNeedsLogin reports whether agent is Claude Code with no login of
@@ -150,6 +180,15 @@ func claudeNeedsLogin(agent string, env []string) bool {
 func isDir(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && fi.IsDir()
+}
+
+// jcodeDir is jcode's folder: the one JCODE_HOME names, which jcode uses
+// as its whole directory, else .jcode under home.
+func jcodeDir(jcodeHome, home string) string {
+	if jcodeHome != "" {
+		return jcodeHome
+	}
+	return filepath.Join(home, ".jcode")
 }
 
 // giveAgentLogins gives each agent set up under home a stand-in login for
@@ -175,26 +214,21 @@ func giveAgentLogins(ctx context.Context, client *sessionapi.Client, token, prox
 			given = append(given, agentLogin{Agent: agent, File: file})
 		}
 	}
-	if holds[anthropicProvider] {
+	if _, ok := holds[anthropicProvider]; ok {
 		if path := claudeSettingsPath(); path != "" && !claudeHasLogin(home, getenv) {
 			err := setSettingsEnv(path, [][2]string{{claudeTokenVar, claudeTokenPlaceholder}})
 			note("Claude Code", path, err == nil, err)
 		}
-		if dir := filepath.Join(home, ".jcode"); isDir(dir) {
-			path := filepath.Join(dir, "auth.json")
+		if dir := jcodeDir(getenv("JCODE_HOME"), home); isDir(dir) {
 			done, err := createJcodeAuthStub(dir)
-			note("jcode", path, done, err)
+			note("jcode", filepath.Join(dir, "auth.json"), done, err)
 		}
 	}
-	if holds[openAIProvider] {
+	if hosts, ok := holds[openAIProvider]; ok {
 		if dir := filepath.Join(home, ".codex"); isDir(dir) {
 			path := filepath.Join(dir, "auth.json")
-			done, err := writeCodexAuth(ctx, nil, path)
-			sent := false
-			if err == nil && codexHoldsStandIn(path) {
-				sent, err = setCodexProxy(filepath.Join(dir, "config.toml"), proxyURL)
-			}
-			note("Codex", path, done != "" || sent, err)
+			done, err := giveCodexLogin(ctx, path, filepath.Join(dir, "config.toml"), proxyURL, slices.Contains(hosts, chatGPTHost))
+			note("Codex", path, done, err)
 		}
 	}
 	if len(failed) == 0 {
@@ -203,56 +237,133 @@ func giveAgentLogins(ctx context.Context, client *sessionapi.Client, token, prox
 	return given, "could not give a stand-in login for its model to " + strings.Join(failed, ", ") + ". The session is connected"
 }
 
-// codexHoldsStandIn reports whether the auth.json at path is the stand-in
-// login, not one of the person's own.
-func codexHoldsStandIn(path string) bool {
-	held, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
-	if err != nil {
-		return false
-	}
-	builtIn, err := builtInCodexAuth()
-	if err != nil {
-		return false
-	}
-	return codexAuthIn(held).Tokens == codexAuthIn(builtIn).Tokens
-}
+// errCodexOwnProxy says why Codex got no stand-in login.
+var errCodexOwnProxy = errors.New("its config.toml has a proxy_url of its own, so its calls would not reach the gateway")
 
-// setCodexProxy points Codex at the session's proxy in its config.toml,
-// which is where Codex reads a proxy from, and reports whether it wrote
-// it. A proxy the person set is left. The proxy holds the session's token,
-// so the file is made private (see writePrivateInPlace).
-func setCodexProxy(path, proxyURL string) (bool, error) {
+// giveCodexLogin gives Codex a stand-in login at authPath when it has no
+// login, and its proxy in configPath, where Codex reads a proxy from. It
+// reports whether it wrote either. The route is checked first: with a
+// proxy of the person's own Codex would send the stand-in somewhere else
+// than the gateway, so it gets none. chatGPT says the session holds a
+// ChatGPT sign-in: the stand-in is then one, else it is a key, which is
+// what Codex must send to be given an OpenAI key.
+func giveCodexLogin(ctx context.Context, authPath, configPath, proxyURL string, chatGPT bool) (bool, error) {
 	if proxyURL == "" {
 		return false, nil
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+	config, err := os.ReadFile(configPath) //nolint:gosec // a fixed file under the home folder
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	updated, status := upsertGatewayProxyURL(string(data), proxyURL)
-	if status == proxyURLCurrent || status == proxyURLForeign {
+	updated, status := upsertGatewayProxyURL(string(config), proxyURL)
+	held, err := os.ReadFile(authPath) //nolint:gosec // a fixed file under the home folder
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return false, err
+	case !codexStandIn(held):
+		// A login of the person's own: left, and not sent anywhere new.
 		return false, nil
 	}
-	err = writePrivateInPlace(path, []byte(updated))
-	return err == nil, err
+	if status == proxyURLForeign {
+		return false, errCodexOwnProxy
+	}
+	wrote := false
+	switch {
+	case held == nil && chatGPT:
+		done, err := writeCodexAuth(ctx, nil, authPath)
+		if err != nil {
+			return false, err
+		}
+		wrote = done != ""
+	case held == nil:
+		err := writeNewFile(authPath, []byte(codexAPIKeyStandIn))
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return false, err
+		}
+		wrote = err == nil
+	case (codexAuthIn(held).AuthMode == codexAPIKeyMode) == chatGPT:
+		// A stand-in of the other form, from a session that held the other
+		// kind of key: Codex would call the host this one has no key for.
+		standIn := []byte(codexAPIKeyStandIn)
+		if chatGPT {
+			if standIn, err = builtInCodexAuth(); err != nil {
+				return false, err
+			}
+		}
+		if err := writePrivateInPlace(authPath, standIn); err != nil {
+			return false, err
+		}
+		wrote = true
+	}
+	if status == proxyURLCurrent {
+		return wrote, nil
+	}
+	// The proxy holds the session's token, so the file is made private.
+	if err := writePrivateInPlace(configPath, []byte(updated)); err != nil {
+		return wrote, err
+	}
+	return true, nil
+}
+
+// codexAPIKeyStandIn is Codex's auth.json with a stand-in key, as the API
+// gives it for a vault that holds OpenAI keys and no ChatGPT sign-in.
+const codexAPIKeyStandIn = "{\n  \"auth_mode\": \"" + codexAPIKeyMode + "\",\n  \"OPENAI_API_KEY\": \"" + gatewayManagedToken + "\"\n}"
+
+// codexAPIKeyMode is the auth_mode of an auth.json that holds a key.
+const codexAPIKeyMode = "apikey"
+
+// codexStandIn reports whether data is a stand-in auth.json, in either
+// form, and not a login of the person's own: the built-in ChatGPT login,
+// or the stand-in key with no tokens beside it.
+func codexStandIn(data []byte) bool {
+	held := codexAuthIn(data)
+	if builtIn, err := builtInCodexAuth(); err == nil && held.Tokens == codexAuthIn(builtIn).Tokens {
+		return true
+	}
+	return held.Tokens == (codexLogin{}) && held.OpenAIKey != nil && *held.OpenAIKey == gatewayManagedToken
+}
+
+// writeFileAtomic puts data at path as one step: it is written whole to a
+// file beside path first (mode 0600), then moved over it, so a write that
+// fails or is cut short leaves what was there.
+func writeFileAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // removeJcodeStandIn takes the stand-in login out of jcode's auth.json at
 // path, and reports whether it did. jcode writes the file again as it uses
 // it (it adds the account's address), so the login is known by its token,
 // not by the file's bytes. The file goes when nothing else is in it. A
-// login of the person's own, of Anthropic or of another provider, stays.
-func removeJcodeStandIn(path string) bool {
+// login of the person's own, of Anthropic or of another provider, stays,
+// and the file that holds it is replaced in one step, never cut short.
+func removeJcodeStandIn(path string) (bool, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	// Every account is kept as its own bytes: what is not the stand-in is
-	// written back exactly as it was read.
+	// written back exactly as it was read. A file that is not jcode's
+	// shape holds no stand-in to take out.
 	var file map[string]json.RawMessage
 	var accounts []json.RawMessage
 	if json.Unmarshal(data, &file) != nil || json.Unmarshal(file["anthropic_accounts"], &accounts) != nil {
-		return false
+		return false, nil
 	}
 	standIn := "sk-ant-oat01-" + gatewayManagedToken
 	kept := make([]json.RawMessage, 0, len(accounts))
@@ -266,7 +377,7 @@ func removeJcodeStandIn(path string) bool {
 		kept = append(kept, raw)
 	}
 	if len(kept) == len(accounts) {
-		return false
+		return false, nil
 	}
 	var active string
 	if json.Unmarshal(file["active_anthropic_account"], &active) == nil && labels[active] {
@@ -274,31 +385,41 @@ func removeJcodeStandIn(path string) bool {
 	}
 	delete(file, "anthropic_accounts")
 	if len(kept) == 0 && len(file) == 0 {
-		return os.Remove(path) == nil
+		return true, os.Remove(path)
 	}
 	if len(kept) > 0 {
 		if file["anthropic_accounts"], err = json.Marshal(kept); err != nil {
-			return false
+			return false, err
 		}
 	}
 	out, err := json.MarshalIndent(file, "", "  ")
-	return err == nil && writePrivateInPlace(path, append(out, '\n')) == nil
+	if err != nil {
+		return false, err
+	}
+	return true, writeFileAtomic(path, append(out, '\n'))
 }
 
-// undoAgentLogins removes the stand-in logins under home that are still
-// as they were written: Claude Code's token (with the session's values,
-// see undoAgentSettings), and the auth.json of jcode and of Codex. A login
-// someone changed since, or made themselves, is left. It returns the
-// files it changed.
-func undoAgentLogins(home string) []string {
-	var changed []string
-	if path := filepath.Join(home, ".jcode", "auth.json"); removeJcodeStandIn(path) {
-		changed = append(changed, path)
+// undoAgentLogins removes the stand-in logins that are still as they were
+// written: the auth.json of jcode (in jcodeHome when it is named, else
+// under home) and of Codex. Claude Code's token goes with the session's
+// values (see undoAgentSettings). A login someone changed since, or made
+// themselves, is left. It returns the files it changed, and for each one
+// it could not, the file and why: that login is still there.
+func undoAgentLogins(home, jcodeHome string) (removed, left []string) {
+	jcode := filepath.Join(jcodeDir(jcodeHome, home), "auth.json")
+	switch done, err := removeJcodeStandIn(jcode); {
+	case err != nil:
+		left = append(left, jcode+" ("+err.Error()+")")
+	case done:
+		removed = append(removed, jcode)
 	}
-	if path := filepath.Join(home, ".codex", "auth.json"); codexHoldsStandIn(path) {
-		if os.Remove(path) == nil {
-			changed = append(changed, path)
+	codex := filepath.Join(home, ".codex", "auth.json")
+	if held, err := os.ReadFile(codex); err == nil && codexStandIn(held) { //nolint:gosec // a fixed file under the home folder
+		if err := os.Remove(codex); err != nil {
+			left = append(left, codex+" ("+err.Error()+")")
+		} else {
+			removed = append(removed, codex)
 		}
 	}
-	return changed
+	return removed, left
 }
