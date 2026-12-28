@@ -320,6 +320,9 @@ func (o *connectOptions) run(ctx context.Context) error {
 	if res.SettingsWarning != "" {
 		f.Printer().Warn(res.SettingsWarning)
 	}
+	if res.GHWarning != "" {
+		f.Printer().Warn(res.GHWarning)
+	}
 	return f.Printer().Print(res, connectedView)
 }
 

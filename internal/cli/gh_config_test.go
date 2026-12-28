@@ -73,6 +73,34 @@ func TestConnectGivesGHAFolderOfItsOwnAndDisconnectRemovesIt(t *testing.T) {
 	}
 }
 
+// A folder that cannot be written does not lose the session connect already
+// started: agent.env holds it, gh's placeholder stays in GH_TOKEN, and
+// connect says so.
+func TestConnectKeepsTheSessionWhenGHsFolderCannotBeWritten(t *testing.T) {
+	_, dir := sessionHome(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, sessionenv.GHConfigDirName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h.ok("connect", "--from-env")
+	got := h.object()
+	if warning, _ := got["gh_warning"].(string); got["connected"] != true || !strings.Contains(warning, "GH_TOKEN") {
+		t.Errorf("connect = %v", got)
+	}
+	path := filepath.Join(dir, sessionenv.FileName)
+	vals, err := sessionenv.Read(path)
+	if err != nil || vals[sessionenv.TokenVar] != testToken || vals[sessionenv.GHTokenVar] != sessionenv.GHTokenPlaceholder {
+		t.Errorf("agent.env does not hold the session and the placeholder: %v", err)
+	}
+	if env, err := os.ReadFile(path); err != nil || strings.Contains(string(env), sessionenv.GHConfigDirVar) {
+		t.Errorf("agent.env names a folder that is not there: %v", err)
+	}
+}
+
 // An agent run starts finds no value in GH_TOKEN to take for a GitHub
 // Copilot login, and gh its placeholder in a folder of its own. With a
 // GITHUB_TOKEN of the shell, or no folder, gh keeps it in GH_TOKEN.

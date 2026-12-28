@@ -90,8 +90,8 @@ func writeCA(ctx context.Context, dir string, pem []byte) error {
 	return writeCALocked(dir, pem)
 }
 
-// writeAgentEnv writes agent.env for s with its certificates and gh's login
-// folder, as one step for a refresh. They are written again here: since writeCA, a refresh for
+// writeAgentEnv writes agent.env for s with its certificates, as one step
+// for a refresh. They are written again here: since writeCA, a refresh for
 // the session this one replaces may have put that one's in their place. A
 // session that was started is written even when ctx has ended, or nothing
 // would hold it.
@@ -102,9 +102,6 @@ func writeAgentEnv(ctx context.Context, dir string, pem []byte, s sessionenv.Set
 	}
 	defer release()
 	if err := writeCALocked(dir, pem); err != nil {
-		return "", err
-	}
-	if s.GHConfigDir, err = sessionenv.WriteGHConfig(dir); err != nil {
 		return "", err
 	}
 	return sessionenv.Write(dir, s)
@@ -176,7 +173,9 @@ type connectedResult struct {
 	// SettingsWarning says what failed without losing a session that was
 	// already started: agent.env is kept, and this says how to retry.
 	SettingsWarning string `json:"settings_warning,omitempty"`
-	Next            string `json:"next"`
+	// GHWarning says why gh has no login folder of its own. gh works.
+	GHWarning string `json:"gh_warning,omitempty"`
+	Next      string `json:"next"`
 }
 
 // saveSession writes agent.env for a, with the gateway's certificates pem
@@ -201,6 +200,11 @@ func saveSession(ctx context.Context, dir string, pem []byte, apiHost, gateway s
 		CAFile:     filepath.Join(dir, sessionenv.CAFileName),
 		BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
 	}
+	// The session has started, so a folder that cannot be written must not
+	// stop agent.env from holding it: without one gh's placeholder stays in
+	// GH_TOKEN.
+	ghFolder, ghErr := sessionenv.WriteGHConfig(dir)
+	s.GHConfigDir = ghFolder
 	envPath, err := writeAgentEnv(ctx, dir, pem, s)
 	if err != nil {
 		return connectedResult{}, fmt.Errorf("%w; nothing was written", err)
@@ -215,6 +219,9 @@ func saveSession(ctx context.Context, dir string, pem []byte, apiHost, gateway s
 		AgentEnv:  envPath,
 		CAFile:    s.CAFile,
 		Next:      "open a new shell, or run: . " + envPath,
+	}
+	if ghErr != nil {
+		res.GHWarning = ghErr.Error() + "; gh reads its placeholder from GH_TOKEN instead"
 	}
 	if !noProfile {
 		if profiles, err := sessionenv.ProfilePaths(); err == nil {
