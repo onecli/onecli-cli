@@ -102,34 +102,49 @@ func loginsLeftWarning(left []string) string {
 		". An agent that reads it will not be signed in. Remove the file, or run 'onecli disconnect' again"
 }
 
-// undoStandInsAlone takes out the stand-in logins of a place that holds
-// no session, and what else connect or run set up with them. ok is false
-// when no stand-in is held (see standInsAlone).
-func (o *disconnectOptions) undoStandInsAlone() (disconnectResult, bool) {
-	home, held := o.standInsAlone()
-	if len(held) == 0 {
+// leftAlone is what connect or run left in a place that holds no session:
+// the files that hold a stand-in login, and the agent config files that
+// hold a proxy line of onecli's.
+type leftAlone struct {
+	home   string
+	logins []string
+	proxy  []string
+}
+
+// leftAlonePreview is what a dry run shows of it.
+type leftAlonePreview struct {
+	Logins []string `json:"agent_logins,omitempty"`
+	Proxy  []string `json:"proxy_settings,omitempty"`
+}
+
+// undoLeftAlone takes out the stand-in logins and proxy lines of a place
+// that holds no session. ok is false when there are none (see leftAlone).
+func (o *disconnectOptions) undoLeftAlone() (disconnectResult, bool) {
+	left := o.leftAlone()
+	if len(left.logins)+len(left.proxy) == 0 {
 		return disconnectResult{}, false
 	}
+	home := left.home
 	res := disconnectResult{Reason: "this place holds none"}
 	res.Detached = undoAgentSettings(home, [][2]string{{claudeTokenVar, claudeTokenPlaceholder}})
 	res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, o.f.Getenv("JCODE_HOME"))
 	return res, true
 }
 
-// standInsAlone names the files that hold a stand-in login in a place
-// that holds no session, under home. It changes nothing, so a dry run
-// shows the same files a disconnect would change.
-func (o *disconnectOptions) standInsAlone() (home string, held []string) {
+// leftAlone reads what connect or run left in a place that holds no
+// session. It changes nothing, so a dry run shows the same files a
+// disconnect would change.
+func (o *disconnectOptions) leftAlone() leftAlone {
 	// Not inside a run: its agent is using the stand-in it was given, and
 	// the run's session is not this command's to end either.
 	if insideRun() {
-		return "", nil
+		return leftAlone{}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", nil
+		return leftAlone{}
 	}
-	return home, heldStandIns(home, o.f.Getenv("JCODE_HOME"))
+	return leftAlone{home: home, logins: heldStandIns(home, o.f.Getenv("JCODE_HOME")), proxy: ownedRunConfig(home)}
 }
 
 type disconnectResult struct {
@@ -245,11 +260,16 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		// No session here, but a stand-in login may be: one 'onecli run'
 		// gave an agent, or one an earlier disconnect could not take out.
 		// It is taken out, and that is this command's answer.
-		if _, held := o.standInsAlone(); o.DryRun && len(held) > 0 {
-			return f.Printer().DryRun("Would remove the stand-in logins. No agent session is held here",
-				map[string]any{"agent_logins": held})
+		// A dry run reads only, and never reaches the removal below.
+		if o.DryRun {
+			left := o.leftAlone()
+			if len(left.logins)+len(left.proxy) == 0 {
+				return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
+			}
+			return f.Printer().DryRun("Would remove the stand-in logins and proxy settings. No agent session is held here",
+				leftAlonePreview{Logins: left.logins, Proxy: left.proxy})
 		}
-		if res, ok := o.undoStandInsAlone(); ok && !o.DryRun {
+		if res, ok := o.undoLeftAlone(); ok {
 			if len(res.LoginsLeft) > 0 {
 				f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
 			}
@@ -273,6 +293,9 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		if home, err := os.UserHomeDir(); err == nil {
 			if held := heldStandIns(home, f.Getenv("JCODE_HOME")); len(held) > 0 {
 				payload["agent_logins"] = held
+			}
+			if owned := ownedRunConfig(home); len(owned) > 0 {
+				payload["proxy_settings"] = owned
 			}
 		}
 		return f.Printer().DryRun("Would end this agent session and delete agent.env", payload)

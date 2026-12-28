@@ -87,17 +87,9 @@ func editorTerminalEnvKey() string {
 	}
 }
 
-// removeOwnEditorProxy drops from an editor's settings.json what
-// mergeVSCodeProxySettings wrote. Reports whether the file changed. A
-// file that is not plain JSON is left as it is.
-func removeOwnEditorProxy(path string) (bool, error) {
-	if _, err := os.Stat(path); err != nil {
-		return false, nil //nolint:nilerr // no file, nothing to undo
-	}
-	settings, err := readSettings(path)
-	if err != nil {
-		return false, err
-	}
+// dropOwnEditorProxy drops from an editor's settings, as read, what
+// mergeVSCodeProxySettings wrote. Reports whether anything was dropped.
+func dropOwnEditorProxy(settings map[string]any) bool {
 	changed := false
 	if auth, _ := settings["http.proxyAuthorization"].(string); ownProxyAuthorization(auth) {
 		delete(settings, "http.proxyAuthorization")
@@ -124,7 +116,21 @@ func removeOwnEditorProxy(path string) (bool, error) {
 			changed = true
 		}
 	}
-	if !changed {
+	return changed
+}
+
+// removeOwnEditorProxy drops from an editor's settings.json what
+// mergeVSCodeProxySettings wrote. Reports whether the file changed. A
+// file that is not plain JSON is left as it is.
+func removeOwnEditorProxy(path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		return false, nil //nolint:nilerr // no file, nothing to undo
+	}
+	settings, err := readSettings(path)
+	if err != nil {
+		return false, err
+	}
+	if !dropOwnEditorProxy(settings) {
 		return false, nil
 	}
 	out, err := json.MarshalIndent(settings, "", "    ")
@@ -132,6 +138,33 @@ func removeOwnEditorProxy(path string) (bool, error) {
 		return false, err
 	}
 	return true, writePrivateInPlace(path, append(out, '\n'))
+}
+
+// ownedRunConfig names the agent config files that hold a proxy line of
+// onecli's now: the ones undoRunConfig would change. It changes nothing.
+func ownedRunConfig(home string) []string {
+	var held []string
+	for _, a := range supportedAgents {
+		if a.spec.nativeProxyConfig != "" {
+			path := filepath.Join(home, a.spec.nativeProxyConfig, "config.toml")
+			if data, err := os.ReadFile(path); err == nil { //nolint:gosec // a fixed file under the home folder
+				if _, ok := removeOwnProxyURL(string(data)); ok {
+					held = append(held, path)
+				}
+			}
+		}
+		if a.spec.configDir != "" {
+			if path := vscodeSettingsPath(a.spec.configDir); path != "" {
+				if _, err := os.Stat(path); err != nil {
+					continue
+				}
+				if settings, err := readSettings(path); err == nil && dropOwnEditorProxy(settings) {
+					held = append(held, path)
+				}
+			}
+		}
+	}
+	return held
 }
 
 // undoRunConfig takes onecli's proxy lines out of every agent config file

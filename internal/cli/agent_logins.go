@@ -100,20 +100,39 @@ type claudeState struct {
 	PrimaryAPIKey string `json:"primaryApiKey"`
 }
 
-// readJSONFile reads the JSON file at path into v. A missing file reads as
-// nothing and is no error.
-func readJSONFile(path string, v any) error {
+// readIfThere reads the file at path. A missing file, and one with only
+// white space in it, read as nothing and are no error.
+func readIfThere(path string) ([]byte, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil
+	return bytes.TrimSpace(data), nil
+}
+
+// readClaudeSettings reads what a login shows as in Claude Code's
+// settings under home.
+func readClaudeSettings(home string) (claudeLoginSettings, error) {
+	var settings claudeLoginSettings
+	data, err := readIfThere(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil || len(data) == 0 {
+		return settings, err
 	}
-	return json.Unmarshal(data, v)
+	return settings, json.Unmarshal(data, &settings)
+}
+
+// readClaudeState reads what a login shows as in Claude Code's state file
+// under home.
+func readClaudeState(home string) (claudeState, error) {
+	var state claudeState
+	data, err := readIfThere(filepath.Join(home, ".claude.json"))
+	if err != nil || len(data) == 0 {
+		return state, err
+	}
+	return state, json.Unmarshal(data, &state)
 }
 
 // present reports whether a JSON value is there and not null.
@@ -146,8 +165,8 @@ func claudeHasLogin(home string, getenv func(string) string) bool {
 	if _, err := os.Stat(filepath.Join(dir, ".credentials.json")); err == nil {
 		return true
 	}
-	var settings claudeLoginSettings
-	if readJSONFile(filepath.Join(dir, "settings.json"), &settings) != nil || present(settings.APIKeyHelper) {
+	settings, err := readClaudeSettings(home)
+	if err != nil || present(settings.APIKeyHelper) {
 		return true
 	}
 	standIn, _ := json.Marshal(claudeTokenPlaceholder)
@@ -156,11 +175,8 @@ func claudeHasLogin(home string, getenv func(string) string) bool {
 			return true
 		}
 	}
-	var state claudeState
-	if readJSONFile(filepath.Join(home, ".claude.json"), &state) != nil {
-		return true
-	}
-	return state.PrimaryAPIKey != "" || present(state.OAuthAccount)
+	state, err := readClaudeState(home)
+	return err != nil || state.PrimaryAPIKey != "" || present(state.OAuthAccount)
 }
 
 // claudeNeedsLogin reports whether agent is Claude Code with no login of
@@ -438,8 +454,8 @@ func removeJcodeStandIn(path string) (bool, error) {
 // claudeHoldsStandIn reports whether Claude Code's settings under home
 // hold the stand-in token.
 func claudeHoldsStandIn(home string) bool {
-	var settings claudeLoginSettings
-	if readJSONFile(filepath.Join(home, ".claude", "settings.json"), &settings) != nil {
+	settings, err := readClaudeSettings(home)
+	if err != nil {
 		return false
 	}
 	standIn, _ := json.Marshal(claudeTokenPlaceholder)

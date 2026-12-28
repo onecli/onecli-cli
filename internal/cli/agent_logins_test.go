@@ -677,3 +677,36 @@ func TestDisconnectSaysALoginFileItCouldNotRead(t *testing.T) {
 		t.Errorf("agent_logins_left = %v", left)
 	}
 }
+
+// A run with a login of the agent's own leaves only onecli's proxy line.
+// With no session held, a dry run shows it and a disconnect takes it out.
+func TestDisconnectTakesOutAProxyLineLeftWithNoSession(t *testing.T) {
+	home, h := standInsWithNoSession(t)
+	config := filepath.Join(home, ".codex", "config.toml")
+	if owned := ownedRunConfig(home); len(owned) != 1 || owned[0] != config {
+		t.Fatalf("connect wrote no proxy line: %v", owned)
+	}
+	// The logins are the person's own now: only the proxy line is onecli's.
+	for _, f := range heldStandIns(home, "") {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ok("disconnect", "--dry-run")
+	payload, _ := h.object()["payload"].(map[string]any)
+	shown, _ := payload["proxy_settings"].([]any)
+	if len(shown) != 1 || shown[0] != config {
+		t.Errorf("dry run = %v", h.object())
+	}
+	if after, err := os.ReadFile(config); err != nil || string(after) != string(before) {
+		t.Errorf("the dry run changed %s (%v)", config, err)
+	}
+	h.ok("disconnect")
+	if owned := ownedRunConfig(home); len(owned) != 0 {
+		t.Errorf("the proxy line stays in %v", owned)
+	}
+}
