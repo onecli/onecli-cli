@@ -45,7 +45,15 @@ func removeOwnProxyURL(content string) (string, bool) {
 			continue
 		}
 		from, to := i, i+1
-		sectionEnds := to >= len(lines) || strings.TrimSpace(lines[to]) == "" || strings.HasPrefix(strings.TrimSpace(lines[to]), "[")
+		// The table is empty when the next line that is not blank is
+		// another table's header, or there is none.
+		sectionEnds := true
+		for _, next := range lines[to:] {
+			if t := strings.TrimSpace(next); t != "" {
+				sectionEnds = strings.HasPrefix(t, "[")
+				break
+			}
+		}
 		if i > 0 && strings.TrimSpace(lines[i-1]) == "[network]" && sectionEnds {
 			from = i - 1
 			// The blank line onecli put before the header goes with it.

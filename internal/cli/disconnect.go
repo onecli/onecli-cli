@@ -96,10 +96,12 @@ var disconnectView = output.Message(func(r disconnectResult, st output.Style) st
 })
 
 // loginsLeftWarning says which stand-in logins are still there, and how to
-// try again.
+// try again. It never says to remove a file: a person's own logins and
+// settings can be in it.
 func loginsLeftWarning(left []string) string {
 	return "could not remove the stand-in login " + strings.Join(left, ", ") +
-		". An agent that reads it will not be signed in. Remove the file, or run 'onecli disconnect' again"
+		". An agent that reads it will not be signed in. Run 'onecli disconnect' again, or take only the stand-in out of the file: " +
+		"what else is in it is yours"
 }
 
 // leftAlone is what connect or run left in a place that holds no session:

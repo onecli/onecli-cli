@@ -315,6 +315,12 @@ func giveCodexLogin(ctx context.Context, authPath, configPath, proxyURL string, 
 	if status == proxyURLCurrent {
 		return wrote, nil
 	}
+	// Codex may have written a login of the person's own since the file
+	// was read: the file as it is now decides, and that login is not sent
+	// anywhere new.
+	if now, err := os.ReadFile(authPath); err != nil || !codexStandIn(now) { //nolint:gosec // a fixed file under the home folder
+		return false, err
+	}
 	// The proxy holds the session's token, so the file is made private.
 	if err := writePrivateInPlace(configPath, []byte(updated)); err != nil {
 		return wrote, err

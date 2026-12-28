@@ -52,6 +52,8 @@ func agentHome(t *testing.T, agents ...string) (home string) {
 		}
 	}
 	t.Setenv(sessionenv.TokenVar, testToken)
+	// Never the jcode folder of whoever runs the tests.
+	t.Setenv("JCODE_HOME", "")
 	managed := claudeManagedSettings
 	claudeManagedSettings = func() []string { return nil }
 	t.Cleanup(func() { claudeManagedSettings = managed })
@@ -544,6 +546,30 @@ func TestTheProxyGoesUnderANetworkTableThatIsThere(t *testing.T) {
 	// And it comes out again, the table and what was in it left.
 	if back, ok := removeOwnProxyURL(got); !ok || strings.Contains(back, "proxy_url") || !strings.Contains(back, "[network] # mine\nallowed = true") {
 		t.Errorf("removed = %v:\n%s", ok, back)
+	}
+	// A blank line under the header is not the table's end: what follows
+	// it stays in its table.
+	spaced, _ := upsertGatewayProxyURL("[network]\n\nallowed = true\n", proxy)
+	if back, ok := removeOwnProxyURL(spaced); !ok || back != "[network]\n\nallowed = true\n" {
+		t.Errorf("removed = %v from\n%s\ngives\n%s", ok, spaced, back)
+	}
+	// A table that held only the proxy line goes with it.
+	alone, _ := upsertGatewayProxyURL("[network]\n\n[other]\na = 1\n", proxy)
+	if back, ok := removeOwnProxyURL(alone); !ok || strings.Contains(back, "[network]") || !strings.Contains(back, "[other]\na = 1") {
+		t.Errorf("removed = %v from\n%s\ngives\n%s", ok, alone, back)
+	}
+}
+
+// A login Codex wrote for the person after connect looked is theirs: its
+// proxy setting is left, so that login is not sent through the gateway.
+func TestCodexsOwnLoginIsNotSentThroughTheGateway(t *testing.T) {
+	home := agentHome(t, ".codex")
+	put(t, filepath.Join(home, ".codex", "auth.json"), `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
+	h := newHarness(t)
+	modelServices(h, "openai")
+	h.ok("connect", "--from-env")
+	if owned := ownedRunConfig(home); len(owned) != 0 {
+		t.Errorf("a proxy line was written beside a login of the person's own: %v", owned)
 	}
 }
 
