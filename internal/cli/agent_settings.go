@@ -129,17 +129,30 @@ func claudeSettingsPath() string {
 		return ""
 	}
 	dir := filepath.Join(home, ".claude")
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+	if !isDir(dir) {
 		return ""
 	}
 	return filepath.Join(dir, "settings.json")
 }
 
 // addConnectSettingsFile names the settings connect would write, for a
-// dry run's list of files. It makes no folder or file.
-func addConnectSettingsFile(files map[string]any) {
+// dry run's list of files, and the agents it would give a stand-in login:
+// each only when the session holds a model key of its provider. It makes no
+// folder or file.
+func addConnectSettingsFile(files map[string]any, getenv func(string) string) {
 	if path := claudeSettingsPath(); path != "" {
 		files["settings"] = path
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	var logins []agentLogin
+	for _, a := range agentsWithNoLogin(home, getenv) {
+		logins = append(logins, a.agentLogin)
+	}
+	if len(logins) > 0 {
+		files["agent_logins"] = logins
 	}
 }
 
@@ -155,5 +168,5 @@ func undoAgentSettings(home string, pairs [][2]string) []string {
 			changed = append(changed, settings)
 		}
 	}
-	return append(changed, undoRunConfig(home)...)
+	return append(changed, undoRunConfig(home, false)...)
 }

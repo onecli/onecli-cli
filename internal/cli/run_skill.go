@@ -153,7 +153,7 @@ func hasOneSkill(home, dir string) bool {
 // is told.
 func removeOldHook(out *output.Printer, home string, a agentSpec) bool {
 	registrations := []string{filepath.Join(a.baseDir, "settings.json")}
-	if a.nativeProxyConfig == ".codex" {
+	if a.ownDir == ".codex" {
 		registrations = append(registrations, filepath.FromSlash(oldCodexHooks))
 	}
 	did, entriesGone := false, true

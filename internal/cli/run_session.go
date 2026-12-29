@@ -14,6 +14,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/sessionstore"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
@@ -208,22 +209,23 @@ func (c *runOptions) sayRunSession(src *sessionSource, sess sessionstore.Session
 // sessionConfig starts the agent session of this run and the detached
 // forwarder the agent's proxy points at, with a fresh password. The
 // forwarder keeps the session alive and ends it when the agent exits.
-// It also returns the API the session belongs to.
-func (c *runOptions) sessionConfig(ctx context.Context) (*api.GatewayConfig, string, error) {
+// It also returns how to call the session's own API.
+func (c *runOptions) sessionConfig(ctx context.Context) (*api.GatewayConfig, sessionAccess, error) {
 	src, err := c.runSource(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, sessionAccess{}, err
 	}
 	sess, err := src.Session(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, sessionAccess{}, err
 	}
 	c.sayRunSession(src, sess)
 	password, secret := rand.Text(), rand.Text()
 	port, err := spawnSessionForwarder(src, sess, password, secret)
 	if err != nil {
 		src.end(ctx)
-		return nil, "", fmt.Errorf("could not start the local proxy: %w", err)
+		return nil, sessionAccess{}, fmt.Errorf("could not start the local proxy: %w", err)
 	}
-	return runForwarderConfig(sess, localProxyURL(sessionenv.ProxyName{}, password, port), runHandle(port, secret), !c.NoCA), src.api, nil
+	return runForwarderConfig(sess, localProxyURL(sessionenv.ProxyName{}, password, port), runHandle(port, secret), !c.NoCA),
+		sessionAccess{client: sessionapi.New(src.api), token: sess.Token}, nil
 }

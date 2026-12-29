@@ -192,29 +192,6 @@ func TestHeldRunConfigMatchesAgentEnv(t *testing.T) {
 	}
 }
 
-func TestUpsertProxyURLRefreshesASessionToken(t *testing.T) {
-	content := "[network]\nproxy_url = \"http://x:oc_agent_old@gw:1\"\n"
-	updated, status := upsertGatewayProxyURL(content, "http://x:oc_agent_new@gw:1")
-	if status != proxyURLRefreshed || !strings.Contains(updated, "oc_agent_new") {
-		t.Fatalf("status = %v, content = %q", status, updated)
-	}
-}
-
-// The local forwarder of an earlier run with a sign-in is onecli's own
-// value too: its port and password change on every run.
-func TestUpsertProxyURLRefreshesALocalForwarder(t *testing.T) {
-	content := "[network]\nproxy_url = \"http://onecli:oldpw@127.0.0.1:40001\"\n"
-	updated, status := upsertGatewayProxyURL(content, "http://onecli:newpw@127.0.0.1:40002")
-	if status != proxyURLRefreshed || !strings.Contains(updated, "newpw@127.0.0.1:40002") {
-		t.Fatalf("status = %v, content = %q", status, updated)
-	}
-	// A proxy of the person's own on loopback is left alone.
-	mine := "[network]\nproxy_url = \"http://127.0.0.1:8080\"\n"
-	if _, status := upsertGatewayProxyURL(mine, "http://onecli:newpw@127.0.0.1:40002"); status != proxyURLForeign {
-		t.Fatalf("status = %v, want the person's proxy left alone", status)
-	}
-}
-
 // A run owns its session: never the shared one, short, with the services
 // --services names, extended while the agent runs and ended when it exits.
 func TestRunOwnsAShortSessionAndEndsIt(t *testing.T) {

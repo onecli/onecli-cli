@@ -176,7 +176,12 @@ type connectedResult struct {
 	// SettingsWarning says what failed without losing a session that was
 	// already started: agent.env is kept, and this says how to retry.
 	SettingsWarning string `json:"settings_warning,omitempty"`
-	Next            string `json:"next"`
+	// AgentLogins are the agents given a stand-in login for a model key
+	// the session holds (see giveAgentLogins), and AgentLoginsWarning what
+	// failed there. The session is connected either way.
+	AgentLogins        []agentLogin `json:"agent_logins,omitempty"`
+	AgentLoginsWarning string       `json:"agent_logins_warning,omitempty"`
+	Next               string       `json:"next"`
 }
 
 // saveSession writes agent.env for a, with the gateway's certificates pem

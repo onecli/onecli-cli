@@ -23,53 +23,74 @@ type jcodeAnthropicAccount struct {
 	Access  string `json:"access"`
 	Refresh string `json:"refresh"` // required by jcode, even when empty
 	Expires int64  `json:"expires"` // Unix milliseconds
+	Plan    string `json:"subscription_type"`
 }
+
+// jcodeStandInToken is the token of jcode's placeholder login. jcode takes
+// a login for an OAuth one by the start of its token.
+const jcodeStandInToken = "sk-ant-oat01-" + gatewayManagedToken
 
 // jcodeAuthStub is a single placeholder Anthropic OAuth login, so jcode
 // starts with no login of its own. It expires in 2100 and has no refresh
 // token, so jcode never refreshes it and never calls Anthropic's token
-// endpoint; the gateway puts the vault's credential on every call.
+// endpoint; the gateway puts the vault's credential on every call. It names
+// the plan jcode puts first. With none, jcode puts GitHub Copilot before it,
+// and takes gh's placeholder for a Copilot login where that is still in
+// GH_TOKEN (see withGHConfig): it would start on Copilot and stop.
 func jcodeAuthStub() ([]byte, error) {
 	const label = "onecli"
 	return json.Marshal(jcodeAuthFile{
 		AnthropicAccounts: []jcodeAnthropicAccount{{
 			Label:   label,
-			Access:  "sk-ant-oat01-" + gatewayManagedToken,
+			Access:  jcodeStandInToken,
 			Expires: 4102444800000, // 2100-01-01T00:00:00Z
+			Plan:    "max",
 		}},
 		ActiveAnthropicAccount: label,
 	})
 }
 
 // maybeCreateJcodeAuthStub writes jcode's auth.json with the placeholder
-// login when there is none: in $JCODE_HOME when the agent's env sets it
-// (jcode uses it as its whole directory), else in ~/.jcode. A file that is
-// there is left as it is: the gateway replaces its tokens on the wire.
-// A failure is a warning: the run goes on.
+// login when jcode has no login (see jcodeHasLogin), in the folder jcode
+// reads with env. A failure is a warning: the run goes on.
 func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
-	dir, shown := envLookup(env, "JCODE_HOME"), "$JCODE_HOME/auth.json"
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return
-		}
-		dir, shown = filepath.Join(home, ".jcode"), "~/.jcode/auth.json"
-	}
-	content, err := jcodeAuthStub()
-	if err == nil {
-		err = os.MkdirAll(dir, 0o700)
-	}
-	if err == nil {
-		err = writeNewFile(filepath.Join(dir, "auth.json"), content)
-	}
-	if errors.Is(err, fs.ErrExist) {
+	home, err := os.UserHomeDir()
+	if err != nil {
 		return
+	}
+	getenv := func(name string) string { return envLookup(env, name) }
+	dir := jcodeDir(home, getenv)
+	path := filepath.Join(dir, "auth.json")
+	if jcodeHasLogin(path, getenv) {
+		return
+	}
+	err = os.MkdirAll(dir, 0o700)
+	created := false
+	if err == nil {
+		created, err = createJcodeAuthStub(dir)
 	}
 	if err != nil {
 		out.Stderr(fmt.Sprintf("onecli: warning: could not write jcode auth stub: %v", err))
 		return
 	}
-	out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", shown))
+	if created {
+		out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", path))
+	}
+}
+
+// createJcodeAuthStub writes the placeholder login as auth.json in dir,
+// jcode's folder, and reports whether it wrote it. A file that is there is
+// left as it is.
+func createJcodeAuthStub(dir string) (bool, error) {
+	content, err := jcodeAuthStub()
+	if err != nil {
+		return false, err
+	}
+	err = writeNewFile(filepath.Join(dir, "auth.json"), content)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // writeNewFile publishes data at path with mode 0600, and fails with

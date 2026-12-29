@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
@@ -72,6 +73,13 @@ lists them and starts nothing.
 A session ends at its end date, or when 'onecli disconnect' ends it. To
 connect this place again, disconnect it first.
 
+Claude Code, Codex and jcode send no model call before they have a login.
+Where one of them is set up here with none of its own, and the session
+holds a model key for it, connect gives it a stand-in login: a fixed value
+that is no credential, which the gateway replaces with the vault's on each
+call. A login of the agent's own is left as it is. --dry-run lists the
+agents that would be given one, each with the provider the key must be of.
+
 The gateway's address is written as the server gives it. One the server
 names by a Docker-internal host (host.docker.internal) is written with the
 API's own host. Where this place reaches the gateway somewhere else, say
@@ -123,6 +131,9 @@ var connectedView = output.Message(func(r connectedResult, st output.Style) stri
 	}
 	for _, profile := range r.Profiles {
 		b.WriteString("  " + st.Dim("profile  ") + " " + profile + "\n")
+	}
+	for _, login := range r.AgentLogins {
+		b.WriteString("  " + st.Dim("model    ") + " " + login.Agent + ": a stand-in login, in " + login.File + "\n")
 	}
 	if r.ExpiresAt != nil {
 		b.WriteString("  " + st.Dim("ends     ") + " " + *r.ExpiresAt + "\n")
@@ -218,7 +229,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 		"gh_config": dir + "/" + sessionenv.GHConfigDirName,
 	}
 
-	addConnectSettingsFile(files)
+	addConnectSettingsFile(files, f.Getenv)
 
 	// What each way sends, and the call that makes the session.
 	var start func(context.Context) (sessionapi.Session, error)
@@ -322,6 +333,14 @@ func (o *connectOptions) run(ctx context.Context) error {
 	}
 	if res.SettingsWarning != "" {
 		f.Printer().Warn(res.SettingsWarning)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		// A failure never loses the session: it is said, with how to retry.
+		if res.AgentLogins, err = giveAgentLogins(ctx, client, session.Token, home, f.Getenv); err != nil {
+			res.AgentLoginsWarning = "the session is connected, but not every agent here has a stand-in login for its model: " + err.Error() +
+				". To try again, run 'onecli disconnect' and then 'onecli connect'"
+			f.Printer().Warn(res.AgentLoginsWarning)
+		}
 	}
 	return f.Printer().Print(res, connectedView)
 }

@@ -7,8 +7,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/onecli/onecli-cli/v3/internal/output"
 )
 
 func modeOf(t *testing.T, path string) os.FileMode {
@@ -20,7 +18,7 @@ func modeOf(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// The two config files `onecli run` writes a proxy credential into usually
+// The editor settings `onecli run` writes a proxy credential into usually
 // exist already, readable by others. After the write they are private.
 func TestRunConfigWithACredentialIsMadePrivate(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -28,22 +26,6 @@ func TestRunConfigWithACredentialIsMadePrivate(t *testing.T) {
 	}
 	home, _ := sessionHome(t)
 	proxy := "http://x:" + testToken + "@gw.example.com:10255"
-
-	toml := filepath.Join(home, ".codex", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(toml), 0o755); err != nil { //nolint:gosec // as the agent makes it
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(toml, []byte("model = \"x\"\n"), 0o644); err != nil { //nolint:gosec // as the agent makes it
-		t.Fatal(err)
-	}
-	streams, _, _ := bufferStreams("")
-	maybeInjectNativeProxyConfig(output.NewPrinter(streams, output.ModeJSON, nil), "Codex", ".codex", []string{"HTTPS_PROXY=" + proxy})
-	if data, _ := os.ReadFile(toml); !strings.Contains(string(data), testToken) || !strings.Contains(string(data), `model = "x"`) {
-		t.Fatalf("config.toml = %q", data)
-	}
-	if got := modeOf(t, toml); got != 0o600 {
-		t.Errorf("config.toml holds the token with mode %o, want 600", got)
-	}
 
 	settings := filepath.Join(home, "User", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(settings), 0o755); err != nil { //nolint:gosec // as the editor makes it
@@ -72,39 +54,49 @@ func TestRunConfigKeepsALinkedFile(t *testing.T) {
 	if err := os.MkdirAll(dotfiles, 0o755); err != nil { //nolint:gosec // as a person makes it
 		t.Fatal(err)
 	}
-	for name, write := range map[string]func(string) error{
-		"config.toml": func(link string) error {
-			streams, _, _ := bufferStreams("")
-			maybeInjectNativeProxyConfig(output.NewPrinter(streams, output.ModeJSON, nil), "Codex", ".codex", []string{"HTTPS_PROXY=" + proxy})
-			return nil
-		},
-		"settings.json": func(link string) error {
-			return mergeVSCodeProxySettings(link, "http://gw.example.com:10255", "Basic eDp5", map[string]string{"HTTPS_PROXY": proxy})
-		},
+	real, link := filepath.Join(dotfiles, "settings.json"), filepath.Join(home, "User", "settings.json")
+	if err := os.WriteFile(real, nil, 0o644); err != nil { //nolint:gosec // as a person makes it
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil { //nolint:gosec // as the editor makes it
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := mergeVSCodeProxySettings(link, "http://gw.example.com:10255", "Basic eDp5", map[string]string{"HTTPS_PROXY": proxy}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("settings.json is no longer a link: %v", err)
+	}
+	if data, _ := os.ReadFile(real); !strings.Contains(string(data), testToken) { //nolint:gosec // the test's own file
+		t.Errorf("the linked file was not written: %q", data)
+	}
+	if got := modeOf(t, real); got != 0o600 {
+		t.Errorf("the linked file holds the token with mode %o, want 600", got)
+	}
+}
+
+// Older versions wrote the proxy into Codex's config.toml, which Codex does
+// not read. A run takes that line out, writes none, and leaves a proxy_url
+// a person set.
+func TestRunCodexTakesTheOldProxyLineOut(t *testing.T) {
+	const mine = "model = \"x\"\n"
+	const corp = "[network]\nproxy_url = \"http://corp:3128\"\n"
+	for name, c := range map[string]struct{ held, want string }{
+		"an older version's line": {mine + "\n[network]\nproxy_url = \"http://x:" + testToken + "@gw.example.com:10255\"\n", mine},
+		"a person's proxy":        {corp, corp},
+		"no proxy":                {mine, mine},
 	} {
-		real := filepath.Join(dotfiles, name)
-		if err := os.WriteFile(real, nil, 0o644); err != nil { //nolint:gosec // as a person makes it
-			t.Fatal(err)
-		}
-		link := filepath.Join(home, ".codex", name)
-		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil { //nolint:gosec // as the agent makes it
-			t.Fatal(err)
-		}
-		if err := os.Symlink(real, link); err != nil {
-			t.Fatal(err)
-		}
-		if err := write(link); err != nil {
-			t.Fatal(err)
-		}
-		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
-			t.Errorf("%s is no longer a link: %v", name, err)
-		}
-		if data, _ := os.ReadFile(real); !strings.Contains(string(data), testToken) { //nolint:gosec // the test's own file
-			t.Errorf("%s: the linked file was not written: %q", name, data)
-		}
-		if got := modeOf(t, real); got != 0o600 {
-			t.Errorf("%s: the linked file holds the token with mode %o, want 600", name, got)
-		}
+		t.Run(name, func(t *testing.T) {
+			config := filepath.Join(filepath.Dir(codexSession(t)), "config.toml")
+			put(t, config, c.held)
+			runAs(t, newHarness(t), "codex")
+			if got := readFile(t, config); got != c.want {
+				t.Errorf("config.toml = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 
@@ -118,6 +110,7 @@ func TestRemoveOwnProxyURL(t *testing.T) {
 		"a section with more keeps its rest":  {"[network]\n" + own + "\nother = 1\n", "[network]\nother = 1\n", true},
 		"a run's forwarder is onecli's too":   {"[network]\nproxy_url = \"http://onecli:pw@127.0.0.1:5123\"\n", "", true},
 		"a person's proxy stays":              {"[network]\nproxy_url = \"http://corp:3128\"\n", "[network]\nproxy_url = \"http://corp:3128\"\n", false},
+		"a header with a blank line under it": {"[network]\n\n" + own + "\nallowed = true\n", "[network]\n\nallowed = true\n", true},
 		"no proxy at all":                     {"model = \"x\"\n", "model = \"x\"\n", false},
 	} {
 		got, changed := removeOwnProxyURL(c.in)
@@ -186,7 +179,7 @@ func TestDisconnectRemovesTheProxyLinesRunWrote(t *testing.T) {
 	if err := writeSettings(settings, map[string]any{"http.proxy": "http://corp:3128", "http.proxyAuthorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("me:secret"))}); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := removeOwnEditorProxy(settings); err != nil || changed {
+	if changed, err := removeOwnEditorProxy(settings, false); err != nil || changed {
 		t.Errorf("a person's proxy was touched: %v %v", changed, err)
 	}
 }

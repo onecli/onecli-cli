@@ -32,10 +32,13 @@ func newDisconnectCmd(f *Factory) *cobra.Command {
 		Use:   "disconnect",
 		Short: "End this agent session",
 		Long: `End this agent session: its token stops working for good. It also takes
-the proxy settings out of Claude Code's settings.json, and the proxy lines
-'onecli run' wrote out of Codex's config.toml and Cursor's settings.json.
-It deletes agent.env and the profile line that reads it. The OneCLI skill
-stays installed.
+the proxy settings out of Claude Code's settings.json, the proxy lines
+'onecli run' wrote out of Cursor's settings.json, and the one older
+versions wrote out of Codex's config.toml. It deletes agent.env and the
+profile line that reads it, and the stand-in logins 'onecli connect' and
+'onecli run' gave Claude Code, Codex and jcode, also where no session is
+held any more. A login of an agent's own is left. The OneCLI skill stays
+installed.
 
 The session ended is the one agent.env holds. When ONECLI_AGENT_TOKEN in
 this shell is another session's token, that session is ended too, and the
@@ -84,11 +87,23 @@ var disconnectView = output.Message(func(r disconnectResult, st output.Style) st
 	for _, d := range r.Detached {
 		b.WriteString(st.Success("Removed proxy settings from "+d) + "\n")
 	}
+	for _, d := range r.LoginsRemoved {
+		b.WriteString(st.Success("Took the stand-in login out of "+d) + "\n")
+	}
 	if r.Next != "" {
 		b.WriteString("\n" + r.Next + "\n")
 	}
 	return b.String()
 })
+
+// loginsLeftWarning says which stand-in logins are still there, and how to
+// try again. It never says to remove a file: a person's own logins and
+// settings can be in it.
+func loginsLeftWarning(left []string) string {
+	return "could not remove the stand-in login " + strings.Join(left, ", ") +
+		". An agent that reads it will not be signed in. Run 'onecli disconnect' again, or take only the stand-in out of the file: " +
+		"what else is in it is yours"
+}
 
 type disconnectResult struct {
 	SessionID       string   `json:"session_id"`
@@ -97,6 +112,13 @@ type disconnectResult struct {
 	AgentEnvDeleted bool     `json:"agent_env_deleted"`
 	ProfileUpdated  bool     `json:"profile_updated"`
 	Detached        []string `json:"detached,omitempty"`
+	// LoginsRemoved are the stand-in logins taken out again: the files of
+	// the agents connect or run gave one (see undoAgentLogins).
+	LoginsRemoved []string `json:"agent_logins_removed,omitempty"`
+	// LoginsLeft are the stand-in logins that could not be taken out,
+	// each with why. 'onecli disconnect' again tries them again, also
+	// with no session here any more.
+	LoginsLeft []string `json:"agent_logins_left,omitempty"`
 	// ShellSession is set when ONECLI_AGENT_TOKEN in this shell is the
 	// token of another session than the one agent.env holds: that one is
 	// ended too, and said apart, by its own id.
@@ -167,6 +189,57 @@ func (o *disconnectOptions) endShellSession(ctx context.Context, token string) *
 	return out
 }
 
+// runWithNoSession is a disconnect where no session is held. A stand-in
+// login or a proxy line may be here all the same: one 'onecli run' left, or
+// one an earlier disconnect could not take out. It is taken out, and that is
+// this command's answer. With none there is nothing to disconnect.
+func (o *disconnectOptions) runWithNoSession() error {
+	f := o.f
+	res := disconnectResult{Reason: "this place holds none"}
+	// Not inside a run: its agent is using the stand-in it was given, and
+	// the run's session is not this command's to end either.
+	if home, err := os.UserHomeDir(); err == nil && !insideRun() {
+		res.Detached = undoRunConfig(home, o.DryRun)
+		res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, f.Getenv, o.DryRun)
+	}
+	if len(res.Detached)+len(res.LoginsRemoved)+len(res.LoginsLeft) == 0 {
+		return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
+	}
+	if o.DryRun {
+		return f.Printer().DryRun("Would remove the stand-in logins and proxy settings. No agent session is held here",
+			disconnectFiles{ProxySettings: res.Detached, Logins: res.LoginsRemoved, LoginsLeft: res.LoginsLeft})
+	}
+	if len(res.LoginsLeft) > 0 {
+		f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
+	}
+	return f.Printer().Print(res, disconnectView)
+}
+
+// disconnectPreview is what a dry run shows of a place that holds a
+// session.
+type disconnectPreview struct {
+	AgentEnv  string `json:"agent_env"`
+	SessionID string `json:"session_id"`
+	// Request ends the session: not set when the server is not asked.
+	Request      *disconnectRequest `json:"request,omitempty"`
+	ShellSession string             `json:"shell_session,omitempty"`
+	disconnectFiles
+}
+
+// disconnectRequest is the call a disconnect would make.
+type disconnectRequest struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+// disconnectFiles are the agents' files a disconnect would change, and in
+// LoginsLeft the ones it could not read.
+type disconnectFiles struct {
+	ProxySettings []string `json:"proxy_settings,omitempty"`
+	Logins        []string `json:"agent_logins,omitempty"`
+	LoginsLeft    []string `json:"agent_logins_left,omitempty"`
+}
+
 func (o *disconnectOptions) run(ctx context.Context) error {
 	f := o.f
 	dir, err := sessionenv.Dir()
@@ -193,7 +266,7 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		token, client, shellToken = shellToken, f.SessionAPI(), ""
 	}
 	if readErr != nil && token == "" {
-		return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
+		return o.runWithNoSession()
 	}
 	sessionID := vals[sessionenv.SessionIDVar]
 	if sessionID != "" && validate.ResourceID(sessionID) != nil {
@@ -201,14 +274,18 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 	}
 
 	if o.DryRun {
-		payload := map[string]any{"agent_env": envPath, "session_id": sessionID}
+		preview := disconnectPreview{AgentEnv: envPath, SessionID: sessionID}
 		if !o.KeepRemote && token != "" {
-			payload["request"] = map[string]any{"method": "DELETE", "path": "/v2/agent-sessions/me"}
+			preview.Request = &disconnectRequest{Method: http.MethodDelete, Path: "/v2/agent-sessions/me"}
 			if shellToken != "" {
-				payload["shell_session"] = "ONECLI_AGENT_TOKEN in this shell is another session's token: that session would be ended too"
+				preview.ShellSession = "ONECLI_AGENT_TOKEN in this shell is another session's token: that session would be ended too"
 			}
 		}
-		return f.Printer().DryRun("Would end this agent session and delete agent.env", payload)
+		if home, err := os.UserHomeDir(); err == nil {
+			preview.ProxySettings = undoRunConfig(home, true)
+			preview.Logins, preview.LoginsLeft = undoAgentLogins(home, f.Getenv, true)
+		}
+		return f.Printer().DryRun("Would end this agent session and delete agent.env", preview)
 	}
 
 	res := disconnectResult{SessionID: sessionID}
@@ -239,6 +316,10 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 			pairs = append(pairs, [2]string{k, v})
 		}
 		res.Detached = undoAgentSettings(home, pairs)
+		res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, f.Getenv, false)
+	}
+	if len(res.LoginsLeft) > 0 {
+		f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
 	}
 	if err := os.Remove(envPath); err == nil {
 		res.AgentEnvDeleted = true

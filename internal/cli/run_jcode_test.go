@@ -68,7 +68,7 @@ func TestRunJcodeGetsPlaceholderLoginAndNoAccountFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"anthropic_accounts":[{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000}],"active_anthropic_account":"onecli"}`
+	const want = `{"anthropic_accounts":[{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000,"subscription_type":"max"}],"active_anthropic_account":"onecli"}`
 	if string(data) != want {
 		t.Errorf("auth.json = %s\nwant       %s", data, want)
 	}
@@ -104,6 +104,72 @@ func TestRunJcodeKeepsWhatIsThere(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != string(mine) {
 		t.Errorf("auth.json = %s, %v; want it untouched", data, err)
+	}
+}
+
+// jcode takes a Claude login before one of another provider: with a login
+// of the person's own of any kind it gets no placeholder.
+func TestJcodeWithAnotherProvidersLoginGetsNoPlaceholder(t *testing.T) {
+	for name, own := range map[string]func(t *testing.T, home string){
+		"an OpenAI login": func(t *testing.T, home string) { put(t, filepath.Join(home, ".jcode", "openai-auth.json"), `{}`) },
+		"a Gemini login":  func(t *testing.T, home string) { put(t, filepath.Join(home, ".jcode", "gemini_oauth.json"), `{}`) },
+		"a stored key": func(t *testing.T, _ string) {
+			dir, err := os.UserConfigDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(dir, "jcode", "openrouter.env"), "OPENROUTER_API_KEY=mine\n")
+		},
+		"a key in the environment":           func(t *testing.T, _ string) { t.Setenv("OPENAI_API_KEY", "mine") },
+		"a Copilot token in the environment": func(t *testing.T, _ string) { t.Setenv("COPILOT_GITHUB_TOKEN", "mine") },
+		"a Copilot login it made": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".jcode", "config.toml"),
+				"[auth]\ntrusted_external_source_paths = [\n    \"copilot_hosts_json|/home/ada/.config/github-copilot/hosts.json\",\n]\n")
+		},
+		"another app's login it was let to use": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".jcode", "config.toml"), "[auth]\ntrusted_external_sources = [\"opencode_auth_json\"]\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := agentHome(t, ".jcode")
+			own(t, home)
+			h := newHarness(t)
+			modelServices(h, "anthropic")
+			h.ok("connect", "--from-env")
+			if _, given := h.object()["agent_logins"]; given {
+				t.Errorf("agent_logins = %v", h.object()["agent_logins"])
+			}
+			if runtime.GOOS != "windows" {
+				runAs(t, newHarness(t), "jcode")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".jcode", "auth.json")); !os.IsNotExist(err) {
+				t.Errorf("jcode got a placeholder Claude login (%v)", err)
+			}
+		})
+	}
+}
+
+// jcode writes the lists of the logins it was let to use also when they are
+// empty: that is no login. A config that cannot be read may name one.
+func TestJcodeSettingsThatNameALogin(t *testing.T) {
+	dir := t.TempDir()
+	for text, want := range map[string]bool{
+		"[auth]\ntrusted_external_sources = []\ntrusted_external_source_paths = [\n]\n": false,
+		"# trusted_external_sources = [\"pi_auth_json\"]\n":                             false,
+		"[auth]\ntrusted_external_sources = [\"pi_auth_json\"]\n":                       true,
+		"[auth]\ntrusted_external_source_paths = [\n  \"a|/b\",\n]\n":                   true,
+	} {
+		path := filepath.Join(dir, "config.toml")
+		put(t, path, text)
+		if got := matchesIn(path, jcodeTrustedLoginRE); got != want {
+			t.Errorf("%q names a login: %v, want %v", text, got, want)
+		}
+	}
+	if !matchesIn(dir, jcodeTrustedLoginRE) {
+		t.Error("a config that cannot be read does not count")
+	}
+	if matchesIn(filepath.Join(dir, "none"), jcodeTrustedLoginRE) {
+		t.Error("a config that is not there counts")
 	}
 }
 

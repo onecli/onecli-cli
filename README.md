@@ -676,6 +676,39 @@ get the CLI's again, delete the file. The next sync writes it, and
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.
 `disconnect` removes those settings, but leaves the skill installed.
 
+An agent sends no model call before it has a login, so in a fresh sandbox
+Claude Code and Codex say "Not logged in" although the vault holds a model
+key. For each model key the session holds, `connect` gives the agents that
+are set up here, and have no login of their own, a stand-in:
+
+| Agent | Model key | The stand-in |
+| --- | --- | --- |
+| Claude Code | Anthropic | `ANTHROPIC_AUTH_TOKEN` in the `env` of `~/.claude/settings.json` |
+| jcode | Anthropic | a login in `~/.jcode/auth.json`, or in the folder `JCODE_HOME` names |
+| Codex | OpenAI | a login in `~/.codex/auth.json`, or in the folder `CODEX_HOME` names |
+
+Codex's stand-in is a ChatGPT login when the session holds a ChatGPT
+sign-in, and a key when it holds OpenAI keys only. A model key the vault's
+permissions keep from the session gets no stand-in.
+
+A stand-in is a fixed value and no credential: the gateway replaces it with
+the vault's on each call. An agent that has a login of its own keeps it,
+and `connect` makes no agent's folder. A login counts also where onecli
+cannot read it: in the system's keychain, in an environment variable, in
+settings an organization manages for Claude Code, or as an Anthropic
+profile. `onecli connect --dry-run` lists the agents that would get one.
+
+`onecli run` gives the agent it starts a stand-in too. For Claude Code it is
+the same token, in the agent's environment only. `disconnect` takes the
+stand-ins out, and leaves a login that is not one. It does so in a place
+that holds no session too, where `onecli run` gave one. One it could not
+take out is named in its answer, and `onecli disconnect` again tries it
+again.
+
+While Claude Code's stand-in is in its settings, it is used in place of a
+login you make there later. To use your own login, run `onecli disconnect`
+first.
+
 It syncs once an hour, and when the CLI's version or the API changes: the
 skill changes with the API, not with the CLI, so an agent's copy stays close
 to what the gateway answers. A failed try is made again after an hour too.

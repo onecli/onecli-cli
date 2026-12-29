@@ -3,21 +3,25 @@ package cli
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/onecli/onecli-cli/v3/internal/localproxy"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
-// `onecli run` writes the gateway's proxy, with its credential, into the
-// config files of agents that read no proxy from the environment: Codex's
-// config.toml and an Electron editor's settings.json. From a place that
-// holds a session that credential is the session's token. disconnect takes
-// those lines out again, and only those: a proxy a person set is not
-// onecli's (see ownProxyURL) and stays.
+// `onecli run` writes the gateway's proxy, with its credential, into an
+// Electron editor's settings.json: it reads no credential from the
+// environment's proxy. Older versions wrote it into Codex's config.toml
+// too, as [network] proxy_url. Codex does not read that setting, and reads
+// the environment's proxy. From a place that holds a session the credential
+// is the session's token. disconnect takes those lines out again, and only
+// those: a proxy a person set is not onecli's (see ownProxyURL) and stays.
 
 // writePrivateInPlace writes a config file that holds the proxy's
 // credential. The mode of an os.WriteFile applies only to a file it
@@ -45,7 +49,15 @@ func removeOwnProxyURL(content string) (string, bool) {
 			continue
 		}
 		from, to := i, i+1
-		sectionEnds := to >= len(lines) || strings.TrimSpace(lines[to]) == "" || strings.HasPrefix(strings.TrimSpace(lines[to]), "[")
+		// The table is empty when the next line that is not blank is
+		// another table's header, or there is none.
+		sectionEnds := true
+		for _, next := range lines[to:] {
+			if t := strings.TrimSpace(next); t != "" {
+				sectionEnds = strings.HasPrefix(t, "[")
+				break
+			}
+		}
 		if i > 0 && strings.TrimSpace(lines[i-1]) == "[network]" && sectionEnds {
 			from = i - 1
 			// The blank line onecli put before the header goes with it.
@@ -87,17 +99,9 @@ func editorTerminalEnvKey() string {
 	}
 }
 
-// removeOwnEditorProxy drops from an editor's settings.json what
-// mergeVSCodeProxySettings wrote. Reports whether the file changed. A
-// file that is not plain JSON is left as it is.
-func removeOwnEditorProxy(path string) (bool, error) {
-	if _, err := os.Stat(path); err != nil {
-		return false, nil //nolint:nilerr // no file, nothing to undo
-	}
-	settings, err := readSettings(path)
-	if err != nil {
-		return false, err
-	}
+// dropOwnEditorProxy drops from an editor's settings, as read, what
+// mergeVSCodeProxySettings wrote. Reports whether anything was dropped.
+func dropOwnEditorProxy(settings map[string]any) bool {
 	changed := false
 	if auth, _ := settings["http.proxyAuthorization"].(string); ownProxyAuthorization(auth) {
 		delete(settings, "http.proxyAuthorization")
@@ -124,8 +128,22 @@ func removeOwnEditorProxy(path string) (bool, error) {
 			changed = true
 		}
 	}
-	if !changed {
-		return false, nil
+	return changed
+}
+
+// removeOwnEditorProxy drops from an editor's settings.json what
+// mergeVSCodeProxySettings wrote. Reports whether it held any. With dryRun
+// it only looks. A file that is not plain JSON is left as it is.
+func removeOwnEditorProxy(path string, dryRun bool) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		return false, nil //nolint:nilerr // no file, nothing to undo
+	}
+	settings, err := readSettings(path)
+	if err != nil {
+		return false, err
+	}
+	if held := dropOwnEditorProxy(settings); !held || dryRun {
+		return held, nil
 	}
 	out, err := json.MarshalIndent(settings, "", "    ")
 	if err != nil {
@@ -134,24 +152,60 @@ func removeOwnEditorProxy(path string) (bool, error) {
 	return true, writePrivateInPlace(path, append(out, '\n'))
 }
 
+// removeCodexProxyLine takes the proxy line older versions wrote out of
+// Codex's config.toml, and reports whether path held one. With dryRun it
+// only looks.
+func removeCodexProxyLine(path string, dryRun bool) (bool, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	updated, held := removeOwnProxyURL(string(data))
+	if !held || dryRun {
+		return held, nil
+	}
+	return true, writePrivateInPlace(path, []byte(updated))
+}
+
+// codexConfigPath is the config.toml older versions wrote the proxy into.
+func codexConfigPath(home string) string { return filepath.Join(home, ".codex", "config.toml") }
+
+// dropCodexProxyLine takes the proxy line of older versions out before
+// Codex starts: a Codex that checks its config strictly does not start
+// with it. A failure is a warning: the run goes on.
+func dropCodexProxyLine(out *output.Printer) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	path := codexConfigPath(home)
+	switch held, err := removeCodexProxyLine(path, false); {
+	case err != nil:
+		out.Warn("could not take the proxy line of an older onecli out of " + path + ": " + err.Error())
+	case held:
+		out.Stderr("onecli: took the proxy line of an older onecli out of " + path + ": Codex does not read it.")
+	}
+}
+
 // undoRunConfig takes onecli's proxy lines out of every agent config file
-// `onecli run` writes them into. Returns the files it changed.
-func undoRunConfig(home string) []string {
+// `onecli run` writes them into, or did. Returns the files that held one.
+// With dryRun it changes nothing.
+func undoRunConfig(home string, dryRun bool) []string {
 	var changed []string
+	codex := codexConfigPath(home)
+	if held, err := removeCodexProxyLine(codex, dryRun); err == nil && held {
+		changed = append(changed, codex)
+	}
 	for _, a := range supportedAgents {
-		if a.spec.nativeProxyConfig != "" {
-			path := filepath.Join(home, a.spec.nativeProxyConfig, "config.toml")
-			if data, err := os.ReadFile(path); err == nil { //nolint:gosec // a fixed file under the home folder
-				if updated, ok := removeOwnProxyURL(string(data)); ok && writePrivateInPlace(path, []byte(updated)) == nil {
-					changed = append(changed, path)
-				}
-			}
+		if a.spec.configDir == "" {
+			continue
 		}
-		if a.spec.configDir != "" {
-			if path := vscodeSettingsPath(a.spec.configDir); path != "" {
-				if ok, err := removeOwnEditorProxy(path); err == nil && ok {
-					changed = append(changed, path)
-				}
+		if path := vscodeSettingsPath(a.spec.configDir); path != "" {
+			if held, err := removeOwnEditorProxy(path, dryRun); err == nil && held {
+				changed = append(changed, path)
 			}
 		}
 	}

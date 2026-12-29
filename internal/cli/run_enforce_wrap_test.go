@@ -46,8 +46,8 @@ func TestRewriteProxyEnvToLoopback(t *testing.T) {
 }
 
 func TestRewriteProxyEnvToLoopbackPreservesAocMarker(t *testing.T) {
-	// Codex's config.toml refresh keys on the session token in proxy_url;
-	// losing the credentials would orphan stale injected values.
+	// Disconnect knows onecli's proxy lines by the session token in them:
+	// losing the credentials would orphan the ones a run wrote.
 	env := map[string]string{"HTTPS_PROXY": "http://x:oc_agent_tok@gw:8443"}
 	rewriteProxyEnvToLoopback(env, 1)
 	if !strings.Contains(env["HTTPS_PROXY"], "oc_agent_") {

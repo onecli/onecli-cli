@@ -27,10 +27,10 @@ import (
 // rewriteProxyEnvToLoopback repoints every proxy URL in env at the
 // loopback forwarder, preserving scheme and credentials. Under the wrap
 // the sandbox blocks a direct dial to the gateway host, so the proxy env
-// (and everything derived from it: Codex's proxy_url TOML, Electron
-// settings) must route through the forwarder. Credentials are kept
-// intact: the forwarder overrides them anyway, and Codex's config
-// refresh keys on the session token in them (ownProxyURL).
+// (and the Electron settings derived from it) must route through the
+// forwarder. Credentials are kept intact: the forwarder overrides them
+// anyway, and disconnect knows onecli's own proxy lines in an editor's
+// settings by the session token in them (ownProxyURL).
 func rewriteProxyEnvToLoopback(env map[string]string, port uint16) {
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port)))
 	for _, k := range proxyEnvKeys {
