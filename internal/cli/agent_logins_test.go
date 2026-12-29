@@ -10,8 +10,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
+	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
@@ -497,6 +499,18 @@ func TestRunGivesClaudeCodeAStandInTokenOnlyWithNoLoginOfItsOwn(t *testing.T) {
 			t.Errorf("%d calls for the services, want 0", n)
 		}
 	})
+	t.Run("a login made while the API was asked", func(t *testing.T) {
+		home := agentHome(t, ".claude")
+		h := newHarness(t)
+		modelServicesAfter(h, func() {
+			if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+				t.Error(err)
+			}
+		}, "anthropic")
+		if v, ok := envValue(runAs(t, h, "claude"), claudeTokenVar); ok {
+			t.Errorf("%s = %q: it goes before the login just made", claudeTokenVar, v)
+		}
+	})
 	t.Run("no Anthropic key", func(t *testing.T) {
 		agentHome(t, ".claude")
 		h := newHarness(t)
@@ -763,6 +777,71 @@ func TestDisconnectSaysALoginFileItCouldNotRead(t *testing.T) {
 	left, _ := h.object()["agent_logins_left"].([]any)
 	if len(left) != 1 || !strings.Contains(left[0].(string), path) {
 		t.Errorf("agent_logins_left = %v", left)
+	}
+}
+
+// An agent reads its logins and writes them again under a lock of its own.
+// A stand-in is changed under that lock too, so a login the agent saves at
+// that moment is not lost.
+func TestALoginSavedWhileAStandInIsChangedIsKept(t *testing.T) {
+	stub, err := jcodeAuthStub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const codexOwn = `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`
+	for name, c := range map[string]struct {
+		lock, held, own string
+		change          func(path string) (bool, error)
+	}{
+		"Codex, disconnect": {codexLoginLock, codexAPIKeyStandIn, codexOwn, func(path string) (bool, error) { return removeCodexStandIn(path, false) }},
+		"Codex, connect":    {codexLoginLock, codexAPIKeyStandIn, codexOwn, func(path string) (bool, error) { return giveCodexLogin(path, true) }},
+		"jcode, disconnect": {jcodeLoginLock, string(stub), `{"anthropic_accounts":[{"label":"me","access":"mine"}]}`,
+			func(path string) (bool, error) { return removeJcodeStandIn(path, false) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "auth.json")
+			put(t, path, c.held)
+			release, err := filelock.Acquire(filepath.Join(filepath.Dir(path), c.lock))
+			if err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				changed bool
+				err     error
+			}
+			done := make(chan result, 1)
+			go func() {
+				changed, err := c.change(path)
+				done <- result{changed, err}
+			}()
+			select {
+			case got := <-done:
+				release()
+				t.Fatalf("changed = %v, %v: it did not wait for the agent's lock", got.changed, got.err)
+			case <-time.After(200 * time.Millisecond):
+			}
+			put(t, path, c.own)
+			release()
+			if got := <-done; got.changed || got.err != nil {
+				t.Errorf("changed = %v, %v; want the person's login left", got.changed, got.err)
+			}
+			if got := readFile(t, path); got != c.own {
+				t.Errorf("auth.json = %s, want the person's login", got)
+			}
+		})
+	}
+}
+
+// Where there is no stand-in to take out, no lock file is left in the
+// agent's folder.
+func TestDisconnectLeavesNoLockBesideAnAgentsOwnLogin(t *testing.T) {
+	home := agentHome(t, ".codex", ".jcode")
+	put(t, filepath.Join(home, ".codex", "auth.json"), `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
+	newHarness(t).ok("disconnect", "--local-only")
+	for _, lock := range []string{filepath.Join(home, ".codex", codexLoginLock), filepath.Join(home, ".jcode", jcodeLoginLock)} {
+		if exists(lock) {
+			t.Errorf("%s was made", lock)
+		}
 	}
 }
 

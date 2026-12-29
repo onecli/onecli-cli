@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/filelock"
 	"github.com/onecli/onecli-cli/v3/internal/output"
@@ -368,7 +369,8 @@ func withClaudeStandIn(ctx context.Context, out *output.Printer, session session
 		out.Warn("could not read the session's services, so Claude Code gets no stand-in login: " + err.Error())
 		return env
 	}
-	if _, held := modelKeyHosts(services)[anthropicProvider]; !held {
+	// Looked at again, as in giveAgentLogins.
+	if _, held := modelKeyHosts(services)[anthropicProvider]; !held || !claudeNeedsLogin("claude", env) {
 		return env
 	}
 	return setVar(env, claudeTokenVar, claudeTokenPlaceholder)
@@ -471,21 +473,7 @@ func jcodeWithoutStandIn(data []byte) (rest []byte, found bool, err error) {
 // path, and reports whether it held one. The file goes when nothing else
 // is in it.
 func removeJcodeStandIn(path string, dryRun bool) (bool, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	rest, found, err := jcodeWithoutStandIn(data)
-	if err != nil || !found || dryRun {
-		return found, err
-	}
-	if rest == nil {
-		return true, removeLogin(path)
-	}
-	return true, replaceLogin(path, rest)
+	return changeLogin(path, jcodeLoginLock, dryRun, jcodeWithoutStandIn)
 }
 
 // codexDir is Codex's folder: the one CODEX_HOME names, else .codex under
@@ -544,35 +532,75 @@ func giveCodexLogin(path string, chatGPT bool) (bool, error) {
 	if err := writeNewFile(path, login); !errors.Is(err, fs.ErrExist) {
 		return err == nil, err
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
-	if err != nil || !codexStandIn(data) {
-		return false, err
-	}
-	held, want := codexAuthIn(data), codexAuthIn(login)
-	if held.AuthMode == want.AuthMode && held.Tokens == want.Tokens {
-		return false, nil
-	}
-	err = replaceLogin(path, login)
-	return err == nil, err
+	want := codexAuthIn(login)
+	return changeLogin(path, codexLoginLock, false, func(data []byte) ([]byte, bool, error) {
+		held := codexAuthIn(data)
+		same := held.AuthMode == want.AuthMode && held.Tokens == want.Tokens
+		return login, codexStandIn(data) && !same, nil
+	})
 }
 
 // removeCodexStandIn removes Codex's auth.json at path when it is a
 // stand-in, and reports whether it was one.
 func removeCodexStandIn(path string, dryRun bool) (bool, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+	return changeLogin(path, codexLoginLock, dryRun, func(data []byte) ([]byte, bool, error) {
+		return nil, codexStandIn(data), nil
+	})
+}
+
+const (
+	// jcodeLoginLock and codexLoginLock are the files beside auth.json that
+	// each agent locks while it reads its logins and writes them again.
+	// Versions of Codex before it had one (0.150.0) take no lock.
+	jcodeLoginLock = ".auth.json.lock"
+	codexLoginLock = "auth.lock"
+
+	// loginLockWait is how long an agent's lock is waited for. An agent
+	// holds it for file work only.
+	loginLockWait = 5 * time.Second
+)
+
+// changeLogin changes the login file at path to what change makes of it,
+// and reports whether it did. change says false for a file to leave, and
+// gives nil for one to delete. The file is read and written under the
+// agent's own lock, so a login the person makes meanwhile is never lost.
+// With dryRun it only looks.
+func changeLogin(path, lock string, dryRun bool, change func(data []byte) (next []byte, ok bool, err error)) (bool, error) {
+	look := func() ([]byte, bool, error) {
+		data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return change(data)
+	}
+	// Looked at first with no lock: where there is nothing to change, none
+	// is left behind in the agent's folder.
+	if _, ok, err := look(); err != nil || !ok || dryRun {
+		return ok, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), loginLockWait)
+	defer cancel()
+	release, err := filelock.AcquireContext(ctx, filepath.Join(filepath.Dir(path), lock))
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false, errors.New("the agent is using its logins right now")
 	}
 	if err != nil {
+		return false, fmt.Errorf("taking the agent's lock on its logins: %w", err)
+	}
+	defer release()
+	next, ok, err := look()
+	switch {
+	case err != nil || !ok:
 		return false, err
+	case next == nil:
+		err = removeLogin(path)
+	default:
+		err = replaceLogin(path, next)
 	}
-	if !codexStandIn(data) {
-		return false, nil
-	}
-	if dryRun {
-		return true, nil
-	}
-	return true, removeLogin(path)
+	return err == nil, err
 }
 
 // replaceLogin puts data in place of the login file at path in one step: an
