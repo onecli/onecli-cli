@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.28.0](https://github.com/onecli/onecli-cli/compare/v3.27.0...v3.28.0) (2026-12-29)
+
+
+### Features
+
+* **connect:** give Claude Code, Codex and jcode a stand-in login for the vault's model keys ([#223](https://github.com/onecli/onecli-cli/issues/223)) ([fcda4d5](https://github.com/onecli/onecli-cli/commit/fcda4d561bd4c1f518a28e3dbd525b180f095930))
+
+
+### Bug Fixes
+
+* **run:** keep gh's placeholder out of GH_TOKEN for jcode ([#224](https://github.com/onecli/onecli-cli/issues/224)) ([35c7784](https://github.com/onecli/onecli-cli/commit/35c77844f7ff55b73fd369c50cabfd3258338ac3))
+* **skill:** read the skill again every hour, and say when an agent's copy is not kept up to date ([#222](https://github.com/onecli/onecli-cli/issues/222)) ([6a52fc4](https://github.com/onecli/onecli-cli/commit/6a52fc47619fed556f3522d4b4e2ba05412041dd))
+
 ## [3.27.0](https://github.com/onecli/onecli-cli/compare/v3.26.0...v3.27.0) (2026-12-24)
 
 
