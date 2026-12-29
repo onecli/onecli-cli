@@ -215,6 +215,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 		"api":       client.BaseURL(),
 		"agent_env": dir + "/" + sessionenv.FileName,
 		"ca_file":   dir + "/" + sessionenv.CAFileName,
+		"gh_config": dir + "/" + sessionenv.GHConfigDirName,
 	}
 
 	addConnectSettingsFile(files)
@@ -315,6 +316,9 @@ func (o *connectOptions) run(ctx context.Context) error {
 	res, err := saveSession(ctx, dir, pem, client.BaseURL(), o.Gateway, session, o.NoProfile)
 	if err != nil {
 		return err
+	}
+	if res.GHWarning != "" {
+		f.Printer().Warn(res.GHWarning)
 	}
 	if res.SettingsWarning != "" {
 		f.Printer().Warn(res.SettingsWarning)

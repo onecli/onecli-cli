@@ -550,6 +550,22 @@ values are fixed, so they take the place of git settings a shell passes
 the same way: put such a setting in that `env`, or in a git config file.
 `disconnect` takes the rewrites out and puts the file's own count back.
 
+jcode takes any `GH_TOKEN` for a GitHub Copilot login: it would start on
+Copilot, and its first message would fail. So for jcode the placeholder is in
+a gh login folder of its own, `gh-config`, named by `GH_CONFIG_DIR`, and
+`GH_TOKEN` is empty. That is so in `onecli run -- jcode`, and in every shell
+that reads agent.env where jcode has its folder (`~/.jcode`, or the one
+`JCODE_HOME` names). There:
+
+- Your own gh aliases and settings do not apply.
+- A script that reads `GH_TOKEN` itself can use `GH_TOKEN=$(gh auth token)`.
+- Do not run `gh auth login`, `refresh`, `switch` or `logout`. gh keeps its
+  logins in the system's keyring, whatever its folder, so they can change
+  your own. With the placeholder in `GH_TOKEN`, gh refuses them.
+- `GH_TOKEN` keeps the placeholder when the shell has a `GITHUB_TOKEN`, which
+  gh would use in its place. Set yours before agent.env is read: gh uses one
+  that is set later, such as in `~/.zshrc`.
+
 ## Output
 
 At a terminal, answers are tables and short messages, with colour
