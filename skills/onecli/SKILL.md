@@ -332,7 +332,12 @@ onecli disconnect                 # end the session when you are done
   that one service.
 - git and gh work through the gateway as they are: GitHub SSH remotes are
   rewritten to https, and `GH_TOKEN` is a placeholder the gateway
-  replaces. Do not add an SSH key or a token of your own. When git lists
+  replaces. For jcode `GH_TOKEN` is empty and gh has the placeholder in a
+  folder of its own: a script that needs it can use
+  `GH_TOKEN=$(gh auth token)`. Do not add an SSH key or a token of your own,
+  and do not run `gh auth login`, `refresh`, `switch` or `logout`: they can
+  change your person's own login. When a call lacks a scope, tell your
+  person, also when gh says to run `gh auth refresh`. When git lists
   several services, run the line it prints to pin one: it is scoped to the
   repository's URL, so Git LFS's file host is not sent the header. gh's
   GraphQL calls (`gh repo view`, `gh pr create`) name no account and use

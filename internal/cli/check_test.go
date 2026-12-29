@@ -153,13 +153,16 @@ func TestCheckShowsTheLinkAndTheApp(t *testing.T) {
 	t.Setenv(sessionenv.TokenVar, testToken)
 	h := newHarness(t)
 	h.api.on(routeCheck, func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, sessionapi.Check{Decision: "no_service", Reason: "None.", Code: new("not_in_session"),
+		writeJSON(w, 200, sessionapi.Check{Decision: "no_service", Reason: "None.",
 			App: &sessionapi.App{ID: "gmail", Name: "Gmail"}, URL: new(testAddLink)})
 	})
 	h.ok("check", "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
 	res := h.object()
 	if app, _ := res["app"].(map[string]any); res["url"] != testAddLink || app["name"] != "Gmail" {
 		t.Fatalf("result = %v", res)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, testAddLink) {
+		t.Fatalf("the JSON changes the link: %s", out)
 	}
 	h.terminal().ok("check", "GET", "https://gmail.googleapis.com/gmail/v1/users/me/profile")
 	if out := h.stdout.String(); !strings.Contains(out, testAddLink) || !strings.Contains(out, "Gmail") {

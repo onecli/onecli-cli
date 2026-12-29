@@ -12,7 +12,12 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
-const testAddLink = "https://app.example.com/connect/gmail?vault=vlt_1"
+// Links as the gateway sends them: the app or the host to add, and the
+// session that asked. Their & must reach the person as it is.
+const (
+	testAddLink     = "https://app.example.com/v/vlt_1?add=gmail&session=ses_1"
+	testAddHostLink = "https://app.example.com/v/vlt_1?add=api.example.org&session=ses_1"
+)
 
 // request asks the session about one app and answers ready, or the three
 // lines with the link the gateway gave. Either way it succeeds: the line
@@ -35,10 +40,10 @@ func TestRequest(t *testing.T) {
 			text: "Nothing was sent. Only your person can add Gmail.\n" +
 				"Send them this line, and nothing else: Tap to add Gmail: " + testAddLink + "\n" +
 				"Then stop. Run this again when they say it's done.\n"},
-		{name: "a host with no app", service: "api.stripe.com", answer: sessionapi.Check{Decision: "no_service", Reason: "None.",
-			URL: new(testAddLink), Code: new("not_in_session")},
-			text: "Nothing was sent. Only your person can add api.stripe.com.\n" +
-				"Send them this line, and nothing else: Tap to add api.stripe.com: " + testAddLink + "\n" +
+		{name: "a host with no app", service: "api.example.org", answer: sessionapi.Check{Decision: "no_service", Reason: "None.",
+			URL: new(testAddHostLink)},
+			text: "Nothing was sent. Only your person can add api.example.org.\n" +
+				"Send them this line, and nothing else: Tap to add api.example.org: " + testAddHostLink + "\n" +
 				"Then stop. Run this again when they say it's done.\n"},
 		{name: "no link", service: "github", answer: sessionapi.Check{Decision: "blocked", Reason: "A rule blocks it."},
 			text: "Nothing was sent. github is not ready: A rule blocks it.\nThere is no link for this: tell your person.\n"},
@@ -57,6 +62,11 @@ func TestRequest(t *testing.T) {
 			// No link, no line: null, as the SDKs answer it.
 			if (res["line"] == nil) != (tc.answer.URL == nil) {
 				t.Fatalf("line = %v with url %v", res["line"], tc.answer.URL)
+			}
+			// The bytes, not the decoded value: an agent may copy the link
+			// out of the JSON as it stands.
+			if tc.answer.URL != nil && !strings.Contains(h.stdout.String(), *tc.answer.URL) {
+				t.Fatalf("the JSON changes the link: %s", h.stdout)
 			}
 			calls := h.api.callsTo(routeCheck)
 			if len(calls) != 1 || calls[0].Body["service"] != tc.service || len(calls[0].Body) != 1 {

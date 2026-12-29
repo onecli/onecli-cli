@@ -163,6 +163,9 @@ type connectedResult struct {
 	Gateway   string  `json:"gateway"`
 	AgentEnv  string  `json:"agent_env"`
 	CAFile    string  `json:"ca_file"`
+	// GHWarning says why gh has no login folder of its own. gh works, and
+	// jcode may not (see ghConfigFallback).
+	GHWarning string `json:"gh_warning,omitempty"`
 	// Profiles are the shell login files that now read agent.env: one for
 	// each shell here that reads its own (see sessionenv.ProfilePaths).
 	// Profile is the first of them, as it was before there could be more.
@@ -203,6 +206,11 @@ func saveSession(ctx context.Context, dir string, pem []byte, apiHost, gateway s
 		CAFile:     filepath.Join(dir, sessionenv.CAFileName),
 		BundleFile: filepath.Join(dir, sessionenv.CABundleFileName),
 	}
+	// The session has started, so a folder that cannot be written must not
+	// stop agent.env from holding it: without one gh's placeholder stays in
+	// GH_TOKEN.
+	ghFolder, ghErr := sessionenv.WriteGHConfig(dir)
+	s.GHConfigDir = ghFolder
 	envPath, err := writeAgentEnv(ctx, dir, pem, s)
 	if err != nil {
 		return connectedResult{}, fmt.Errorf("%w; nothing was written", err)
@@ -217,6 +225,9 @@ func saveSession(ctx context.Context, dir string, pem []byte, apiHost, gateway s
 		AgentEnv:  envPath,
 		CAFile:    s.CAFile,
 		Next:      "open a new shell, or run: . " + envPath,
+	}
+	if ghErr != nil {
+		res.GHWarning = ghErr.Error() + ghConfigFallback
 	}
 	if !noProfile {
 		if profiles, err := sessionenv.ProfilePaths(); err == nil {

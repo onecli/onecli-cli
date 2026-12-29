@@ -115,7 +115,7 @@ func TestAgentSkillDir(t *testing.T) {
 		{"cursor-agent", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
 		{"codex", agentSpec{agentName: "Codex", baseDir: ".agents", ownDir: ".codex"}, true},
 		{"hermes", agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}, true},
-		{"jcode", agentSpec{agentName: "jcode", baseDir: ".jcode", defaultEnv: envVar{"JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false"}}, true},
+		{"jcode", agentSpec{agentName: "jcode", baseDir: ".jcode", defaultEnv: envVar{"JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false"}, copilotFromGHToken: true}, true},
 		{"opencode", agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}, true},
 		{"openclaw", agentSpec{agentName: "OpenClaw", baseDir: ".openclaw", needsAnthropicKey: true}, true},
 		{"/usr/local/bin/cursor", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},

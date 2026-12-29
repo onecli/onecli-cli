@@ -160,6 +160,28 @@ func TestHelpEnvironmentNamesTheCredentialsFolder(t *testing.T) {
 	}
 }
 
+// A word close to no command may be a command of a newer onecli, named by
+// a page or an answer that is newer than this binary. The error says how
+// to get it. A typo gets its suggestion, and a value that is no command's
+// name (a vault's, a key pasted in the wrong place) gets no such hint.
+func TestAnUnknownCommandNamesTheUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name, action string
+		args         []string
+	}{
+		{"of onecli", "see 'onecli --help'. A newer onecli may have this command: 'onecli update'", []string{"frobnicate", "wait", "abc"}},
+		{"of a group", "see 'onecli vaults --help'. A newer onecli may have this command: 'onecli update'", []string{"vaults", "frobnicate"}},
+		{"a typo", "did you mean 'onecli vaults'? see 'onecli --help'", []string{"vault"}},
+		{"a value", "see 'onecli vaults --help'", []string{"vaults", canary}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if e := newHarness(t).fails(exitcode.CodeUsage, exitcode.Error, tc.args...); e.Action != tc.action {
+				t.Fatalf("action %q, want %q", e.Action, tc.action)
+			}
+		})
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	h := newHarness(t)
 	e := h.fails(exitcode.CodeUsage, exitcode.Error, "vault")

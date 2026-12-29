@@ -263,6 +263,9 @@ func (c *runOptions) run(ctx context.Context) error {
 		}
 		injected = append(injected, gitAndGHNames(!c.NoCA)...)
 		if spec, known := agentSkillDir(c.Args[0]); known {
+			if spec.copilotFromGHToken && os.Getenv(sessionenv.GitHubTokenVar) == "" {
+				injected = append(injected, sessionenv.GHConfigDirVar)
+			}
 			for _, v := range spec.extraEnv() {
 				injected = append(injected, v.key)
 			}
@@ -357,6 +360,9 @@ func (c *runOptions) run(ctx context.Context) error {
 			maybeInstallGatewayPlugin(out, a.agentName, a.baseDir)
 		}
 
+		if a.copilotFromGHToken {
+			env = withGHConfig(out, env)
+		}
 		for _, v := range a.extraEnv() {
 			env = ensureEnv(env, v.key, v.value)
 		}
@@ -470,6 +476,34 @@ func writeGatewayCACert(gatewayPEM string) (string, error) {
 		return "", fmt.Errorf("writing CA bundle: %w", err)
 	}
 	return path, nil
+}
+
+// ghConfigFallback ends the warning that gh's login folder could not be
+// written: what holds then, and whom it stops.
+const ghConfigFallback = "; GH_TOKEN keeps gh's placeholder, which jcode takes for a GitHub Copilot login"
+
+// withGHConfig moves gh's placeholder from GH_TOKEN into a login folder of
+// its own, ~/.onecli/gh-config, for an agent that would take it for a GitHub
+// Copilot login, start on Copilot and fail (agentSpec.copilotFromGHToken).
+// Every other agent keeps it in GH_TOKEN, which guards more: ghConfigText in
+// sessionenv says how, and does the same for agent.env. GH_TOKEN is set
+// empty, so one of the shell never reaches the agent. With a GITHUB_TOKEN gh
+// would use that one next, so GH_TOKEN keeps the placeholder then, and when
+// the folder cannot be written.
+func withGHConfig(out *output.Printer, env []string) []string {
+	if envLookup(env, sessionenv.GitHubTokenVar) != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	folder := ""
+	if err == nil {
+		folder, err = sessionenv.WriteGHConfig(filepath.Join(home, ".onecli"))
+	}
+	if err != nil {
+		out.Stderr(fmt.Sprintf("onecli: warning: %v%s", err, ghConfigFallback))
+		return env
+	}
+	return setVar(setVar(env, sessionenv.GHTokenVar, ""), sessionenv.GHConfigDirVar, folder)
 }
 
 // caTrustKeys are the env vars we set locally for CA trust, each to the
@@ -722,6 +756,10 @@ type agentSpec struct {
 	skillsDir         string // home-relative dir the skill sync writes the agent's skills under; empty means baseDir.
 	ownDir            string // home-relative config dir that shows the agent is installed, when its skills are elsewhere (e.g. ".codex").
 	defaultEnv        envVar // a variable set in the agent's env unless already there (e.g. jcode's account failover off).
+
+	// copilotFromGHToken is true for agents that take any GH_TOKEN for a
+	// GitHub Copilot login (jcode): gh's placeholder goes in a folder.
+	copilotFromGHToken bool
 }
 
 // envVar is one KEY=value for an agent's environment.
@@ -766,7 +804,7 @@ var supportedAgents = []struct {
 	// settings.json), so it takes no hook. Behind the gateway all of its
 	// accounts of one provider are the same credential, so switching to
 	// another one on a failure only resends the prompt: that is turned off.
-	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", defaultEnv: envVar{"JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false"}}},
+	{[]string{"jcode"}, agentSpec{agentName: "jcode", baseDir: ".jcode", defaultEnv: envVar{"JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false"}, copilotFromGHToken: true}},
 	// OpenCode reads a person's skills from ~/.config/opencode/skills; its
 	// installer puts the binary under ~/.opencode. It runs plugins, not
 	// settings hooks, so it takes no hook.

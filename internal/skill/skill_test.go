@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,7 +99,7 @@ func TestClaimSyncAfterASyncEndedMeanwhile(t *testing.T) {
 	calls := 0
 	s.Now = func() time.Time {
 		if calls++; calls == 2 { // after the first read: another sync ends
-			if err := s.writeStamp(stamp{Version: s.Version, APIHost: s.APIHost, Tried: c.now, Synced: c.now}); err != nil {
+			if err := s.writeStamp(stamp{Version: s.Version, APIHost: s.APIHost, Tried: c.now}); err != nil {
 				t.Error(err)
 			}
 		}
@@ -112,7 +113,7 @@ func TestClaimSyncAfterASyncEndedMeanwhile(t *testing.T) {
 	}
 }
 
-func TestSyncIsDueOnceADayAndWhenVersionOrAPIChanges(t *testing.T) {
+func TestSyncIsDueOnceAnHourAndWhenVersionOrAPIChanges(t *testing.T) {
 	t.Parallel()
 	s, c := syncing(t)
 	if err := s.Sync(t.Context()); err != nil {
@@ -121,13 +122,13 @@ func TestSyncIsDueOnceADayAndWhenVersionOrAPIChanges(t *testing.T) {
 	if s.ClaimSync() {
 		t.Fatal("claimed a sync just made")
 	}
-	c.add(syncInterval - time.Second)
+	c.add(time.Hour - time.Second)
 	if s.ClaimSync() {
-		t.Fatal("claimed a sync before a day went by")
+		t.Fatal("claimed a sync before an hour went by")
 	}
 	c.add(time.Second)
 	if !s.ClaimSync() {
-		t.Fatal("did not claim a sync a day later")
+		t.Fatal("did not claim a sync an hour later")
 	}
 	if err := s.Sync(t.Context()); err != nil {
 		t.Fatal(err)
@@ -151,20 +152,18 @@ func TestFailedSyncIsTriedInAnHour(t *testing.T) {
 	if err := s.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	before := s.readStamp()
 	c.add(syncInterval)
 	s.Fetch = func(context.Context) (string, error) { return "", errors.New("no network") }
 	if err := s.Sync(t.Context()); err == nil {
 		t.Fatal("a failed fetch succeeded")
 	}
-	st := s.readStamp()
-	if !st.Tried.Equal(c.now) || !st.Synced.Equal(before.Synced) {
+	if st := s.readStamp(); !st.Tried.Equal(c.now) {
 		t.Fatalf("stamp after a failed fetch: %+v", st)
 	}
 	if s.ClaimSync() {
 		t.Fatal("claimed a sync just failed")
 	}
-	c.add(retryInterval - time.Second)
+	c.add(syncInterval - time.Second)
 	if s.ClaimSync() {
 		t.Fatal("claimed a failed sync before an hour went by")
 	}
@@ -202,7 +201,7 @@ func TestSyncWritesOnlyTheSkillOfAgentsFound(t *testing.T) {
 		t.Fatal("made the config folder of an agent not found")
 	}
 	st := s.readStamp()
-	if st.Version != s.Version || st.APIHost != s.APIHost || !st.Tried.Equal(c.now) || !st.Synced.Equal(c.now) {
+	if st.Version != s.Version || st.APIHost != s.APIHost || !st.Tried.Equal(c.now) {
 		t.Fatalf("stamp: %+v", st)
 	}
 	if got := s.Notice(); !reflect.DeepEqual(got, []string{"jcode"}) {
@@ -399,6 +398,269 @@ func TestADeletedSkillIsWrittenAgain(t *testing.T) {
 	}
 }
 
+var (
+	claude = Agent{Name: "Claude Code", Dir: ".claude"}
+	jcode  = Agent{Name: "jcode", Dir: ".jcode"}
+)
+
+// leaving is a sync whose agents Claude Code and jcode are both here, made
+// once, and the step that reads the page again an hour later.
+func leaving(t *testing.T) (*Syncer, *clock, func()) {
+	t.Helper()
+	s, c := syncing(t)
+	agentDir(t, s, claude.Dir)
+	agentDir(t, s, jcode.Dir)
+	again := func() {
+		t.Helper()
+		c.add(syncInterval)
+		if err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	again()
+	return s, c, again
+}
+
+// change makes text the skill file of agent a, as a person does by hand.
+func change(t *testing.T, s *Syncer, a Agent, text string) {
+	t.Helper()
+	path := Path(s.Home, a.Dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tells fails the test unless want, and no other agent, is to be told of
+// now. It then tells of them.
+func tells(t *testing.T, s *Syncer, want ...Agent) {
+	t.Helper()
+	got := s.SkippedNotice(t.Context())
+	if !slices.Equal(got, want) {
+		t.Fatalf("told of %v, want %v", got, want)
+	}
+	if len(got) > 0 {
+		s.SkippedNoticed(got)
+	}
+}
+
+// A skill file that is someone else's is never brought up to date, and
+// nothing in it says so: the agent follows it as it stands. A person is
+// told which agents have one, once, and again when the page changed and
+// the file lacks that too, but never twice in a day.
+func TestAPersonIsToldOfASkillTheSyncLeaves(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	tells(t, s) // the files are the CLI's own
+	edited := Document("# OneCLI for agents\n") + "\nMy own note.\n"
+	change(t, s, claude, edited)
+	again()
+	// Asking is not telling: it stays to be told until it was shown.
+	if got := s.SkippedNotice(t.Context()); !slices.Equal(got, []Agent{claude}) {
+		t.Fatalf("told of %v, want Claude Code", got)
+	}
+	tells(t, s, claude)
+
+	// The same page read again, for days: there is nothing new to tell.
+	for range 50 {
+		again()
+		tells(t, s)
+	}
+
+	// A new page, which the file lacks too, and another within the day.
+	page := func(text string) {
+		s.Fetch = func(context.Context) (string, error) { return text, nil }
+		again()
+	}
+	page("a new page")
+	tells(t, s, claude)
+	page("a newer page")
+	tells(t, s)
+	c.add(skippedNoticeInterval)
+	tells(t, s, claude)
+
+	// A new file beside the page is a new skill too.
+	s.FetchFile = func(_ context.Context, name string) (string, error) { return "# " + name, nil }
+	c.add(skippedNoticeInterval)
+	again()
+	tells(t, s, claude)
+
+	path := Path(s.Home, claude.Dir)
+	if data, err := os.ReadFile(path); err != nil || string(data) != edited {
+		t.Fatalf("the file that was left changed: %q, %v", data, err)
+	}
+
+	// Deleting the file hands it back. It is no longer told of, also
+	// before the sync that writes it again.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	page("the newest page")
+	c.add(skippedNoticeInterval)
+	tells(t, s)
+	if data, err := os.ReadFile(path); err != nil || string(data) != Document("the newest page") {
+		t.Fatalf("the file handed back: %q, %v", data, err)
+	}
+}
+
+// What was never the CLI's is left the same way: a OneCLI skill put there
+// by hand, and every file once the stamp that records the CLI's writes is
+// gone. Without a notice the second leaves every agent on this computer
+// with the skill of that day, for good.
+func TestAPersonIsToldOfEverySkillThatIsNotTheCLIs(t *testing.T) {
+	t.Parallel()
+	t.Run("put there by hand", func(t *testing.T) {
+		t.Parallel()
+		s, _ := syncing(t)
+		change(t, s, jcode, Document("an older page, put here by hand"))
+		if err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		tells(t, s, jcode)
+	})
+	t.Run("the stamp is gone", func(t *testing.T) {
+		t.Parallel()
+		s, _, again := leaving(t)
+		if err := os.Remove(filepath.Join(s.Dir, stampFile)); err != nil {
+			t.Fatal(err)
+		}
+		again()
+		tells(t, s, claude, jcode)
+	})
+}
+
+// A file changed since the last sync is not kept up to date from then on,
+// and an agent may start on it at once: it is told of now, not after the
+// next sync, which then has nothing new to tell.
+func TestASkillChangedSinceTheLastSyncIsToldOfAtOnce(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	change(t, s, jcode, "my own skill")
+	tells(t, s, jcode)
+	c.add(skippedNoticeInterval)
+	change(t, s, claude, "mine too")
+	tells(t, s, claude, jcode)
+	c.add(skippedNoticeInterval)
+	again()
+	tells(t, s)
+}
+
+// A person told of two files who hands one back, as the notice says to,
+// hears no more of the other: nothing about it is new.
+func TestHandingOneSkillBackTellsNothingOfTheOther(t *testing.T) {
+	t.Parallel()
+	s, c, again := leaving(t)
+	change(t, s, claude, "my own skill")
+	change(t, s, jcode, "mine too")
+	tells(t, s, claude, jcode)
+	if err := os.Remove(Path(s.Home, claude.Dir)); err != nil {
+		t.Fatal(err)
+	}
+	c.add(skippedNoticeInterval)
+	tells(t, s)
+	again()
+	tells(t, s)
+}
+
+// A last notice dated after now means the clock went back: it cannot hold
+// off news until that day comes.
+func TestASkippedNoticeFromTheFutureDoesNotHoldOffNews(t *testing.T) {
+	t.Parallel()
+	s, c, _ := leaving(t)
+	change(t, s, claude, "my own skill")
+	c.add(30 * 24 * time.Hour)
+	tells(t, s, claude)
+	c.add(-30 * 24 * time.Hour)
+	change(t, s, jcode, "mine too")
+	tells(t, s, claude, jcode)
+}
+
+// A read that fails tells nothing new, and loses nothing still to be told.
+func TestAFailedSyncIsNoNewsOfWhatWasLeft(t *testing.T) {
+	t.Parallel()
+	s, c, _ := leaving(t)
+	change(t, s, claude, "my own skill")
+	s.Fetch = func(context.Context) (string, error) { return "", errors.New("no network") }
+	fails := func() {
+		t.Helper()
+		c.add(skippedNoticeInterval)
+		if err := s.Sync(t.Context()); err == nil {
+			t.Fatal("a failed fetch succeeded")
+		}
+	}
+	fails()
+	tells(t, s, claude)
+	fails()
+	tells(t, s)
+}
+
+// Until a sync read the page, the stamp knows no file as the CLI's own, so
+// nothing can be said of whose a file is.
+func TestNothingIsToldBeforeASyncReadThePage(t *testing.T) {
+	t.Parallel()
+	s, c := syncing(t)
+	change(t, s, claude, "my own skill")
+	page := s.Fetch
+	s.Fetch = func(context.Context) (string, error) { return "", errors.New("no network") }
+	if err := s.Sync(t.Context()); err == nil {
+		t.Fatal("a failed fetch succeeded")
+	}
+	tells(t, s)
+	s.Fetch = page
+	c.add(syncInterval)
+	if err := s.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tells(t, s, claude)
+}
+
+// A sync writes a file before the stamp that makes the file its own, both
+// under the lock on the skill files. A look in between sees a file the
+// stamp does not know, and must not tell of it as someone else's.
+func TestAFileASyncIsWritingIsNotSomeoneElses(t *testing.T) {
+	t.Parallel()
+	doc := Document("the new page")
+	t.Run("while it writes", func(t *testing.T) {
+		t.Parallel()
+		s, _, _ := leaving(t)
+		release, err := filelock.Acquire(filepath.Join(s.Dir, filesLock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		change(t, s, claude, doc)
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		if got := s.SkippedNotice(ctx); len(got) != 0 {
+			t.Fatalf("told of the CLI's own file: %v", got)
+		}
+	})
+	t.Run("when it ends meanwhile", func(t *testing.T) {
+		t.Parallel()
+		s, c, _ := leaving(t)
+		change(t, s, claude, doc)
+		looks := 0
+		s.Now = func() time.Time {
+			if looks++; looks == 1 { // the first look has read the old stamp: the sync ends
+				st := s.readStamp()
+				st.Files[ownKey(claude, filepath.Base(skillFile))] = hashOf([]byte(doc))
+				if err := s.writeStamp(st); err != nil {
+					t.Error(err)
+				}
+			}
+			return c.now
+		}
+		if got := s.SkippedNotice(t.Context()); len(got) != 0 {
+			t.Fatalf("told of the CLI's own file: %v", got)
+		}
+		if looks != 2 {
+			t.Fatalf("%d looks, want one more under the lock", looks)
+		}
+	})
+}
+
 func TestSyncRefusesAPageThatIsNotPlainText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, page string }{
@@ -420,7 +682,7 @@ func TestSyncRefusesAPageThatIsNotPlainText(t *testing.T) {
 				t.Fatal("a refused page was written")
 			}
 			st := s.readStamp()
-			if !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
+			if !st.Tried.Equal(c.now) {
 				t.Fatalf("stamp after a refused page: %+v", st)
 			}
 			if s.ClaimSync() {
@@ -452,7 +714,7 @@ func TestAWriteThatFailsDoesNotLoseOtherAgents(t *testing.T) {
 		t.Fatal("a failed write succeeded")
 	}
 	st := s.readStamp()
-	if !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
+	if !st.Tried.Equal(c.now) {
 		t.Fatalf("stamp after a failed write: %+v", st)
 	}
 	if got := s.Notice(); !reflect.DeepEqual(got, []string{"jcode"}) {
@@ -610,7 +872,7 @@ func TestAnAPIWithNoFilesLeavesThePageAlone(t *testing.T) {
 		t.Fatalf("the skill folder holds %v, %v: want SKILL.md alone", entries, err)
 	}
 	st := s.readStamp()
-	if len(st.Files) != 1 || st.Files[".jcode/skills/onecli/SKILL.md"] == "" || !st.Synced.Equal(c.now) {
+	if len(st.Files) != 1 || st.Files[".jcode/skills/onecli/SKILL.md"] == "" {
 		t.Fatalf("stamp of a page with no files: %+v", st)
 	}
 }
@@ -724,10 +986,10 @@ func TestAFileThatFailsWritesNothing(t *testing.T) {
 				t.Fatal("part of the skill was written")
 			}
 			st := s.readStamp()
-			if !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
+			if !st.Tried.Equal(c.now) {
 				t.Fatalf("stamp: %+v", st)
 			}
-			c.add(retryInterval)
+			c.add(syncInterval)
 			if !s.ClaimSync() {
 				t.Fatal("a failed sync was not due again after an hour")
 			}
@@ -969,7 +1231,7 @@ func TestAReadThatRunsOutOfTimeStillKeepsTheTry(t *testing.T) {
 	if err := s.sync(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("sync: %v, want the reads' time to run out", err)
 	}
-	if st := s.readStamp(); !st.Tried.Equal(c.now) || !st.Synced.IsZero() {
+	if st := s.readStamp(); !st.Tried.Equal(c.now) {
 		t.Fatalf("stamp after reads that ran out of time: %+v", st)
 	}
 }

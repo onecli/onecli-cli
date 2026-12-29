@@ -550,6 +550,22 @@ values are fixed, so they take the place of git settings a shell passes
 the same way: put such a setting in that `env`, or in a git config file.
 `disconnect` takes the rewrites out and puts the file's own count back.
 
+jcode takes any `GH_TOKEN` for a GitHub Copilot login: it would start on
+Copilot, and its first message would fail. So for jcode the placeholder is in
+a gh login folder of its own, `gh-config`, named by `GH_CONFIG_DIR`, and
+`GH_TOKEN` is empty. That is so in `onecli run -- jcode`, and in every shell
+that reads agent.env where jcode has its folder (`~/.jcode`, or the one
+`JCODE_HOME` names). There:
+
+- Your own gh aliases and settings do not apply.
+- A script that reads `GH_TOKEN` itself can use `GH_TOKEN=$(gh auth token)`.
+- Do not run `gh auth login`, `refresh`, `switch` or `logout`. gh keeps its
+  logins in the system's keyring, whatever its folder, so they can change
+  your own. With the placeholder in `GH_TOKEN`, gh refuses them.
+- `GH_TOKEN` keeps the placeholder when the shell has a `GITHUB_TOKEN`, which
+  gh would use in its place. Set yours before agent.env is read: gh uses one
+  that is set later, such as in `~/.zshrc`.
+
 ## Output
 
 At a terminal, answers are tables and short messages, with colour
@@ -649,8 +665,12 @@ load the `onecli` skill.
 
 The CLI overwrites a skill file only while it is byte for byte what the CLI
 last wrote there. A file someone else put there stays, also a OneCLI skill
-installed by hand, and so does one you changed. To get the CLI's again,
-delete the file.
+installed by hand, and so does one you changed. Such a file is never brought
+up to date, so a person at a terminal is told which agents have one, after a
+command or before `onecli run` starts an agent: the first time, and again
+when the skill changed and the file lacks that too, at most once a day. To
+get the CLI's again, delete the file. The next sync writes it, and
+`onecli run` does so before its agent starts.
 
 `connect` writes the session's proxy settings into Claude Code's
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.
@@ -689,12 +709,13 @@ While Claude Code's stand-in is in its settings, it is used in place of a
 login you make there later. To use your own login, run `onecli disconnect`
 first.
 
-It syncs once a day, and when the CLI's version or the API changes. A failed
-try is made again after an hour. After a command, a person at a terminal is
-told once which agents got the skill. In CI (`CI` set) nothing is synced.
-To stop it, run `onecli config set skill off`. `ONECLI_SKILL=auto|off` wins
-over the setting, and any other value turns it off. Files already written
-stay.
+It syncs once an hour, and when the CLI's version or the API changes: the
+skill changes with the API, not with the CLI, so an agent's copy stays close
+to what the gateway answers. A failed try is made again after an hour too.
+After a command, a person at a terminal is told once which agents got the
+skill. In CI (`CI` set) nothing is synced. To stop it, run
+`onecli config set skill off`. `ONECLI_SKILL=auto|off` wins over the
+setting, and any other value turns it off. Files already written stay.
 
 ## The gateway's certificates
 
