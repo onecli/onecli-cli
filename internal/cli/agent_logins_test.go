@@ -21,6 +21,12 @@ const sessionServicesRoute = "GET /v2/agent-sessions/me/services"
 // modelServices makes the held session's services the model keys of the
 // providers named, beside an app.
 func modelServices(h *harness, providers ...string) {
+	modelServicesAfter(h, func() {}, providers...)
+}
+
+// modelServicesAfter is modelServices with something that happens while the
+// API is asked for them.
+func modelServicesAfter(h *harness, meanwhile func(), providers ...string) {
 	data := []any{map[string]any{"id": "svc_1", "kind": "app", "name": "GitHub", "app": "github", "hosts": []string{"api.github.com"}}}
 	for _, p := range providers {
 		// "openai" is a ChatGPT sign-in, "openai-key" an OpenAI API key.
@@ -34,6 +40,7 @@ func modelServices(h *harness, providers ...string) {
 		data = append(data, map[string]any{"id": "svc_" + p, "kind": "llm_key", "name": p, "app": app, "hosts": []string{host}, "allows": []string{"read", "write"}})
 	}
 	h.api.on(sessionServicesRoute, session(func(w http.ResponseWriter, _ *http.Request) {
+		meanwhile()
 		writeJSON(w, 200, map[string]any{"data": data, "nextCursor": nil})
 	}))
 }
@@ -205,6 +212,11 @@ func TestConnectAndDisconnectLeaveAnAgentsOwnLogin(t *testing.T) {
 		"an Anthropic profile": func(t *testing.T, home string) {
 			put(t, filepath.Join(home, ".config", "anthropic", "configs", "default.json"), `{}`)
 		},
+		"a profiles folder that cannot be listed": func(t *testing.T, home string) {
+			// A file where the folder should be fails the listing for
+			// every user, root too.
+			put(t, filepath.Join(home, ".config", "anthropic", "configs"), "")
+		},
 		"a profile named in the environment": func(t *testing.T, _ string) { t.Setenv("ANTHROPIC_PROFILE", "work") },
 		"another config folder":              func(t *testing.T, home string) { t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "other")) },
 		"a cloud provider's login":           func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1") },
@@ -246,6 +258,37 @@ func TestConnectAndDisconnectLeaveAnAgentsOwnLogin(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A person can sign an agent in while connect asks the API what the session
+// holds. That login is theirs, and is kept.
+func TestConnectLeavesALoginMadeWhileItAskedTheAPI(t *testing.T) {
+	for name, login := range map[string]struct{ folder, file, content string }{
+		"Claude Code": {".claude", "settings.json", `{"env":{"ANTHROPIC_AUTH_TOKEN":"mine"}}`},
+		"jcode":       {".jcode", "openai-auth.json", `{"mine":true}`},
+		"Codex":       {".codex", "auth.json", `{"auth_mode":"apikey","OPENAI_API_KEY":"mine"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := agentHome(t, login.folder)
+			path := filepath.Join(home, login.folder, login.file)
+			h := newHarness(t)
+			modelServicesAfter(h, func() {
+				if err := os.WriteFile(path, []byte(login.content), 0o600); err != nil {
+					t.Error(err)
+				}
+			}, "anthropic", "openai-key")
+			h.ok("connect", "--from-env")
+			if given, ok := h.object()["agent_logins"]; ok {
+				t.Errorf("agent_logins = %v", given)
+			}
+			if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "mine") {
+				t.Errorf("%s = %q, %v", path, data, err)
+			}
+			if login.folder == ".jcode" && exists(filepath.Join(home, ".jcode", "auth.json")) {
+				t.Error("jcode was given a stand-in, which goes before the person's OpenAI login")
+			}
+		})
+	}
 }
 
 // jcode keeps every login in one file. Only the stand-in goes: a login of

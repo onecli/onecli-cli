@@ -207,7 +207,7 @@ func (o *disconnectOptions) runWithNoSession() error {
 	}
 	if o.DryRun {
 		return f.Printer().DryRun("Would remove the stand-in logins and proxy settings. No agent session is held here",
-			addAgentFiles(map[string]any{}, res.Detached, res.LoginsRemoved, res.LoginsLeft))
+			disconnectFiles{ProxySettings: res.Detached, Logins: res.LoginsRemoved, LoginsLeft: res.LoginsLeft})
 	}
 	if len(res.LoginsLeft) > 0 {
 		f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
@@ -215,15 +215,29 @@ func (o *disconnectOptions) runWithNoSession() error {
 	return f.Printer().Print(res, disconnectView)
 }
 
-// addAgentFiles adds to a dry run's payload the agents' files a disconnect
-// would change, and the ones it could not read.
-func addAgentFiles(payload map[string]any, proxy, logins, left []string) map[string]any {
-	for key, files := range map[string][]string{"proxy_settings": proxy, "agent_logins": logins, "agent_logins_left": left} {
-		if len(files) > 0 {
-			payload[key] = files
-		}
-	}
-	return payload
+// disconnectPreview is what a dry run shows of a place that holds a
+// session.
+type disconnectPreview struct {
+	AgentEnv  string `json:"agent_env"`
+	SessionID string `json:"session_id"`
+	// Request ends the session: not set when the server is not asked.
+	Request      *disconnectRequest `json:"request,omitempty"`
+	ShellSession string             `json:"shell_session,omitempty"`
+	disconnectFiles
+}
+
+// disconnectRequest is the call a disconnect would make.
+type disconnectRequest struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+// disconnectFiles are the agents' files a disconnect would change, and in
+// LoginsLeft the ones it could not read.
+type disconnectFiles struct {
+	ProxySettings []string `json:"proxy_settings,omitempty"`
+	Logins        []string `json:"agent_logins,omitempty"`
+	LoginsLeft    []string `json:"agent_logins_left,omitempty"`
 }
 
 func (o *disconnectOptions) run(ctx context.Context) error {
@@ -260,18 +274,18 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 	}
 
 	if o.DryRun {
-		payload := map[string]any{"agent_env": envPath, "session_id": sessionID}
+		preview := disconnectPreview{AgentEnv: envPath, SessionID: sessionID}
 		if !o.KeepRemote && token != "" {
-			payload["request"] = map[string]any{"method": "DELETE", "path": "/v2/agent-sessions/me"}
+			preview.Request = &disconnectRequest{Method: http.MethodDelete, Path: "/v2/agent-sessions/me"}
 			if shellToken != "" {
-				payload["shell_session"] = "ONECLI_AGENT_TOKEN in this shell is another session's token: that session would be ended too"
+				preview.ShellSession = "ONECLI_AGENT_TOKEN in this shell is another session's token: that session would be ended too"
 			}
 		}
 		if home, err := os.UserHomeDir(); err == nil {
-			logins, left := undoAgentLogins(home, f.Getenv, true)
-			addAgentFiles(payload, undoRunConfig(home, true), logins, left)
+			preview.ProxySettings = undoRunConfig(home, true)
+			preview.Logins, preview.LoginsLeft = undoAgentLogins(home, f.Getenv, true)
 		}
-		return f.Printer().DryRun("Would end this agent session and delete agent.env", payload)
+		return f.Printer().DryRun("Would end this agent session and delete agent.env", preview)
 	}
 
 	res := disconnectResult{SessionID: sessionID}

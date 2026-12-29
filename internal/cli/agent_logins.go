@@ -136,7 +136,9 @@ func giveAgentLogins(ctx context.Context, client *sessionapi.Client, token, home
 	var failed []string
 	for _, a := range agents {
 		hosts, held := keys[a.Provider]
-		if !held {
+		// Looked at again: a person may have signed the agent in while the
+		// API was asked.
+		if !held || !a.fits() {
 			continue
 		}
 		if err := a.give(hosts); err != nil {
@@ -188,16 +190,20 @@ func isDir(path string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// exists reports whether something is at path.
+// exists reports whether something is at path. A path that cannot be
+// looked at counts: a login may be there.
 func exists(path string) bool {
 	_, err := os.Stat(path)
-	return err == nil
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // holdsFile reports whether the folder dir holds a file whose name ends in
-// suffix.
+// suffix. A folder that cannot be listed counts, as in exists.
 func holdsFile(dir, suffix string) bool {
-	entries, _ := os.ReadDir(dir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
 	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.HasSuffix(e.Name(), suffix) })
 }
 
@@ -295,8 +301,7 @@ func anthropicConfigDir(home string, getenv func(string) string) string {
 // organization manages, an Anthropic profile (what a Console sign-in
 // without a key makes), its stored credentials, or the account its state
 // file names (where the credentials are in the system's keychain).
-// Settings or a state file that cannot be read count as a login: Claude
-// Code is then left as it is.
+// What cannot be read counts as a login: Claude Code is then left as it is.
 func claudeHasLogin(home string, getenv func(string) string) bool {
 	if slices.ContainsFunc(claudeLoginVars, func(name string) bool { return getenv(name) != "" }) ||
 		slices.ContainsFunc(claudeManagedSettings(), exists) ||
