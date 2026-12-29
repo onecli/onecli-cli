@@ -207,6 +207,16 @@ func holdsFile(dir, suffix string) bool {
 	return slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return strings.HasSuffix(e.Name(), suffix) })
 }
 
+// matchesIn reports whether the settings file at path matches setting. One
+// that cannot be read counts, as in exists.
+func matchesIn(path string, setting *regexp.Regexp) bool {
+	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return setting.Match(data)
+}
+
 // claudeLoginVars are the variables that give Claude Code a login, or
 // send it somewhere else for one: a key or a token, another API address, a
 // cloud provider's own sign-in, an Anthropic profile or federation, or
@@ -370,10 +380,25 @@ func jcodeDir(home string, getenv func(string) string) string {
 	return cmp.Or(getenv("JCODE_HOME"), filepath.Join(home, ".jcode"))
 }
 
+// jcodeLoginVars are the variables that give jcode a login. GH_TOKEN and
+// GITHUB_TOKEN do too, and are not here: the first is gh's placeholder, and
+// jcode reads the second after it.
+var jcodeLoginVars = []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "COPILOT_GITHUB_TOKEN"}
+
+// jcodeTrustedLoginRE is the setting where jcode notes each login it was let
+// to use outside its own folder: another app's, or the GitHub Copilot one it
+// made itself.
+var jcodeTrustedLoginRE = regexp.MustCompile(`(?m)^[ \t]*trusted_external_source(s|_paths)[ \t]*=[ \t]*\[\s*[^\]\s]`)
+
 // jcodeHasLogin reports whether jcode has a login of its own beside or in
-// its auth.json at path: of another provider, or a key. jcode takes a
-// Claude login before each of those, so a stand-in would replace it.
+// its auth.json at path: of another provider, a key, or one it was let to
+// use. jcode takes a Claude login before each of those, so a stand-in would
+// replace it.
 func jcodeHasLogin(path string, getenv func(string) string) bool {
+	if slices.ContainsFunc(jcodeLoginVars, func(name string) bool { return getenv(name) != "" }) ||
+		matchesIn(filepath.Join(filepath.Dir(path), "config.toml"), jcodeTrustedLoginRE) {
+		return true
+	}
 	for _, name := range []string{"openai-auth.json", "gemini_oauth.json", "antigravity_oauth.json"} {
 		if exists(filepath.Join(filepath.Dir(path), name)) {
 			return true
@@ -386,7 +411,7 @@ func jcodeHasLogin(path string, getenv func(string) string) bool {
 	} else if dir, err := os.UserConfigDir(); err == nil {
 		keys = filepath.Join(dir, "jcode")
 	}
-	if getenv("ANTHROPIC_API_KEY") != "" || getenv("OPENAI_API_KEY") != "" || holdsFile(keys, ".env") {
+	if holdsFile(keys, ".env") {
 		return true
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder
@@ -478,7 +503,7 @@ var codexOtherStoreRE = regexp.MustCompile(`(?m)^[ \t]*cli_auth_credentials_stor
 // does a setting that keeps logins in the system's keychain, where they
 // cannot be seen from here.
 func codexHasLogin(path string) bool {
-	if config, err := os.ReadFile(filepath.Join(filepath.Dir(path), "config.toml")); err == nil && codexOtherStoreRE.Match(config) {
+	if matchesIn(filepath.Join(filepath.Dir(path), "config.toml"), codexOtherStoreRE) {
 		return true
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // a fixed file under the home folder

@@ -64,7 +64,7 @@ func agentHome(t *testing.T, agents ...string) (home string) {
 	}
 	t.Setenv(sessionenv.TokenVar, testToken)
 	// Each agent in its folder under home, and no login in the shell.
-	for _, name := range []string{"JCODE_HOME", "CODEX_HOME", "ANTHROPIC_CONFIG_DIR", "OPENAI_API_KEY"} {
+	for _, name := range append([]string{"JCODE_HOME", "CODEX_HOME", "ANTHROPIC_CONFIG_DIR"}, jcodeLoginVars...) {
 		t.Setenv(name, "")
 	}
 	managed := claudeManagedSettings

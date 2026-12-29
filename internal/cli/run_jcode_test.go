@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 )
@@ -108,33 +107,6 @@ func TestRunJcodeKeepsWhatIsThere(t *testing.T) {
 	}
 }
 
-// A placeholder of an older version names no plan, so jcode puts GitHub
-// Copilot before it: a run replaces it. One with the person's own login
-// beside it stays as it is.
-func TestRunJcodeReplacesAnOlderPlaceholder(t *testing.T) {
-	const older = `{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000}`
-	const both = `{"anthropic_accounts":[` + older + `,{"label":"me","access":"a","refresh":"r","expires":1}]}`
-	stub, err := jcodeAuthStub()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, c := range map[string]struct{ held, want string }{
-		"alone":              {`{"anthropic_accounts":[` + older + `],"active_anthropic_account":"onecli"}`, string(stub)},
-		"beside a login":     {both, both},
-		"of this version":    {string(stub), string(stub)},
-		"with jcode's words": {strings.Replace(string(stub), `"label"`, `"email":"ada@example.com","label"`, 1), strings.Replace(string(stub), `"label"`, `"email":"ada@example.com","label"`, 1)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(jcodeSession(t), ".jcode", "auth.json")
-			put(t, path, c.held)
-			runAs(t, newHarness(t), "jcode")
-			if got := readFile(t, path); got != c.want {
-				t.Errorf("auth.json = %s\nwant       %s", got, c.want)
-			}
-		})
-	}
-}
-
 // jcode takes a Claude login before one of another provider: with a login
 // of the person's own of any kind it gets no placeholder.
 func TestJcodeWithAnotherProvidersLoginGetsNoPlaceholder(t *testing.T) {
@@ -148,7 +120,15 @@ func TestJcodeWithAnotherProvidersLoginGetsNoPlaceholder(t *testing.T) {
 			}
 			put(t, filepath.Join(dir, "jcode", "openrouter.env"), "OPENROUTER_API_KEY=mine\n")
 		},
-		"a key in the environment": func(t *testing.T, _ string) { t.Setenv("OPENAI_API_KEY", "mine") },
+		"a key in the environment":           func(t *testing.T, _ string) { t.Setenv("OPENAI_API_KEY", "mine") },
+		"a Copilot token in the environment": func(t *testing.T, _ string) { t.Setenv("COPILOT_GITHUB_TOKEN", "mine") },
+		"a Copilot login it made": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".jcode", "config.toml"),
+				"[auth]\ntrusted_external_source_paths = [\n    \"copilot_hosts_json|/home/ada/.config/github-copilot/hosts.json\",\n]\n")
+		},
+		"another app's login it was let to use": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".jcode", "config.toml"), "[auth]\ntrusted_external_sources = [\"opencode_auth_json\"]\n")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := agentHome(t, ".jcode")
@@ -166,6 +146,30 @@ func TestJcodeWithAnotherProvidersLoginGetsNoPlaceholder(t *testing.T) {
 				t.Errorf("jcode got a placeholder Claude login (%v)", err)
 			}
 		})
+	}
+}
+
+// jcode writes the lists of the logins it was let to use also when they are
+// empty: that is no login. A config that cannot be read may name one.
+func TestJcodeSettingsThatNameALogin(t *testing.T) {
+	dir := t.TempDir()
+	for text, want := range map[string]bool{
+		"[auth]\ntrusted_external_sources = []\ntrusted_external_source_paths = [\n]\n": false,
+		"# trusted_external_sources = [\"pi_auth_json\"]\n":                             false,
+		"[auth]\ntrusted_external_sources = [\"pi_auth_json\"]\n":                       true,
+		"[auth]\ntrusted_external_source_paths = [\n  \"a|/b\",\n]\n":                   true,
+	} {
+		path := filepath.Join(dir, "config.toml")
+		put(t, path, text)
+		if got := matchesIn(path, jcodeTrustedLoginRE); got != want {
+			t.Errorf("%q names a login: %v, want %v", text, got, want)
+		}
+	}
+	if !matchesIn(dir, jcodeTrustedLoginRE) {
+		t.Error("a config that cannot be read does not count")
+	}
+	if matchesIn(filepath.Join(dir, "none"), jcodeTrustedLoginRE) {
+		t.Error("a config that is not there counts")
 	}
 }
 

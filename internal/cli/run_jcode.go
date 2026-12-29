@@ -34,9 +34,9 @@ const jcodeStandInToken = "sk-ant-oat01-" + gatewayManagedToken
 // starts with no login of its own. It expires in 2100 and has no refresh
 // token, so jcode never refreshes it and never calls Anthropic's token
 // endpoint; the gateway puts the vault's credential on every call. It names
-// the plan jcode puts first. With none, jcode ranks it level with GitHub
-// Copilot, takes the GH_TOKEN placeholder for a Copilot login, starts with
-// that one and stops when GitHub refuses it.
+// the plan jcode puts first. With none, jcode puts GitHub Copilot before it,
+// and takes gh's placeholder for a Copilot login where that is still in
+// GH_TOKEN (see withGHConfig): it would start on Copilot and stop.
 func jcodeAuthStub() ([]byte, error) {
 	const label = "onecli"
 	return json.Marshal(jcodeAuthFile{
@@ -80,30 +80,17 @@ func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
 
 // createJcodeAuthStub writes the placeholder login as auth.json in dir,
 // jcode's folder, and reports whether it wrote it. A file that is there is
-// left as it is, but one that holds only the placeholder of an older
-// version, which names no plan: that one is replaced.
+// left as it is.
 func createJcodeAuthStub(dir string) (bool, error) {
 	content, err := jcodeAuthStub()
 	if err != nil {
 		return false, err
 	}
-	path := filepath.Join(dir, "auth.json")
-	if err := writeNewFile(path, content); !errors.Is(err, fs.ErrExist) {
-		return err == nil, err
+	err = writeNewFile(filepath.Join(dir, "auth.json"), content)
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false, err
-	}
-	rest, found, err := jcodeWithoutStandIn(data)
-	if err != nil || !found || rest != nil {
-		return false, err
-	}
-	var held jcodeAuthFile
-	if err := json.Unmarshal(data, &held); err != nil || held.AnthropicAccounts[0].Plan != "" {
-		return false, err
-	}
-	return true, replaceLogin(path, content)
+	return err == nil, err
 }
 
 // writeNewFile publishes data at path with mode 0600, and fails with
