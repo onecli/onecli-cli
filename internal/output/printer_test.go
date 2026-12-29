@@ -108,6 +108,33 @@ func TestFieldsOnAnObjectAndAScalar(t *testing.T) {
 	}
 }
 
+// A link keeps its & in all the JSON a command writes: an agent may copy
+// it out of the text as it stands, and \u0026 is not part of a link.
+func TestJSONKeepsALinkAsItIs(t *testing.T) {
+	const link = "https://app.example.com/v/v1?add=gmail&session=s1"
+	for _, tt := range []struct {
+		name   string
+		mode   Mode
+		fields []string
+		tty    bool
+	}{
+		{"to a pipe", ModeAuto, nil, false},
+		{"--json at a terminal", ModeJSON, nil, true},
+		{"--fields", ModeAuto, []string{"name"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p, out, errBuf := printer(tt.mode, tt.fields, tt.tty, tt.tty)
+			if err := p.Print(row{Name: link}, nil); err != nil {
+				t.Fatal(err)
+			}
+			p.Error("NOT_FOUND", "gone", link)
+			if !strings.Contains(out.String(), link) || !strings.Contains(errBuf.String(), link) {
+				t.Errorf("the link changed:\nstdout %s\nstderr %s", out, errBuf)
+			}
+		})
+	}
+}
+
 // Errors: a person reads the message and the next step; a program reads
 // one JSON object.
 func TestErrorShapes(t *testing.T) {
