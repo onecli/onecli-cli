@@ -129,7 +129,7 @@ func claudeSettingsPath() string {
 		return ""
 	}
 	dir := filepath.Join(home, ".claude")
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+	if !isDir(dir) {
 		return ""
 	}
 	return filepath.Join(dir, "settings.json")
