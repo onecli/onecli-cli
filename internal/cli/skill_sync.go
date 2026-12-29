@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/config"
+	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/skill"
 	"github.com/spf13/cobra"
@@ -52,8 +54,10 @@ func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
 		agents = append(agents, skill.Agent{Name: a.spec.agentName, Dir: a.spec.syncedSkillsDir(), Found: a.spec.ownDir})
 	}
 	// ~/.onecli is there for every person who runs onecli, so the skill of
-	// other agents is kept only once a run made it.
-	if _, err := os.Stat(skill.Path(home, otherAgents.Dir)); err == nil {
+	// other agents is kept only once a run made its folder. The folder
+	// decides, not the skill file: a person who deletes the file to hand it
+	// back (see noticeSkippedSkill) gets it again, as for any agent.
+	if _, err := os.Stat(filepath.Dir(skill.Path(home, otherAgents.Dir))); err == nil {
 		agents = append(agents, otherAgents)
 	}
 	api := sessionapi.New(apiHost)
@@ -106,7 +110,7 @@ func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 		return
 	}
 	if tell {
-		f.noticeSkill(s)
+		f.noticeSkill(cmd.Context(), s)
 	}
 	if s.ClaimSync() && f.StartDetached(skillSyncArg, s.APIHost) != nil {
 		s.ReleaseSync()
@@ -115,18 +119,38 @@ func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 
 // noticeSkill tells a person at the terminal, after a command's answer,
 // which agents the background sync wrote the skill for, once (see
-// skill.Syncer.Notice).
-func (f *Factory) noticeSkill(s *skill.Syncer) {
+// skill.Syncer.Notice), and which it left with a skill of their own (see
+// noticeSkippedSkill).
+func (f *Factory) noticeSkill(ctx context.Context, s *skill.Syncer) {
 	if !f.personWatches() {
 		return
 	}
-	agents := s.Notice()
+	if agents := s.Notice(); len(agents) > 0 {
+		f.Printer().Warn("onecli wrote its skill for " + strings.Join(agents, ", ") +
+			", so the agent knows how to use onecli: to stop that, run 'onecli config set skill off'")
+		s.Noticed()
+	}
+	noticeSkippedSkill(ctx, f.Printer(), s)
+}
+
+// noticeSkippedSkill tells a person, who the caller knows is watching,
+// which agents have a OneCLI skill the sync leaves as it is, and how to
+// hand it back (see skill.Syncer.SkippedNotice). Such a file is never
+// brought up to date, and nothing in it says so: an agent follows it as
+// it stands, however old.
+func noticeSkippedSkill(ctx context.Context, out *output.Printer, s *skill.Syncer) {
+	agents := s.SkippedNotice(ctx)
 	if len(agents) == 0 {
 		return
 	}
-	f.Printer().Warn("onecli wrote its skill for " + strings.Join(agents, ", ") +
-		", so the agent knows how to use onecli: to stop that, run 'onecli config set skill off'")
-	s.Noticed()
+	names, paths := make([]string, len(agents)), make([]string, len(agents))
+	for i, a := range agents {
+		names[i], paths[i] = a.Name, skill.Path(s.Home, a.Dir)
+	}
+	out.Warn("onecli does not update the OneCLI skill of " + strings.Join(names, ", ") +
+		": onecli did not write what is there now, so an agent may follow an old skill. Delete it, and onecli writes the current one within the hour: " +
+		strings.Join(paths, ", "))
+	s.SkippedNoticed(agents)
 }
 
 // runSkillSync is the background sync this binary runs as

@@ -204,20 +204,25 @@ func TestSkillNoticeTellsAPersonOnceAndOnlyOnStderr(t *testing.T) {
 	}
 }
 
+// notWatched are the runs that tell no notice: no person watches them, the
+// skill is off, or the command failed. A notice they do not tell is not
+// used up either.
+var notWatched = []struct {
+	name string
+	args []string
+	env  map[string]string
+	tty  bool
+}{
+	{"no terminal", []string{"version"}, nil, false},
+	{"JSON asked for", []string{"version", "--json"}, nil, true},
+	{"an agent runs it", []string{"version"}, map[string]string{"JCODE_SESSION_ID": "session_a_1"}, true},
+	{"in CI", []string{"version"}, map[string]string{"CI": "true"}, true},
+	{"off", []string{"version"}, map[string]string{skill.ModeVar: "off"}, true},
+	{"the command failed", []string{"vaults", "get", "nope"}, nil, true},
+}
+
 func TestSkillNoticeOnlyForAPersonWatching(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		args []string
-		env  map[string]string
-		tty  bool
-	}{
-		{"no terminal", []string{"version"}, nil, false},
-		{"JSON asked for", []string{"version", "--json"}, nil, true},
-		{"an agent runs it", []string{"version"}, map[string]string{"JCODE_SESSION_ID": "session_a_1"}, true},
-		{"in CI", []string{"version"}, map[string]string{"CI": "true"}, true},
-		{"off", []string{"version"}, map[string]string{skill.ModeVar: "off"}, true},
-		{"the command failed", []string{"vaults", "get", "nope"}, nil, true},
-	} {
+	for _, tc := range notWatched {
 		t.Run(tc.name, func(t *testing.T) {
 			h := skillNoticeAfterSync(t)
 			for k, v := range tc.env {
@@ -226,6 +231,68 @@ func TestSkillNoticeOnlyForAPersonWatching(t *testing.T) {
 			h.inTTY, h.outTTY, h.errTTY = tc.tty, tc.tty, tc.tty
 			h.run(tc.args...)
 			if strings.Contains(h.stderr.String(), "wrote its skill") || len(h.syncer.Notice()) == 0 {
+				t.Fatalf("a notice not meant for this run was shown or lost: %q", h.stderr)
+			}
+		})
+	}
+}
+
+// skillChangedByHand is skillNoticeAfterSync with its notice told, then
+// Claude Code's skill changed by hand, and no sync since. It returns the
+// file's path.
+func skillChangedByHand(t *testing.T) (*harness, string) {
+	t.Helper()
+	h := skillNoticeAfterSync(t)
+	h.syncer.Noticed()
+	path := skill.Path(h.syncer.Home, ".claude")
+	write(t, path, "my own skill")
+	return h, path
+}
+
+// A skill file that is not the one onecli wrote is never brought up to
+// date, and nothing in it says so: an agent follows it as it stands. A
+// person is told which agents have one and how to hand the file back, at
+// the first command after the change.
+func TestAPersonIsToldOfASkillOnecliDoesNotUpdate(t *testing.T) {
+	h, path := skillChangedByHand(t)
+	h.ok("version")
+	got := h.stderr.String()
+	for _, want := range []string{
+		"onecli does not update the OneCLI skill of Claude Code: onecli did not write what is there now",
+		"so an agent may follow an old skill",
+		"Delete it, and onecli writes the current one within the hour: " + path,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("stderr %q, want %q", got, want)
+		}
+	}
+	// One line. Its first words end the list of agents at Claude Code:
+	// jcode, whose file is the CLI's own, is not named.
+	if strings.Count(got, "\n") != 1 {
+		t.Fatalf("stderr %q, want one line", got)
+	}
+	if strings.Contains(h.stdout.String(), "skill") {
+		t.Fatalf("the notice went to stdout: %q", h.stdout)
+	}
+	h.ok("version")
+	if strings.Contains(h.stderr.String(), "skill") {
+		t.Fatalf("told again at once, with nothing new: %q", h.stderr)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "my own skill" {
+		t.Fatalf("the file that was left changed: %q, %v", data, err)
+	}
+}
+
+func TestASkillOnecliDoesNotUpdateIsToldOnlyToAPersonWatching(t *testing.T) {
+	for _, tc := range notWatched {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := skillChangedByHand(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			h.inTTY, h.outTTY, h.errTTY = tc.tty, tc.tty, tc.tty
+			h.run(tc.args...)
+			if strings.Contains(h.stderr.String(), "does not update") || len(h.syncer.SkippedNotice(t.Context())) == 0 {
 				t.Fatalf("a notice not meant for this run was shown or lost: %q", h.stderr)
 			}
 		})
@@ -318,7 +385,8 @@ func TestARunSyncsTheSkillItselfBeforeItBecomesTheAgent(t *testing.T) {
 }
 
 // The skill a run put under ~/.onecli for an agent this CLI does not know
-// is kept new by the sync too. ~/.onecli alone, which every person who
+// is kept new by the sync too, and written again once it is deleted, as
+// the notice of a changed one says. ~/.onecli alone, which every person who
 // runs onecli has, gets none.
 func TestTheSkillOfOtherAgentsIsKeptOnceARunMadeIt(t *testing.T) {
 	home, _ := sessionHome(t)
@@ -334,17 +402,23 @@ func TestTheSkillOfOtherAgentsIsKeptOnceARunMadeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s = h.skills()
-	if !slices.Contains(s.Agents, otherAgents) {
-		t.Fatalf("the sync does not keep the skill a run made: %v", s.Agents)
+	path := skill.Path(home, otherAgents.Dir)
+	syncs := func(page string) {
+		t.Helper()
+		s := h.skills()
+		s.Fetch = func(context.Context) (string, error) { return page, nil }
+		if err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != skill.Document(page) {
+			t.Fatalf("the sync did not write the skill a run made: %q", data)
+		}
 	}
-	s.Fetch = func(context.Context) (string, error) { return "# a newer page\n", nil }
-	if err := s.Sync(t.Context()); err != nil {
+	syncs("# a newer page\n")
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(skill.Path(home, otherAgents.Dir)); string(data) != skill.Document("# a newer page\n") {
-		t.Fatalf("the sync did not keep it new: %q", data)
-	}
+	syncs("# a newer page\n")
 }
 
 func TestSkillSyncRefusesAnAPIURLThatCouldCarryACredential(t *testing.T) {
