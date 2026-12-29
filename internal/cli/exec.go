@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -44,11 +45,22 @@ type execOptions struct {
 	// binary is the program Args names, and cmd the command that starts it.
 	binary string
 	cmd    *exec.Cmd
+	// says is what the command's calls tell the gateway: the service of
+	// --service-id, and this run and its command line (commandName).
+	says sessionenv.ProxyName
 
-	// held reads the calls the gateway holds for the command's session,
-	// for the notice while it runs (see holdWatch). Each way of running
+	// waitVault is the vault the `onecli approvals wait` of the notice
+	// names, so that it reaches the command's session: with a sign-in the
+	// person's own --vault, else the id of the vault that was picked. ""
+	// where the session is not a sign-in's: the wait finds it as exec did.
+	waitVault string
+	// held reads the calls of the command's session that wait for
+	// approval, for the notice on its stderr (see holdWatch). Each way of running
 	// sets its own. nil watches nothing.
 	held heldAsk
+	// seen is what this process's forwarder saw of the command's calls.
+	// nil where the command reaches the gateway without one.
+	seen *callsSeen
 }
 
 func newExecCmd(f *Factory) *cobra.Command {
@@ -83,10 +95,75 @@ refuses it), exec sends each call to the gateway's address instead, by
 itself: the command trusts a certificate made for this run only, removed
 when it ends. HTTP/1.1 only, no WebSockets. --dry-run says which way.
 
-While the command runs, onecli says on stderr each call the gateway holds
-for your person's approval, with the page where they answer. On their own
-computer it opens that page in the browser too. 'onecli config set browser
-off' (or ONECLI_BROWSER=off) stops the opening: the link is still printed.
+A call that needs your person's approval is answered at once with 403
+approval_pending: nothing was sent, and OneCLI kept the call. Then:
+
+  1. Run the command with 'onecli exec -- <command>'.
+  2. It stops with approval_pending and a link. Give your person the
+     link. They approve the call, or the whole command.
+  3. When they approved, run the same command again. If it stops again,
+     repeat.
+
+One approval of a command covers one run of it: its calls to that service
+go through without asking. Approved on a read, it covers reads only: the
+first change asks again. 15 minutes at most. Another run, or another
+command, asks again. Approved on a read, only that command's waiting
+reads end: a waiting change of the same command stays waiting for its own
+answer. A read is a request that only reads: a GET or HEAD, or git's
+clone or fetch. A GET that runs code or changes data, as a few services
+have, is not one.
+
+For a command that makes several calls, ask your person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave you its answer: a new approval, and approving it does
+the write a second time.
+
+For this, onecli tells the gateway the command line with each call of the
+command, and your person sees it on the approve page. Values that look
+like credentials are shown as ***. A command line longer than 512 bytes
+is not told: each of its calls is approved by itself.
+'onecli approvals --help' lists every tool for a call that waits,
+and every state of a call.
+
+When the command ended, onecli says on stderr each kept call of this
+session that waits, with the 'onecli approvals wait <id>' that gets its
+answer, and the page where they answer.
+
+It looks after a command that exits non-zero. Where exec sends the calls
+to the gateway's address it reads every answer itself, so there it looks
+after an answer that said a call waits, whatever the exit code, and not
+otherwise. Anywhere else a command that exits 0 costs no call: if a
+service answered 403 approval_pending and the command still exited 0,
+'onecli approvals' lists what waits.
+
+A command that still runs after 1.5 seconds is watched as it runs too:
+onecli looks every few seconds and says each call of this session that
+waits and was not said yet. That may be a call an earlier command left
+waiting. Each line names its call, and the command to run again is the
+one that call came from.
+
+A call that cannot be kept (a body over 1 MiB, git, a model provider)
+stops the same way, with approval_pending and the link, and so does any
+call while your organization's kept calls are at their size limit.
+Nothing of it is stored, so your person can only approve the whole
+command or deny. When they approved, run the same command again. A read
+whose answer is over 1 MiB: ask your person to approve the command. A
+clone or fetch is covered whole by one approval of its command.
+
+Such a call waits on its open connection instead only when there is no
+command to approve (a command line over 512 bytes), when it was sent with
+the header X-OneCLI-Keep: false, for Postgres, and for a request whose
+answer carries a secret (GitHub's secret scanning alerts): only that one
+call can be approved, not its command. While the command runs,
+onecli says on stderr each call the gateway holds. Your person
+answers it while it waits, for up to 3 minutes. If nobody answers it
+fails with 403 manual_approval_denied, reason "expired", and the answer
+carries url, the approve link. Tell your person and give them the link
+first, and run the command again when they are ready. For a call sent
+with the header, they can approve the whole command on that page.
+
+onecli prints the link of the page where your person answers. It opens
+nothing: give the link to your person.
 
 onecli exec ends with the command's own exit code.`,
 		Example: `  onecli exec -- curl https://api.github.com/user
@@ -172,15 +249,15 @@ func (f *Factory) fetchCA(ctx context.Context, client *sessionapi.Client) ([]byt
 
 // heldRunConfig builds the gateway configuration from the session this
 // place holds, so run and exec build the child's environment with the
-// same code. proxyUser is the proxy user name the proxy URLs carry
-// (sessionenv.ProxyUser, or a service's for one command).
-func (f *Factory) heldRunConfig(ctx context.Context, client *sessionapi.Client, withCA bool, proxyUser string) (*api.GatewayConfig, error) {
+// same code. name is the proxy user name the proxy URLs carry: the zero
+// value, or what one command says of its calls.
+func (f *Factory) heldRunConfig(ctx context.Context, client *sessionapi.Client, withCA bool, name sessionenv.ProxyName) (*api.GatewayConfig, error) {
 	s, dir, err := f.heldSettings(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 	cfg := &api.GatewayConfig{Env: map[string]string{}}
-	for _, kv := range s.PairsAs(proxyUser) {
+	for _, kv := range s.PairsAs(name) {
 		if slices.Contains(caTrustKeys, kv[0]) || kv[0] == "PGSSLROOTCERT" {
 			// Set by buildChildEnv to the combined bundle, or not at all.
 			continue
@@ -335,17 +412,19 @@ func (o *execOptions) run(ctx context.Context) error {
 		return err
 	}
 	o.Args, o.binary, o.cmd = args, binary, cmd
+	o.says = commandName(o.ServiceID, args)
 	way, err := f.sessionWayFor(o.Vault)
 	if err != nil {
 		return err
 	}
-	switch way {
-	case waySignIn:
-		return o.runSession(ctx)
-	case wayRun:
+	if way == wayRun {
 		return o.runInsideRun(ctx)
 	}
-	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.proxyUser())
+	o.says = o.says.Inside(saidOutside(os.Environ()))
+	if way == waySignIn {
+		return o.runSession(ctx)
+	}
+	cfg, err := f.heldRunConfig(ctx, f.SessionAPI(), !o.NoCA && !o.DryRun, o.says)
 	if err != nil {
 		return err
 	}
@@ -365,7 +444,7 @@ func (o *execOptions) run(ctx context.Context) error {
 		return err
 	}
 	client, token := f.SessionAPI(), cfg.Env[sessionenv.TokenVar]
-	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, token) }
+	o.held = func(ctx context.Context) (sessionapi.Waiting, error) { return client.WaitingCalls(ctx, token) }
 	if callWay == localproxy.WayAddress {
 		srv := &localproxy.Server{Upstream: func(context.Context) (localproxy.Upstream, error) { return up, nil }}
 		// The command holds no token in the address form: its own onecli
@@ -410,8 +489,10 @@ func (o *execOptions) runSession(ctx context.Context) error {
 	if err := o.checkService(ctx, client, sess.Token); err != nil {
 		return err
 	}
+	// A vault picked at the prompt, by this folder's .onecli.json or by
+	// ONECLI_VAULT may not be the one a later command picks.
+	o.waitVault = cmp.Or(o.Vault, sess.VaultID)
 	o.held = signInHeldAsk(src, client)
-	src.proxyUser = o.proxyUser()
 	src.warn = f.Streams.Err
 	notices := &gatewayNotices{w: f.Streams.Err}
 	srv := &localproxy.Server{Upstream: src.Upstream, Refused: src.Refused, Accepted: src.Accepted,
@@ -429,10 +510,11 @@ func (o *execOptions) runSession(ctx context.Context) error {
 	}
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
-	srv.Password = password
+	srv.Password, srv.Users = password, sessionenv.IsProxyName
+	o.watchCalls(srv)
 	go func() { _ = srv.Serve(ln) }()
 
-	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
+	cfg := forwarderRunConfig(sess, localProxyURL(o.says, password, uint16(ln.Addr().(*net.TCPAddr).Port)), !o.NoCA)
 	caPath, err := o.caPath(cfg)
 	if err != nil {
 		return err
@@ -446,8 +528,9 @@ func (o *execOptions) runSession(ctx context.Context) error {
 
 // runInsideRun runs the command inside an `onecli run`: the environment
 // it was given already sends its calls through the run's forwarder, for
-// the run's session, so it starts as it is. --service-id changes only the
-// user name the command gives the forwarder, which passes it on.
+// the run's session, so it starts as it is. What the command's calls say
+// changes only the user name the command gives the forwarder, which
+// passes it on.
 func (o *execOptions) runInsideRun(ctx context.Context) error {
 	f := o.f
 	client, err := f.runSessionClient()
@@ -462,42 +545,58 @@ func (o *execOptions) runInsideRun(ctx context.Context) error {
 		return errRunEnded()
 	}
 	env := f.withoutKeys(os.Environ())
-	if o.ServiceID != "" {
-		if err := o.checkService(ctx, client, ""); err != nil {
-			return err
-		}
-		if env, err = serviceProxyEnv(env, o.ServiceID); err != nil {
-			return err
-		}
+	if err := o.checkService(ctx, client, ""); err != nil {
+		return err
+	}
+	// A proxy variable that is not the run's cannot carry the name. Only
+	// --service-id needs it to: the command runs without it otherwise.
+	if named, err := namedProxyEnv(env, o.says); err == nil {
+		env = named
+	} else if o.ServiceID != "" {
+		return err
 	}
 	// The run's forwarder adds the session's token, as for status and check.
 	// For this read it uses only the session it holds now, and never renews
 	// one: watching alone does not keep the run's session alive.
-	o.held = func(ctx context.Context) (sessionapi.Held, error) { return client.HeldCalls(ctx, "") }
+	o.held = func(ctx context.Context) (sessionapi.Waiting, error) { return client.WaitingCalls(ctx, "") }
 	return o.start(env)
+}
+
+// watchCalls makes srv, the forwarder the command's calls go through,
+// tell what it sees of them (callsSeen).
+func (o *execOptions) watchCalls(srv *localproxy.Server) {
+	o.seen = &callsSeen{}
+	o.seen.through(srv)
 }
 
 // signInHeldAsk reads the held calls of a sign-in's session with the
 // token the source holds at each ask. The watcher only looks: it never
 // starts a session and never moves one's end, so a command that makes no
-// calls is not kept a session because onecli watches it. With no fresh
+// calls is not kept a session because onecli watches it. With no live
 // session held the ask is skipped. The command's own calls renew the
 // session through the forwarder, and the next ask finds that token.
 func signInHeldAsk(src *sessionSource, client *sessionapi.Client) heldAsk {
-	return func(ctx context.Context) (sessionapi.Held, error) {
+	return func(ctx context.Context) (sessionapi.Waiting, error) {
 		sess, ok := src.held()
 		if !ok {
-			return sessionapi.Held{}, errHoldAskSkipped
+			return sessionapi.Waiting{}, errHoldAskSkipped
 		}
-		return client.HeldCalls(ctx, sess.Token)
+		return client.WaitingCalls(ctx, sess.Token)
 	}
 }
 
-// serviceProxyEnv is env with the forwarder's user name, in each proxy
-// variable, changed to the one that names service id. A proxy variable
-// that is not the forwarder's is refused: the service would not be named.
-func serviceProxyEnv(env []string, id string) ([]string, error) {
+// namedProxyEnv is env with the forwarder's user name, in each proxy
+// variable, changed to the one that says name. Inside a command that
+// already says something (an outer exec), the name says what it does
+// inside that one (sessionenv.ProxyName.Inside). A proxy variable that is
+// not the forwarder's is refused: the gateway would not be told. A name
+// that says nothing changes nothing: the settings keep the user name they
+// have, which is the one the forwarder takes.
+func namedProxyEnv(env []string, name sessionenv.ProxyName) ([]string, error) {
 	out := slices.Clone(env)
+	if name == (sessionenv.ProxyName{}) {
+		return out, nil
+	}
 	changed := false
 	for i, kv := range out {
 		k, v, _ := strings.Cut(kv, "=")
@@ -505,11 +604,16 @@ func serviceProxyEnv(env []string, id string) ([]string, error) {
 			continue
 		}
 		u, err := url.Parse(v)
-		if err != nil || u.User == nil || u.User.Username() != localproxy.Username || u.Hostname() != "127.0.0.1" {
+		var outer sessionenv.ProxyName
+		ours := err == nil && u.User != nil && u.Hostname() == "127.0.0.1"
+		if ours && u.User.Username() != localproxy.Username {
+			outer, ours = sessionenv.ParseProxyName(u.User.Username())
+		}
+		if !ours {
 			return nil, validationErr("--service-id needs the proxy settings onecli run made, and " + k + " is not one of them")
 		}
 		password, _ := u.User.Password()
-		u.User = url.UserPassword(sessionenv.ServiceProxyUser(id), password)
+		u.User = url.UserPassword(name.Inside(outer).String(), password)
 		out[i], changed = k+"="+u.String(), true
 	}
 	if !changed {
@@ -521,13 +625,35 @@ func serviceProxyEnv(env []string, id string) ([]string, error) {
 // actionSeeServices is where a service's id is read.
 const actionSeeServices = "see your services and their ids: onecli services"
 
-// proxyUser is the proxy user name the command's calls carry: the
-// service's when --service-id names one, else the plain one.
-func (o *execOptions) proxyUser() string {
-	if o.ServiceID == "" {
-		return sessionenv.ProxyUser
+// commandName is what the calls of one run of argv say: the service with
+// this id, "" for none, a new run id and the command line, with each value
+// that looks like a credential masked (sessionenv.MaskCredentials). A
+// command line a name cannot carry is left out with its run, and the
+// calls say the service alone.
+func commandName(serviceID string, argv []string) sessionenv.ProxyName {
+	name := sessionenv.ProxyName{ServiceID: serviceID}
+	if command := sessionenv.CommandLine(argv); sessionenv.ValidCommand(command) {
+		name.Run, name.Command = sessionenv.NewRunID(), command
 	}
-	return sessionenv.ServiceProxyUser(o.ServiceID)
+	return name
+}
+
+// saidOutside is what an onecli exec this command runs inside says of its
+// calls: the name in the proxy settings it made, which carry the session
+// token it gave the command, or name its forwarder on this machine when it
+// gave none. The zero value where there is none.
+func saidOutside(env []string) sessionenv.ProxyName {
+	u, err := url.Parse(envLookup(env, "HTTPS_PROXY"))
+	if err != nil || u.User == nil {
+		return sessionenv.ProxyName{}
+	}
+	password, _ := u.User.Password()
+	token := envLookup(env, sessionenv.TokenVar)
+	if token != password && (token != "" || u.Hostname() != "127.0.0.1") {
+		return sessionenv.ProxyName{}
+	}
+	name, _ := sessionenv.ParseProxyName(u.User.Username())
+	return name
 }
 
 // dryRunDetail is a dry run's detail with the command added, and the
@@ -603,9 +729,10 @@ func (o *execOptions) caPath(cfg *api.GatewayConfig) (string, error) {
 }
 
 // start runs the command with env and ends with its exit code. While it
-// runs, the calls the gateway holds for it are said on its stderr. The
-// watcher is told to stop the moment the command ends, and what the
-// command answered is never its to change.
+// runs, the calls of its session that wait for approval are said on its
+// stderr, and once more when it ended with a reason to think one was
+// refused: a kept call ends its command at once. What the command
+// answered is never the watcher's to change.
 func (o *execOptions) start(env []string) error {
 	cmd := o.cmd
 	if runtime.GOOS == "windows" {
@@ -627,9 +754,9 @@ func (o *execOptions) start(env []string) error {
 	ended, err := startChild(cmd)
 	if err == nil {
 		defer ended()
-		stop := o.f.watchHolds(o.held, cmd.Stderr)
+		watched := o.f.watchHolds(o.held, cmd.Stderr, o.waitVault, o.seen)
 		err = cmd.Wait()
-		stop()
+		watched(err != nil)
 	}
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -692,23 +819,16 @@ func (o *execOptions) runAddressForm(srv *localproxy.Server, sess sessionstore.S
 	}
 	defer func() { _ = ln.Close() }()
 	password := rand.Text()
-	srv.Password = password
-	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, ServiceID: o.ServiceID}
-	calls, handle := srv.Local.(*sessionCalls)
-	if handle {
-		// A nested exec --service-id reaches this forwarder through the
-		// handle and names its service by the proxy user name, as with a
-		// run's forwarder: each of its requests carries that service.
-		srv.Users = sessionenv.IsServiceProxyUser
-		srv.Address.UserService = sessionenv.ServiceIDOf
-	}
+	srv.Password, srv.Users = password, sessionenv.IsProxyName
+	srv.Address = &localproxy.AddressForm{CA: ca, Proxy: http.ProxyFromEnvironment, Says: o.says}
+	o.watchCalls(srv)
 	go func() { _ = srv.Serve(ln) }()
 
-	cfg := forwarderRunConfig(sess, localProxyURL(password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
+	cfg := forwarderRunConfig(sess, localProxyURL(o.says, password, uint16(ln.Addr().(*net.TCPAddr).Port)), false)
 	if sess.VaultID == "" {
 		delete(cfg.Env, vaultEnvVar)
 	}
-	if handle {
+	if calls, ok := srv.Local.(*sessionCalls); ok {
 		cfg.Env[runSessionVar] = runHandle(uint16(ln.Addr().(*net.TCPAddr).Port), calls.secret)
 	}
 	f.Printer().Stderr(addressFormNote)

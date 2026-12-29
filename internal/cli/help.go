@@ -198,6 +198,18 @@ create' and 'onecli machines keys create').
 'onecli exec' and 'onecli run' end with the exit code of the command
 they ran.
 
+'onecli approvals wait' ends with 0 once it printed the answer of the
+call, 3 for a call this session does not have, and else with:
+
+  10   your person denied the call (APPROVAL_DENIED)
+  11   nobody answered in time (APPROVAL_EXPIRED)
+  12   the call was cancelled (APPROVAL_CANCELLED)
+  13   approved and sent, and no answer came back: it may have run
+       (APPROVAL_UNKNOWN)
+  14   the call still waits when --timeout passed (APPROVAL_PENDING)
+  15   your person approved the whole command. Nothing was sent
+       (APPROVAL_COMMAND_APPROVED)
+
 Error codes, the "code" of a JSON error:
 
   AUTH_REQUIRED           sign in ('onecli signup --computer agent' on your
@@ -225,6 +237,21 @@ Error codes, the "code" of a JSON error:
   RATE_LIMITED            too many calls: wait, then try again
   UNAVAILABLE             the server could not answer: try again later
   INTERRUPTED             stopped with Ctrl+C
+  APPROVAL_DENIED         'approvals wait': your person said no. Nothing was
+                          sent. Do not send the call again on your own
+  APPROVAL_EXPIRED        'approvals wait': nobody answered in 15 minutes.
+                          Nothing was sent
+  APPROVAL_CANCELLED      'approvals wait': the call was cancelled. Nothing
+                          was sent
+  APPROVAL_UNKNOWN        'approvals wait': the call was sent and no answer
+                          came back. Check whether it ran before sending it
+                          again
+  APPROVAL_PENDING        'approvals wait': still waiting when --timeout
+                          passed. Run it again: it sends nothing
+  APPROVAL_COMMAND_APPROVED
+                          'approvals wait': your person approved the whole
+                          command. Nothing was sent. Run the same command
+                          again
   ERROR                   anything else
 `,
 	"environment": `Environment variables
@@ -260,14 +287,12 @@ Error codes, the "code" of a JSON error:
   ONECLI_UPDATE              auto (default), notify or off: updates on their own
   ONECLI_SKILL               auto (default) or off: the OneCLI skill, kept in
                              the skills folder of each coding agent found here
-  ONECLI_BROWSER             auto (default) or off: 'onecli exec' opens the
-                             page where a held call is answered
   NO_COLOR                   any value: no color
-  CI                         any value: never ask, never update, write the
-                             skill or open a page on its own
+  CI                         any value: never ask, never update or write
+                             the skill on its own
 
-Settings saved with 'onecli config set' (api-host, browser, skill, update,
-vault) are read when the variable is not set.
+Settings saved with 'onecli config set' (api-host, skill, update, vault)
+are read when the variable is not set.
 
 A key in the environment (ONECLI_AUTH_KEY, ONECLI_API_KEY, or both) is the
 whole sign-in of that run: nothing 'onecli login' stored is used with it,

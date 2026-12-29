@@ -1,6 +1,7 @@
 package sessionapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/clientid"
@@ -259,28 +261,34 @@ func TestSkillFile(t *testing.T) {
 	}
 }
 
-// The calls the gateway holds for the session are read with its token.
-// Only what a line about a call needs is kept, and when the call began to
-// wait.
-func TestHeldCallsReadsTheCallsAndThePage(t *testing.T) {
+// The calls that wait for the session's person are read with its token:
+// what a line about each needs, when it began to wait and when it runs
+// out, whether OneCLI kept it, and whether only its command can be
+// approved.
+func TestWaitingCallsReadsTheCallsAndThePage(t *testing.T) {
 	c, calls := recorder(t, map[string]string{
 		"GET /v2/agent-sessions/me/approvals": `{"data":[{"id":"apr_1","method":"POST","host":"api.example.com",` +
-			`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:31:05Z"},` +
-			`{"id":"apr_2","method":"GET","host":"api.example.com","path":"/v1/items","createdAt":null,"expiresAt":null}],` +
+			`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:43:05Z","kept":true,"state":"sending"},` +
+			`{"id":"apr_2","method":"GET","host":"api.example.com","path":"/v1/items","createdAt":null,"expiresAt":null,` +
+			`"kept":false,"commandOnly":false,"state":"waiting"},` +
+			`{"id":"apr_3","method":"POST","host":"api.example.com","path":"/v1/upload","createdAt":"2026-12-17T14:28:05Z",` +
+			`"expiresAt":"2026-12-17T14:43:05Z","kept":true,"commandOnly":true,"state":"waiting"}],` +
 			`"nextCursor":null,"approveUrl":"https://app.example.com/approve/vlt_1/ses_1"}`,
 	})
-	got, err := c.HeldCalls(t.Context(), token)
+	got, err := c.WaitingCalls(t.Context(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// When each call began to wait is read as the API sent it. One that
-	// does not say reads as empty.
-	want := Held{Calls: []HeldCall{
-		{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds", CreatedAt: "2026-12-17T14:28:05Z"},
-		{ID: "apr_2", Method: "GET", Host: "api.example.com", Path: "/v1/items"},
+	// A time the API does not say reads as empty.
+	want := Waiting{Calls: []WaitingCall{
+		{ID: "apr_1", Method: "POST", Host: "api.example.com", Path: "/v1/refunds",
+			CreatedAt: "2026-12-17T14:28:05Z", ExpiresAt: "2026-12-17T14:43:05Z", Kept: true, State: StateSending},
+		{ID: "apr_2", Method: "GET", Host: "api.example.com", Path: "/v1/items", State: StateWaiting},
+		{ID: "apr_3", Method: "POST", Host: "api.example.com", Path: "/v1/upload",
+			CreatedAt: "2026-12-17T14:28:05Z", ExpiresAt: "2026-12-17T14:43:05Z", Kept: true, CommandOnly: true, State: StateWaiting},
 	}, ApproveURL: "https://app.example.com/approve/vlt_1/ses_1"}
-	if len(got.Calls) != 2 || got.Calls[0] != want.Calls[0] || got.Calls[1] != want.Calls[1] || got.ApproveURL != want.ApproveURL {
-		t.Fatalf("held = %+v, want %+v", got, want)
+	if !slices.Equal(got.Calls, want.Calls) || got.ApproveURL != want.ApproveURL {
+		t.Fatalf("waiting = %+v, want %+v", got, want)
 	}
 	if sent := (*calls)[0]; sent.method != "GET" || sent.path != "/v2/agent-sessions/me/approvals" ||
 		sent.auth != "Bearer "+token || sent.body != "" {
@@ -298,7 +306,7 @@ func TestHeldCallsErrorsCarryTheStatus(t *testing.T) {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"error":{"code":"` + code + `","message":"No.","details":[]}}`))
 		}))
-		got, err := New(srv.URL).HeldCalls(t.Context(), token)
+		got, err := New(srv.URL).WaitingCalls(t.Context(), token)
 		srv.Close()
 		e, ok := errors.AsType[*Error](err)
 		if !ok || e.StatusCode != status || e.Code != code {
@@ -306,6 +314,149 @@ func TestHeldCallsErrorsCarryTheStatus(t *testing.T) {
 		}
 		if len(got.Calls) != 0 || got.ApproveURL != "" {
 			t.Errorf("%d: held = %+v with an error", status, got)
+		}
+	}
+}
+
+// approvalAPI is a fake API of one approval: it answers every call with
+// status and body, and keeps the last request line it got.
+func approvalAPI(t *testing.T, status int, body string) (c *Client, sent *string) {
+	t.Helper()
+	sent = new(string)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		*sent = r.Method + " " + r.URL.RequestURI() + " " + r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL), sent
+}
+
+// One approval is read by its id, with the wait in whole seconds and never
+// more than the API takes. No wait sends no query.
+func TestApprovalSendsTheWait(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait time.Duration
+		want string
+	}{
+		{"no wait", 0, "/v2/agent-sessions/me/approvals/apr_1"},
+		{"under a second", 900 * time.Millisecond, "/v2/agent-sessions/me/approvals/apr_1"},
+		{"seconds", 7500 * time.Millisecond, "/v2/agent-sessions/me/approvals/apr_1?wait=7"},
+		{"more than the API takes", time.Hour, "/v2/agent-sessions/me/approvals/apr_1?wait=30"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, sent := approvalAPI(t, 200, `{"id":"apr_1","state":"waiting","answer":null}`)
+			got, err := c.Approval(t.Context(), token, "apr_1", tc.wait)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.ID != "apr_1" || got.State != StateWaiting || got.Answer != nil {
+				t.Errorf("approval = %+v", got)
+			}
+			if want := "GET " + tc.want + " Bearer " + token; *sent != want {
+				t.Errorf("sent %q, want %q", *sent, want)
+			}
+		})
+	}
+}
+
+// An id is one path segment, whatever it holds.
+func TestApprovalEscapesTheID(t *testing.T) {
+	c, sent := approvalAPI(t, 204, "")
+	if err := c.CancelApproval(t.Context(), token, "a/b?c"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "DELETE /v2/agent-sessions/me/approvals/a%2Fb%3Fc Bearer " + token; *sent != want {
+		t.Fatalf("sent %q, want %q", *sent, want)
+	}
+}
+
+// The answer of an answered call is read whole, and its body comes back
+// as the service sent it, text or not.
+func TestApprovalReadsTheAnswer(t *testing.T) {
+	c, _ := approvalAPI(t, 200, `{"id":"apr_1","state":"answered","method":"POST","host":"api.example.com",`+
+		`"path":"/v1/refunds","createdAt":"2026-12-17T14:28:05Z","expiresAt":"2026-12-17T14:45:00Z",`+
+		`"approveUrl":"https://app.example.com/approve/vlt_1/ses_1","answer":{"status":201,`+
+		`"headers":{"content-type":"application/octet-stream"},"body":"AAH/Cg==","bodyEncoding":"base64","bodyKept":true}}`)
+	got, err := c.Approval(t.Context(), token, "apr_1", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != StateAnswered || got.Method != "POST" || got.Host != "api.example.com" || got.Path != "/v1/refunds" ||
+		got.CreatedAt != "2026-12-17T14:28:05Z" || got.ExpiresAt != "2026-12-17T14:45:00Z" ||
+		got.ApproveURL != "https://app.example.com/approve/vlt_1/ses_1" || got.Answer == nil {
+		t.Fatalf("approval = %+v", got)
+	}
+	a := *got.Answer
+	if a.Status != 201 || a.Headers["content-type"] != "application/octet-stream" || !a.BodyKept {
+		t.Fatalf("answer = %+v", a)
+	}
+	if body, err := a.Bytes(); err != nil || !bytes.Equal(body, []byte{0, 1, 255, '\n'}) {
+		t.Fatalf("body = %v, %v", body, err)
+	}
+}
+
+func TestAnswerBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answer  Answer
+		want    string
+		wantErr bool
+	}{
+		{"text is the body as it is", Answer{Body: "{\"ok\":true}\n", BodyEncoding: "utf8"}, "{\"ok\":true}\n", false},
+		{"text that looks like base64 is not decoded", Answer{Body: "aGk=", BodyEncoding: "utf8"}, "aGk=", false},
+		{"base64 is decoded", Answer{Body: "aGk=", BodyEncoding: "base64"}, "hi", false},
+		{"an empty body", Answer{BodyEncoding: "base64"}, "", false},
+		{"base64 that is not", Answer{Body: "not base64!", BodyEncoding: "base64"}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.answer.Bytes()
+			if (err != nil) != tc.wantErr || string(got) != tc.want {
+				t.Fatalf("Bytes() = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// A read the API holds open is given the time it may take, and the
+// client's other calls keep their own.
+func TestPatientGivesACallTheWaitOnTop(t *testing.T) {
+	c := New("https://api.example.com")
+	if got, want := c.Patient().http.Timeout, c.http.Timeout+MaxWait; got != want {
+		t.Fatalf("a patient call may take %v, want %v", got, want)
+	}
+	if c.http.Timeout >= MaxWait+time.Second {
+		t.Fatalf("the client's own calls may take %v", c.http.Timeout)
+	}
+	if c.Patient().BaseURL() != c.BaseURL() {
+		t.Fatal("a patient client calls another API")
+	}
+}
+
+func TestSettled(t *testing.T) {
+	for state, want := range map[string]bool{
+		StateWaiting: false, StateSending: false,
+		StateAnswered: true, StateDenied: true, StateExpired: true, StateCancelled: true, StateUnknown: true,
+		StateCommandApproved: true,
+	} {
+		if Settled(state) != want {
+			t.Errorf("Settled(%q) = %v", state, !want)
+		}
+	}
+}
+
+// What the API refuses comes back with its status: no such call of this
+// session, and a cancel that came too late.
+func TestApprovalErrorsCarryTheStatus(t *testing.T) {
+	for status, code := range map[int]string{404: "not_found", 409: "conflict"} {
+		c, _ := approvalAPI(t, status, `{"error":{"code":"`+code+`","message":"No.","details":[]}}`)
+		_, readErr := c.Approval(t.Context(), token, "apr_1", 0)
+		for name, err := range map[string]error{"read": readErr, "cancel": c.CancelApproval(t.Context(), token, "apr_1")} {
+			if e, ok := errors.AsType[*Error](err); !ok || e.StatusCode != status || e.Code != code {
+				t.Errorf("%s, %d: err = %v, want an *Error with the status", name, status, err)
+			}
 		}
 	}
 }

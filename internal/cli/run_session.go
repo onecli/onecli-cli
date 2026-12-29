@@ -66,9 +66,15 @@ func (f *Factory) sessionChildEnv(cfg *api.GatewayConfig, caPath string) []strin
 	return env
 }
 
-// localProxyURL is the URL a command uses for the forwarder on port.
-func localProxyURL(password string, port uint16) string {
-	return "http://" + localproxy.Username + ":" + password + "@127.0.0.1:" + strconv.Itoa(int(port))
+// localProxyURL is the URL a command uses for the forwarder on port. Its
+// user name is what the command's calls say, or localproxy.Username when
+// they say nothing.
+func localProxyURL(says sessionenv.ProxyName, password string, port uint16) string {
+	user := localproxy.Username
+	if says != (sessionenv.ProxyName{}) {
+		user = says.String()
+	}
+	return "http://" + user + ":" + password + "@127.0.0.1:" + strconv.Itoa(int(port))
 }
 
 // forwarderSession is what `onecli run` hands the helper that keeps its
@@ -219,5 +225,5 @@ func (c *runOptions) sessionConfig(ctx context.Context) (*api.GatewayConfig, str
 		src.end(ctx)
 		return nil, "", fmt.Errorf("could not start the local proxy: %w", err)
 	}
-	return runForwarderConfig(sess, localProxyURL(password, port), runHandle(port, secret), !c.NoCA), src.api, nil
+	return runForwarderConfig(sess, localProxyURL(sessionenv.ProxyName{}, password, port), runHandle(port, secret), !c.NoCA), src.api, nil
 }

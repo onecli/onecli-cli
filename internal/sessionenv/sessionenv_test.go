@@ -286,7 +286,7 @@ func TestPairsAsAServiceChangesOnlyTheProxyUser(t *testing.T) {
 	s := good()
 	plainURL := "http://x:" + s.Token + "@" + s.Address
 	serviceURL := "http://service-svc_1:" + s.Token + "@" + s.Address
-	plain, named := s.Pairs(), s.PairsAs(ServiceProxyUser("svc_1"))
+	plain, named := s.Pairs(), s.PairsAs(ProxyName{ServiceID: "svc_1"})
 	if len(plain) != len(named) {
 		t.Fatalf("%d pairs, want %d", len(named), len(plain))
 	}
@@ -305,6 +305,131 @@ func TestPairsAsAServiceChangesOnlyTheProxyUser(t *testing.T) {
 	}
 	if strings.Contains(s.Render(), "service-") {
 		t.Fatal("agent.env holds a service")
+	}
+}
+
+// A proxy user name is the words the gateway reads, in their order, and
+// only a name made that way is read back.
+func TestProxyNameIsWordsJoinedByDots(t *testing.T) {
+	const run = "AAAAAAAAAAAAAAAAAAAAAA"
+	for want, name := range map[string]ProxyName{
+		"x":                                  {},
+		"service-svc_1":                      {ServiceID: "svc_1"},
+		"service-run-1":                      {ServiceID: "run-1"},
+		"run-" + run + ".cmd-Z2ggcHIgbGlzdA": {Run: run, Command: "gh pr list"},
+		"service-a-b_c9.run-" + run + ".cmd-Z2ggcHIgbGlzdA": {ServiceID: "a-b_c9", Run: run, Command: "gh pr list"},
+		// base64url, with no padding: "-" and "_" where base64 has "+" and "/".
+		"run-" + run + ".cmd-ZWNobyA-Pz8_": {Run: run, Command: "echo >???"},
+		"run-" + strings.Repeat("r", 64) + ".cmd-" + EncodeCommand(strings.Repeat("é", 256)): {
+			Run: strings.Repeat("r", 64), Command: strings.Repeat("é", 256)},
+	} {
+		if got := name.String(); got != want {
+			t.Errorf("%+v is %q, want %q", name, got, want)
+		}
+		got, ok := ParseProxyName(want)
+		if says := name != (ProxyName{}); ok != says || got != name || IsProxyName(want) != says {
+			t.Errorf("%q reads as %+v, %v, want %+v, %v", want, got, ok, name, says)
+		}
+	}
+	command := "cmd-Z2ggcHIgbGlzdA"
+	for _, user := range []string{"", "onecli", "open", "service-", "service-svc 1", "service-svc.1", "service-svc_1.x",
+		"Service-svc_1", "service-" + strings.Repeat("a", 129),
+		// One of the two without the other, out of order, or said twice.
+		"run-" + run, command, "service-svc_1.run-" + run, "service-svc_1." + command,
+		command + ".run-" + run, "run-" + run + "." + command + ".service-svc_1",
+		"run-" + run + ".run-" + run + "." + command, "run-" + run + "." + command + "." + command,
+		"service-svc_1.service-svc_1.run-" + run + "." + command,
+		// A run or a command the gateway does not read.
+		"run-short." + command, "run-" + strings.Repeat("r", 65) + "." + command, "run-" + run[:21] + "+." + command,
+		"run-" + run + ".cmd-", "run-" + run + ".cmd-Z2ggcHIgbGlzdA==", "run-" + run + ".cmd-ZWNobyA+Pz8/",
+		"run-" + run + ".cmd-" + EncodeCommand("\xff"),
+		"run-" + run + ".cmd-" + EncodeCommand(strings.Repeat("a", MaxCommandBytes+1)),
+	} {
+		if got, ok := ParseProxyName(user); ok || got != (ProxyName{}) || IsProxyName(user) {
+			t.Errorf("%q reads as %+v", user, got)
+		}
+	}
+}
+
+// A run id is 16 random bytes as 22 characters, new each time.
+func TestNewRunIDIsRandomAndReadable(t *testing.T) {
+	a, b := NewRunID(), NewRunID()
+	if len(a) != 22 || !ValidRunID(a) || a == b {
+		t.Fatalf("run ids %q and %q", a, b)
+	}
+}
+
+// A command line is at most 512 bytes of UTF-8, and never empty.
+func TestValidCommandIsUpTo512BytesOfUTF8(t *testing.T) {
+	for command, want := range map[string]bool{
+		"":                             false,
+		"gh":                           true,
+		strings.Repeat("a", 512):       true,
+		strings.Repeat("a", 513):       false,
+		strings.Repeat("é", 256):       true,
+		strings.Repeat("é", 256) + "a": false,
+		"curl \xff":                    false,
+	} {
+		if got := ValidCommand(command); got != want {
+			t.Errorf("ValidCommand(%d bytes) = %v, want %v", len(command), got, want)
+		}
+		if decoded, ok := DecodeCommand(EncodeCommand(command)); ok != want || (ok && decoded != command) {
+			t.Errorf("%d bytes decode as %v", len(command), ok)
+		}
+	}
+}
+
+// A command line is quoted the POSIX way on every system, and only where
+// an argument needs it.
+func TestCommandLineQuotesOnlyWhatNeedsIt(t *testing.T) {
+	for want, argv := range map[string][]string{
+		"gh pr list": {"gh", "pr", "list"},
+		"curl -H 'Accept: application/json' https://api.example.com/": {"curl", "-H", "Accept: application/json", "https://api.example.com/"},
+		`echo 'it'\''s' ''`: {"echo", "it's", ""},
+		"aws s3 cp s3://bucket/key=1,2+3%20 ./out@host:1": {"aws", "s3", "cp", "s3://bucket/key=1,2+3%20", "./out@host:1"},
+		"sh -c 'echo $HOME; id' 'a\nb' 'Ünïcode'":         {"sh", "-c", "echo $HOME; id", "a\nb", "Ünïcode"},
+		// The same on Windows: a path of its own is quoted as any other word.
+		`'C:\Tools\gh.exe' pr list`: {`C:\Tools\gh.exe`, "pr", "list"},
+	} {
+		if got := CommandLine(argv); got != want {
+			t.Errorf("CommandLine(%q) = %s, want %s", argv, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"team":            "team",
+		"vlt_1":           "vlt_1",
+		"My Vault":        "'My Vault'",
+		"it's":            `'it'\''s'`,
+		"$(id)":           "'$(id)'",
+		"":                "''",
+		"a;rm -rf /":      "'a;rm -rf /'",
+		"Ünïcode name":    "'Ünïcode name'",
+		`C:\Tools\gh.exe`: `'C:\Tools\gh.exe'`,
+		"a?b":             "'a?b'",
+	} {
+		if got := ShellWord(in); got != want {
+			t.Errorf("ShellWord(%q) = %s, want %s", in, got, want)
+		}
+	}
+}
+
+// What a command says inside another: the outer run and command, and the
+// outer service unless it names one.
+func TestProxyNameInsideKeepsTheOuterRunAndCommand(t *testing.T) {
+	outer := ProxyName{ServiceID: "svc_1", Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+	inner := ProxyName{ServiceID: "svc_2", Run: "BBBBBBBBBBBBBBBBBBBBBB", Command: "gh pr list"}
+	for _, tc := range []struct{ n, outer, want ProxyName }{
+		{inner, ProxyName{}, inner},
+		{inner, outer, ProxyName{ServiceID: "svc_2", Run: outer.Run, Command: outer.Command}},
+		{ProxyName{Run: inner.Run, Command: inner.Command}, outer, outer},
+		{inner, ProxyName{ServiceID: "svc_1"}, inner},
+		{ProxyName{Run: inner.Run, Command: inner.Command}, ProxyName{ServiceID: "svc_1"},
+			ProxyName{ServiceID: "svc_1", Run: inner.Run, Command: inner.Command}},
+		{ProxyName{}, outer, outer},
+	} {
+		if got := tc.n.Inside(tc.outer); got != tc.want {
+			t.Errorf("%+v inside %+v says %+v, want %+v", tc.n, tc.outer, got, tc.want)
+		}
 	}
 }
 

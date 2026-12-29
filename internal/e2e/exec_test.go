@@ -79,7 +79,7 @@ func newMachine(t *testing.T, onecli, home string, env ...string) *machine {
 		path = filepath.Join(os.Getenv("SystemRoot"), "System32") + ";" + path
 	}
 	full := append(testhome.Env(home), "PATH="+path, "TMP="+temp, "TEMP="+temp, "TMPDIR="+temp,
-		"ONECLI_UPDATE=off", "ONECLI_SKILL=off", "ONECLI_BROWSER=off", "NO_COLOR=1")
+		"ONECLI_UPDATE=off", "ONECLI_SKILL=off", "NO_COLOR=1")
 	for _, name := range []string{"SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "ProgramData", "ProgramFiles"} {
 		if v := os.Getenv(name); v != "" {
 			full = append(full, name+"="+v)

@@ -24,17 +24,25 @@ var vaultsTable = output.Table(
 	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
 ).Empty("No vaults yet. Make one: onecli vaults create --name <name>")
 
-var vaultDetail = output.Detail(
-	output.Column{Title: "Name", Key: "name"},
-	output.Column{Title: "Id", Key: "id"},
-	output.Column{Title: "Slug", Key: "slug"},
-	output.Column{Title: "Services", Key: "service_count"},
-	output.Column{Title: "Sessions", Key: "session_count"},
-	output.Column{Title: "People", Key: "member_count"},
-	output.Column{Title: "You manage", Key: "can_manage"},
-	output.Column{Title: "Created", Key: "created_at", Time: true},
-	output.Column{Title: "Last used", Key: "last_used_at", Time: true},
-)
+// vaultView is how one vault reads at a terminal. The MCP address row is
+// there only when the API sent it: an older API sends none.
+func vaultView(v vaultOut) output.DetailView {
+	lines := []output.Column{
+		{Title: "Name", Key: "name"},
+		{Title: "Id", Key: "id"},
+		{Title: "Slug", Key: "slug"},
+		{Title: "Services", Key: "service_count"},
+		{Title: "Sessions", Key: "session_count"},
+		{Title: "People", Key: "member_count"},
+		{Title: "You manage", Key: "can_manage"},
+		{Title: "Created", Key: "created_at", Time: true},
+		{Title: "Last used", Key: "last_used_at", Time: true},
+	}
+	if v.McpURL != "" {
+		lines = append(lines, output.Column{Title: "MCP address", Key: "mcp_url"})
+	}
+	return output.Detail(lines...)
+}
 
 // changedVault is how a made or renamed vault reads.
 func changedVault(verb string) output.View {
@@ -95,7 +103,8 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
 	return &cobra.Command{
 		Use:   "get <vault>",
 		Short: "Show one vault",
-		Long: "Show one vault: how many services, live agent sessions and people it has.\n" +
+		Long: "Show one vault: how many services, live agent sessions and people it has,\n" +
+			"and its MCP address, where a chat app connects to this vault alone.\n" +
 			"Its secret managers: onecli vaults sources list --vault <vault>.\n" + vaultArgHelp,
 		Example: `  onecli vaults get Production
   onecli vaults get <vault> --json`,
@@ -109,7 +118,8 @@ func newVaultsGetCmd(f *Factory) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return f.Printer().Print(toVaultOut(v), vaultDetail)
+			out := toVaultOut(v)
+			return f.Printer().Print(out, vaultView(out))
 		},
 	}
 }

@@ -27,6 +27,8 @@ type vaultOut struct {
 	CreatedAt    string  `json:"created_at"`
 	LastUsedAt   *string `json:"last_used_at"`
 	CanManage    bool    `json:"can_manage"`
+	// McpURL is the vault's own MCP address. An older API sends none.
+	McpURL string `json:"mcp_url,omitempty"`
 }
 
 // sessionCanUse says how many services a session has.
@@ -44,20 +46,28 @@ func sessionCanUse(s sessionOut) string {
 func toVaultOut(v api.Vault) vaultOut {
 	return vaultOut{ID: v.ID, Name: v.Name, Slug: v.Slug, ServiceCount: v.ServiceCount,
 		SessionCount: v.SessionCount, MemberCount: v.MemberCount, CreatedAt: v.CreatedAt, LastUsedAt: v.LastUsedAt,
-		CanManage: v.CanManage}
+		CanManage: v.CanManage, McpURL: v.McpURL}
 }
 
 // sessionStarterOut says what started an agent session: a person (in the
-// dashboard, with an API key, by answering a request), or an identity.
-// Person is then the device's person, and null for a machine.
+// dashboard, with an API key, by answering a request, by connecting a chat
+// app over MCP), or an identity. Person is then the device's person, and
+// null for a machine.
 type sessionStarterOut struct {
 	Via      string              `json:"via"`
 	Person   *string             `json:"person"`
 	KeyName  *string             `json:"key_name"`
 	Identity *starterIdentityOut `json:"identity"`
+	McpApp   *starterMcpAppOut   `json:"mcp_app"`
 	// By is the starter in a few words, for a table: the identity's name,
-	// else the person.
+	// else the person, with the chat app they connected.
 	By string `json:"by"`
+}
+
+// starterMcpAppOut is the chat app a person connected over MCP.
+type starterMcpAppOut struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // starterIdentityOut is the identity that started an agent session.
@@ -72,6 +82,12 @@ type starterIdentityOut struct {
 func toSessionStarterOut(by api.SessionStarter) *sessionStarterOut {
 	out := &sessionStarterOut{Via: by.Via, Person: by.Person, KeyName: by.KeyName}
 	switch {
+	case by.McpApp != nil:
+		out.McpApp = &starterMcpAppOut{ID: by.McpApp.ID, Name: by.McpApp.Name}
+		out.By = by.McpApp.Name
+		if by.Person != nil {
+			out.By = *by.Person + " from " + by.McpApp.Name
+		}
 	case by.Identity != nil:
 		i := by.Identity
 		out.Identity = &starterIdentityOut{ID: i.ID, Name: i.Name, Kind: i.Kind, Paused: i.Paused, Deleted: i.Deleted}
@@ -254,6 +270,29 @@ func toKeyOut(k api.Key) keyOut {
 	}
 	return keyOut{ID: k.ID, Name: k.Name, Permissions: perms, CreatedVia: k.CreatedVia,
 		CreatedAt: k.CreatedAt, ExpiresAt: k.ExpiresAt, LastUsedAt: k.LastUsedAt, AuthKeyCount: k.AuthKeyCount}
+}
+
+// mcpAppOut is a chat app with whether it may connect over MCP.
+type mcpAppOut struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Allowed bool   `json:"allowed"`
+}
+
+func toMcpAppOut(a api.McpApp) mcpAppOut {
+	return mcpAppOut{ID: a.ID, Name: a.Name, Allowed: a.Allowed}
+}
+
+// mcpAppChangeOut is the answer of `mcp apps allow` and `mcp apps block`:
+// the app, and how many agent sessions it had started that the change
+// ended.
+type mcpAppChangeOut struct {
+	mcpAppOut
+	EndedSessionCount int `json:"ended_session_count"`
+}
+
+func toMcpAppChangeOut(a api.McpAppChange) mcpAppChangeOut {
+	return mcpAppChangeOut{mcpAppOut: toMcpAppOut(a.McpApp), EndedSessionCount: a.EndedSessionCount}
 }
 
 // mapRows converts every element of a list.

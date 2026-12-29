@@ -38,6 +38,9 @@ internal/cli/        # the command tree, one file per command family
   help.go            #   help layout and topics (output, exit-codes, environment)
   connect.go status.go services.go check.go exec.go agent_settings.go disconnect.go run*.go
                      #   agent commands, one file each (run has several)
+  approvals.go hold_watch.go
+                     #   the calls that wait for a person's approval: list, wait, cancel,
+                     #   and what exec says of them on its command's stderr
   held_session.go    #   the session this place holds: its token, agent.env, the certificate
   kind.go platform.go #  which agent and system this is
   login.go logout.go whoami.go sessions.go
@@ -84,6 +87,11 @@ and no repo code runs in them: the tests have a step of their own, so keep
 trusts the new public key first, then sign with it. CI's `release` job
 builds and signs a snapshot with a throwaway key on every PR.
 
+Greptile does not review release-please's PR, so `release-pr-check.yml`
+writes the required `Greptile Review` check on it, and only when it changes
+nothing but `CHANGELOG.md`. Never name a job `Greptile Review`: it would
+count as the review.
+
 ## Output contract
 
 - Answers go to stdout, everything else (warnings, prompts, progress,
@@ -100,6 +108,8 @@ builds and signs a snapshot with a throwaway key on every PR.
   with an exit code from `internal/exitcode`; never print and exit yourself.
 - Exit codes: 0 ok, 1 error, 2 auth, 3 not found, 4 conflict, 5 forbidden,
   130 interrupted. `exec` and `run` exit with the command's own code.
+  `approvals wait` adds 10 to 15, one for each way a wait ends without an
+  answer (`onecli help exit-codes`).
 - Server text shown at a terminal goes through `output.Clean`.
 
 ## Rules for commands

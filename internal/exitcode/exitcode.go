@@ -15,6 +15,21 @@ const (
 	Interrupted = 130
 )
 
+// The exit codes of 'onecli approvals wait' for a call it has no answer
+// of: one for each way the wait can end.
+const (
+	ApprovalDenied    = 10
+	ApprovalExpired   = 11
+	ApprovalCancelled = 12
+	// ApprovalUnknown: the call was sent, and may have run.
+	ApprovalUnknown = 13
+	// ApprovalPending: the wait's time ran out, and the call still waits.
+	ApprovalPending = 14
+	// ApprovalCommandApproved: the person approved the whole command, and
+	// the call was not sent: the command is run again.
+	ApprovalCommandApproved = 15
+)
+
 // String codes, the "code" of a JSON error.
 const (
 	CodeError        = "ERROR"
@@ -44,4 +59,12 @@ const (
 	CodeRateLimited = "RATE_LIMITED"
 	// CodeInterrupted marks a command stopped by Ctrl+C or SIGTERM.
 	CodeInterrupted = "INTERRUPTED"
+	// The codes of 'onecli approvals wait', beside its exit codes.
+	CodeApprovalDenied    = "APPROVAL_DENIED"
+	CodeApprovalExpired   = "APPROVAL_EXPIRED"
+	CodeApprovalCancelled = "APPROVAL_CANCELLED"
+	CodeApprovalUnknown   = "APPROVAL_UNKNOWN"
+	CodeApprovalPending   = "APPROVAL_PENDING"
+	// CodeApprovalCommandApproved goes with ApprovalCommandApproved.
+	CodeApprovalCommandApproved = "APPROVAL_COMMAND_APPROVED"
 )

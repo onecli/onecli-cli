@@ -1,0 +1,126 @@
+Run one command with this agent session's proxy settings and the OneCLI
+certificate set for it only: its calls go through the gateway, which adds
+the credential of the service each call is for. Nothing else in your
+shell changes.
+
+An agent runs it for one tool, such as curl, gh or npm. To start a whole
+agent through the gateway, a person uses 'onecli run'.
+
+Signed in with 'onecli login' instead (or with ONECLI_AUTH_KEY set), it
+runs the command through a vault the sign-in reaches: --vault, else
+ONECLI_VAULT, the nearest .onecli.json, the default from 'onecli vaults
+use', or the only vault it reaches. This device starts a
+short agent session for all the vault's services (you do, with an API key
+alone), and the command talks to a local proxy that adds its token. The
+command itself never holds the token, and never a key.
+
+When more than one service could serve a call (two accounts of one app,
+or two keys for one host), the gateway refuses it with multiple_services
+and lists their ids. --service-id names the one to use for every call the
+command makes, for a tool that cannot send the x-onecli-service-id
+header. Its id comes from 'onecli services' or that answer.
+
+Where the gateway cannot be used as a proxy (a platform's own proxy
+refuses it), exec sends each call to the gateway's address instead, by
+itself: the command trusts a certificate made for this run only, removed
+when it ends. HTTP/1.1 only, no WebSockets. --dry-run says which way.
+
+A call that needs your person's approval is answered at once with 403
+approval_pending: nothing was sent, and OneCLI kept the call. Then:
+
+  1. Run the command with 'onecli exec -- <command>'.
+  2. It stops with approval_pending and a link. Give your person the
+     link. They approve the call, or the whole command.
+  3. When they approved, run the same command again. If it stops again,
+     repeat.
+
+One approval of a command covers one run of it: its calls to that service
+go through without asking. Approved on a read, it covers reads only: the
+first change asks again. 15 minutes at most. Another run, or another
+command, asks again. Approved on a read, only that command's waiting
+reads end: a waiting change of the same command stays waiting for its own
+answer. A read is a request that only reads: a GET or HEAD, or git's
+clone or fetch. A GET that runs code or changes data, as a few services
+have, is not one.
+
+For a command that makes several calls, ask your person to approve the
+whole command. Approved call by call, a later run sends again a write
+that already gave you its answer: a new approval, and approving it does
+the write a second time.
+
+For this, onecli tells the gateway the command line with each call of the
+command, and your person sees it on the approve page. Values that look
+like credentials are shown as ***. A command line longer than 512 bytes
+is not told: each of its calls is approved by itself.
+'onecli approvals --help' lists every tool for a call that waits,
+and every state of a call.
+
+When the command ended, onecli says on stderr each kept call of this
+session that waits, with the 'onecli approvals wait <id>' that gets its
+answer, and the page where they answer.
+
+It looks after a command that exits non-zero. Where exec sends the calls
+to the gateway's address it reads every answer itself, so there it looks
+after an answer that said a call waits, whatever the exit code, and not
+otherwise. Anywhere else a command that exits 0 costs no call: if a
+service answered 403 approval_pending and the command still exited 0,
+'onecli approvals' lists what waits.
+
+A command that still runs after 1.5 seconds is watched as it runs too:
+onecli looks every few seconds and says each call of this session that
+waits and was not said yet. That may be a call an earlier command left
+waiting. Each line names its call, and the command to run again is the
+one that call came from.
+
+A call that cannot be kept (a body over 1 MiB, git, a model provider)
+stops the same way, with approval_pending and the link, and so does any
+call while your organization's kept calls are at their size limit.
+Nothing of it is stored, so your person can only approve the whole
+command or deny. When they approved, run the same command again. A read
+whose answer is over 1 MiB: ask your person to approve the command. A
+clone or fetch is covered whole by one approval of its command.
+
+Such a call waits on its open connection instead only when there is no
+command to approve (a command line over 512 bytes), when it was sent with
+the header X-OneCLI-Keep: false, for Postgres, and for a request whose
+answer carries a secret (GitHub's secret scanning alerts): only that one
+call can be approved, not its command. While the command runs,
+onecli says on stderr each call the gateway holds. Your person
+answers it while it waits, for up to 3 minutes. If nobody answers it
+fails with 403 manual_approval_denied, reason "expired", and the answer
+carries url, the approve link. Tell your person and give them the link
+first, and run the command again when they are ready. For a call sent
+with the header, they can approve the whole command on that page.
+
+onecli prints the link of the page where your person answers. It opens
+nothing: give the link to your person.
+
+onecli exec ends with the command's own exit code.
+
+Usage:
+  onecli exec [flags] -- <command> [args...]
+
+Examples:
+  onecli exec -- curl https://api.github.com/user
+  onecli exec --vault Production -- gh pr list
+  onecli exec --service-id <service> -- gh pr list
+  onecli exec --dry-run -- npm publish
+
+Flags:
+      --dry-run         Show the command and the names of the variables it
+                        would get, without running it
+      --no-ca           Do not set the OneCLI certificate for the command
+      --service-id id   Use the service with this id where more than one
+                        could serve a call
+      --vault vault     Use this vault with your sign-in, not the session
+                        connected here (id, name or slug)
+
+Global flags:
+      --fields keys   Print only these JSON keys, comma-separated (implies
+                      --json)
+  -h, --help          Show help for a command
+      --json          Print JSON (the default when the output is not a
+                      terminal)
+
+Learn more:
+  https://onecli.sh/docs/cli/onecli-cli

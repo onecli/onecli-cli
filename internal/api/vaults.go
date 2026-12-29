@@ -23,6 +23,9 @@ type Vault struct {
 	// CanManage says whether the caller may rename, delete and share the
 	// vault. false: they can use it and its services.
 	CanManage bool `json:"canManage"`
+	// McpURL is the vault's own MCP address: a chat app that connects
+	// there is for this vault and no other. An older API sends none.
+	McpURL string `json:"mcpUrl"`
 }
 
 // Vaults lists every vault the person can use.

@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -19,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -296,35 +298,172 @@ func (c *Client) Me(ctx context.Context, token string) (Self, error) {
 	return decode[Self](status, body)
 }
 
-// HeldCall is one call of the session the gateway holds for its person's
+// The states of a call that needs a person's approval. A call in
+// StateWaiting or StateSending has no outcome yet; every other state is
+// its outcome, and does not change.
+const (
+	// StateWaiting: no person answered yet.
+	StateWaiting = "waiting"
+	// StateSending: approved, and OneCLI is sending the kept call.
+	StateSending = "sending"
+	// StateAnswered: sent, and Approval.Answer is what came back.
+	StateAnswered = "answered"
+	StateDenied   = "denied"
+	StateExpired  = "expired"
+	// StateCancelled: the agent took the call back.
+	StateCancelled = "cancelled"
+	// StateUnknown: approved and sent, and no answer came back. The call
+	// may have run.
+	StateUnknown = "unknown"
+	// StateCommandApproved: the person approved the whole command the
+	// call came from. The call was not sent: its command is run again.
+	StateCommandApproved = "command_approved"
+)
+
+// Settled reports whether state is an outcome: nothing is left to wait for.
+func Settled(state string) bool { return state != StateWaiting && state != StateSending }
+
+// WaitingCall is one call of the session that waits for its person's
 // answer. The API sends more about it. Nothing else is read.
-type HeldCall struct {
+type WaitingCall struct {
 	ID     string `json:"id"`
 	Method string `json:"method"`
 	Host   string `json:"host"`
 	Path   string `json:"path"`
-	// CreatedAt is when the gateway began to hold the call, by its own
-	// clock, as RFC 3339. Empty when the API does not say.
+	// CreatedAt is when the call began to wait, by the gateway's clock, and
+	// ExpiresAt when it can no longer be approved, as RFC 3339. Empty when
+	// the API does not say.
 	CreatedAt string `json:"createdAt"`
+	ExpiresAt string `json:"expiresAt"`
+	// Kept says OneCLI stored the call and sends it itself once approved:
+	// its answer is read with Approval. A call that is not kept waits on
+	// its command's open connection, and ends with it.
+	Kept bool `json:"kept"`
+	// CommandOnly says OneCLI could not keep the call, and nothing waits
+	// for it: it stopped at once and none of it is stored. Its person
+	// approves its whole command or denies, and the command is run again.
+	CommandOnly bool `json:"commandOnly"`
+	// HasCommand says the call came from a command run with onecli exec,
+	// which told the gateway its command line: its person can approve the
+	// whole command. False when the API does not say.
+	HasCommand bool `json:"hasCommand"`
+	// State is StateWaiting or StateSending.
+	State string `json:"state"`
 }
 
-// Held is the calls of the session the gateway holds right now, and the
-// page where its person answers them.
-type Held struct {
-	Calls      []HeldCall `json:"data"`
-	ApproveURL string     `json:"approveUrl"`
+// Waiting is the calls of the session that wait right now, and the page
+// where its person answers them.
+type Waiting struct {
+	Calls      []WaitingCall `json:"data"`
+	ApproveURL string        `json:"approveUrl"`
 }
 
-// HeldCalls reads the calls of the calling session that wait for its
+// approvalsPath is the route of the session's calls that need approval.
+const approvalsPath = "/v2/agent-sessions/me/approvals"
+
+// WaitingCalls reads the calls of the calling session that wait for its
 // person: GET /v2/agent-sessions/me/approvals. An older API has no such
-// route and answers 404. A session a machine started answers 409. Both
-// come back as an *Error with the status.
-func (c *Client) HeldCalls(ctx context.Context, token string) (Held, error) {
-	status, body, err := c.do(ctx, request{method: http.MethodGet, path: "/v2/agent-sessions/me/approvals", bearer: token})
+// route and answers 404, which comes back as an *Error with the status.
+func (c *Client) WaitingCalls(ctx context.Context, token string) (Waiting, error) {
+	status, body, err := c.do(ctx, request{method: http.MethodGet, path: approvalsPath, bearer: token})
 	if err != nil {
-		return Held{}, err
+		return Waiting{}, err
 	}
-	return decode[Held](status, body)
+	return decode[Waiting](status, body)
+}
+
+// Approval is one call of the session that needed approval, with its
+// outcome once it has one.
+type Approval struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Method string `json:"method"`
+	Host   string `json:"host"`
+	Path   string `json:"path"`
+	// ExpiresAt is when a call with no outcome can no longer be approved,
+	// and when the record of one with an outcome is dropped.
+	CreatedAt  string `json:"createdAt"`
+	ExpiresAt  string `json:"expiresAt"`
+	ApproveURL string `json:"approveUrl"`
+	// Answer is set in StateAnswered only.
+	Answer *Answer `json:"answer"`
+	// ReadAgain says the same call sent again gets this same answer, every
+	// time until ExpiresAt, unless the answer is dropped (CancelApproval).
+	// It is true for a GET or HEAD its service answered with a status
+	// under 400 and a body that was kept. Any other outcome is told once.
+	ReadAgain bool `json:"readAgain"`
+}
+
+// Answer is what came back for a kept call: the service's answer, or
+// OneCLI's own refusal when it refused the call as it sent it.
+type Answer struct {
+	Status int `json:"status"`
+	// Headers have lower-case names. Several values of one are joined
+	// with ", ".
+	Headers      map[string]string `json:"headers"`
+	Body         string            `json:"body"`
+	BodyEncoding string            `json:"bodyEncoding"`
+	// BodyKept is false when the answer's body was not kept: Body is then "".
+	// It was larger than 1 MiB, or the organization's kept calls were at
+	// their size limit. At that limit a service's answer keeps no header,
+	// and OneCLI's own refusal keeps the ones that name it.
+	BodyKept bool `json:"bodyKept"`
+}
+
+// bodyBase64 is the Answer.BodyEncoding of a body that is not text.
+const bodyBase64 = "base64"
+
+// Bytes is the answer's body as the service sent it.
+func (a Answer) Bytes() ([]byte, error) {
+	if a.BodyEncoding != bodyBase64 {
+		return []byte(a.Body), nil
+	}
+	body, err := base64.StdEncoding.DecodeString(a.Body)
+	if err != nil {
+		return nil, fmt.Errorf("decoding the answer's body: %w", err)
+	}
+	return body, nil
+}
+
+// MaxWait is the longest the API holds one read of an approval open.
+const MaxWait = 30 * time.Second
+
+// Patient is c for a call the API may hold open for MaxWait before it
+// answers: its calls get that much longer.
+func (c *Client) Patient() *Client {
+	patient, slow := *c, *c.http
+	slow.Timeout += MaxWait
+	patient.http = &slow
+	return &patient
+}
+
+// Approval reads one call of the calling session with its outcome: GET
+// /v2/agent-sessions/me/approvals/{id}. With wait, up to MaxWait in whole
+// seconds, the API holds the read open while the call has no outcome, and
+// answers the moment its state changes. Reading an answered call collects
+// its answer, and reading it again answers the same. A call that is not
+// this session's, or whose record ran out, is an *Error with 404.
+func (c *Client) Approval(ctx context.Context, token, id string, wait time.Duration) (Approval, error) {
+	path := approvalsPath + "/" + url.PathEscape(id)
+	if seconds := int(min(wait, MaxWait) / time.Second); seconds > 0 {
+		c = c.Patient()
+		path += "?wait=" + strconv.Itoa(seconds)
+	}
+	status, body, err := c.do(ctx, request{method: http.MethodGet, path: path, bearer: token})
+	if err != nil {
+		return Approval{}, err
+	}
+	return decode[Approval](status, body)
+}
+
+// CancelApproval takes back a kept call of the calling session that still
+// waits, or drops the kept answer of one that is read again
+// (Approval.ReadAgain): DELETE /v2/agent-sessions/me/approvals/{id}. Nothing is sent to
+// the service. Cancelling a cancelled call succeeds. A call that is being
+// sent or has another outcome is an *Error with 409.
+func (c *Client) CancelApproval(ctx context.Context, token, id string) error {
+	_, _, err := c.do(ctx, request{method: http.MethodDelete, path: approvalsPath + "/" + url.PathEscape(id), bearer: token})
+	return err
 }
 
 // End ends the calling session: DELETE /v2/agent-sessions/me. Its token

@@ -498,7 +498,6 @@ func sessionHome(t *testing.T) (home, dir string) {
 	t.Setenv("CI", "")
 	t.Setenv(update.ModeVar, "")
 	t.Setenv(skill.ModeVar, "")
-	t.Setenv(config.BrowserVar, "")
 	for _, k := range agentKindSigns {
 		for _, sign := range k.signs {
 			t.Setenv(sign, "")

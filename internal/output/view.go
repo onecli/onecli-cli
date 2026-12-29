@@ -32,6 +32,7 @@ type Column struct {
 type TableView struct {
 	columns []Column
 	empty   string
+	footer  func(v any, st Style) string
 }
 
 // Table returns a view of a list with these columns.
@@ -40,6 +41,13 @@ func Table(columns ...Column) TableView { return TableView{columns: columns} }
 // Empty sets what an empty list says, for example how to make the first.
 func (t TableView) Empty(msg string) TableView {
 	t.empty = msg
+	return t
+}
+
+// Footer adds lines after a table a person reads, for example the next
+// command. An empty list and text to a pipe have none.
+func (t TableView) Footer(fn func(v any, st Style) string) TableView {
+	t.footer = fn
 	return t
 }
 
@@ -99,7 +107,20 @@ func (t TableView) text(p *Printer, v any) (string, error) {
 		}
 		b.WriteString("\n")
 	}
+	b.WriteString(footerText(t.footer, v, st))
 	return b.String(), nil
+}
+
+// footerText is what footer adds after the lines of v: a blank line, then
+// its text. A view with no footer, or one with nothing to say, adds nothing.
+func footerText(footer func(v any, st Style) string, v any, st Style) string {
+	if footer == nil {
+		return ""
+	}
+	if extra := footer(v, st); extra != "" {
+		return "\n" + extra
+	}
+	return ""
 }
 
 // DetailView shows one object as aligned "label  value" lines.
@@ -135,11 +156,7 @@ func (d DetailView) text(p *Printer, v any) (string, error) {
 		}
 		b.WriteString(st.Dim(pad(c.Title, width, false)) + "  " + value + "\n")
 	}
-	if d.footer != nil {
-		if extra := d.footer(v, st); extra != "" {
-			b.WriteString("\n" + extra)
-		}
-	}
+	b.WriteString(footerText(d.footer, v, st))
 	return b.String(), nil
 }
 

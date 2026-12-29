@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -12,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,7 +59,7 @@ func startTestRun(t *testing.T, services []string) (*harness, *testRun) {
 	}()
 	port := uint16(ln.Addr().(*net.TCPAddr).Port)
 	h.key = ""
-	return h, &testRun{handle: runHandle(port, secret), proxyURL: localProxyURL(password, port), ln: ln, sessions: s, src: src}
+	return h, &testRun{handle: runHandle(port, secret), proxyURL: localProxyURL(sessionenv.ProxyName{}, password, port), ln: ln, sessions: s, src: src}
 }
 
 // inside sets the environment the run gives its agent.
@@ -226,12 +226,19 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 	h, run := startTestRun(t, nil)
 	_, secretPath, _ := strings.Cut(strings.TrimPrefix(run.handle, "http://"), "/")
 	base := "/" + secretPath
-	served := []struct{ method, path string }{
-		{"GET", "/v2/agent-sessions/me"},
-		{"GET", "/v2/agent-sessions/me/services"},
-		{"POST", "/v2/agent-sessions/me/check"},
-		{"GET", "/v2/agent-sessions/me/approvals"},
+	// path is the route's pattern, and at a path it serves when the
+	// pattern is not one itself.
+	const oneApproval = "/v2/agent-sessions/me/approvals/" + approvalIDPattern
+	served := []struct{ method, path, at string }{
+		{"GET", "/v2/agent-sessions/me", ""},
+		{"GET", "/v2/agent-sessions/me/services", ""},
+		{"POST", "/v2/agent-sessions/me/check", ""},
+		{"GET", "/v2/agent-sessions/me/approvals", ""},
+		{"GET", oneApproval, approvalRoute},
+		{"DELETE", oneApproval, approvalRoute},
 	}
+	approvalAnswers(h, inState("waiting", nil))
+	h.api.on("DELETE "+approvalRoute, session(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
 	// The list is these and no other: a route added to it is added here.
 	if len(sessionCallRoutes) != len(served) {
 		t.Fatalf("the forwarder serves %d routes, and %d are named here", len(sessionCallRoutes), len(served))
@@ -242,6 +249,7 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		}
 	}
 	for _, c := range served {
+		c.path = cmp.Or(c.at, c.path)
 		t.Run("served "+c.method+" "+c.path, func(t *testing.T) {
 			// What the caller sends as its own authorization is dropped.
 			status, header, body := run.call(t, c.method, base+c.path, "", map[string]string{
@@ -272,6 +280,14 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		t.Fatalf("query passed on: %q", q)
 	}
 
+	// The read of one call passes how long the API may hold it, and
+	// nothing else.
+	run.call(t, "GET", base+approvalRoute+"?wait=30&vault=other", "", nil)
+	calls = h.api.callsTo("GET " + approvalRoute)
+	if q := calls[len(calls)-1].Query; q != "wait=30" {
+		t.Fatalf("query passed on: %q", q)
+	}
+
 	before := len(h.api.allCalls())
 	refused := []struct {
 		name, method, path, host string
@@ -286,7 +302,9 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 		{name: "a path that climbs", method: "GET", path: base + "/v2/agent-sessions/me/..%2F..%2Fvaults", status: 404},
 		{name: "a path under a served one", method: "GET", path: base + "/v2/agent-sessions/me/services/svc_1", status: 404},
 		{name: "answering a held call", method: "POST", path: base + "/v2/agent-sessions/me/approvals", status: 404},
-		{name: "one held call", method: "GET", path: base + "/v2/agent-sessions/me/approvals/apr_1", status: 404},
+		{name: "answering one held call", method: "PATCH", path: base + approvalRoute, status: 404},
+		{name: "an approval id that climbs", method: "GET", path: base + "/v2/agent-sessions/me/approvals/..%2F..%2Fme", status: 404},
+		{name: "a path under one call", method: "GET", path: base + approvalRoute + "/decision", status: 404},
 		{name: "a person's held calls", method: "GET", path: base + "/v2/approvals", status: 404},
 		{name: "a preflight", method: "OPTIONS", path: base + "/v2/agent-sessions/me", status: 404},
 		{name: "no secret", method: "GET", path: "/v2/agent-sessions/me", status: 404},
@@ -323,7 +341,7 @@ func TestTheForwarderServesOnlyTheSessionsOwnCalls(t *testing.T) {
 }
 
 // The read of the held calls only looks: it goes with the session the run
-// holds now, and with no fresh one it answers 503 without a call. So a
+// holds now, and with no live one it answers 503 without a call. So a
 // command that makes no calls of its own does not keep the run's session
 // alive because `onecli exec` watches it.
 func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
@@ -336,7 +354,7 @@ func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
 		defer run.sessions.mu.Unlock()
 		return len(run.sessions.started) + len(run.sessions.extended) + len(run.sessions.ended)
 	}
-	noFresh := func(when string) {
+	noLive := func(when string) {
 		t.Helper()
 		calls, before := len(h.api.allCalls()), changes()
 		for range 3 {
@@ -349,22 +367,30 @@ func TestTheRunsReadOfHeldCallsOnlyLooks(t *testing.T) {
 		}
 	}
 
-	noFresh("before the run has a session")
+	noLive("before the run has a session")
 
 	if _, err := run.src.Session(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusOK || !strings.Contains(body, testApproveLink) {
-		t.Fatalf("status %d: %s", status, body)
+	endsIn := func(d time.Duration) {
+		run.src.mu.Lock()
+		run.src.cur.ExpiresAt = time.Now().Add(d)
+		run.src.mu.Unlock()
 	}
-	if asks := h.api.callsTo("GET " + read); len(asks) != 1 || asks[0].Auth != "Bearer "+testRunToken {
-		t.Fatalf("asks: %+v", asks)
+	// A token works until its session runs out, also when it runs low.
+	for i, left := range []time.Duration{time.Hour, sessionstore.MinRemaining / 2} {
+		endsIn(left)
+		before := changes()
+		if status, _, body := run.call(t, "GET", base+read, "", nil); status != http.StatusOK || !strings.Contains(body, testApproveLink) {
+			t.Fatalf("%s left: status %d: %s", left, status, body)
+		}
+		if asks := h.api.callsTo("GET " + read); len(asks) != i+1 || asks[i].Auth != "Bearer "+testRunToken || changes() != before {
+			t.Fatalf("%s left: asks %+v, %d changes", left, asks, changes()-before)
+		}
 	}
 
-	run.src.mu.Lock()
-	run.src.cur.ExpiresAt = time.Now().Add(sessionstore.MinRemaining / 2)
-	run.src.mu.Unlock()
-	noFresh("with a session that runs low")
+	endsIn(-time.Second)
+	noLive("with a session that ran out")
 }
 
 // `onecli run --services <a>`, then the agent's `onecli services`: the
@@ -411,7 +437,9 @@ func TestExecInsideARun(t *testing.T) {
 	t.Setenv(config.APIKeyVar, testKey)
 	h.ok("exec", "--", "env")
 	env := h.stdout.String()
-	if !strings.Contains(env, "HTTPS_PROXY="+run.proxyURL+"\n") || !strings.Contains(env, runSessionVar+"="+run.handle+"\n") {
+	// The proxy is the run's, under a user name that says the command.
+	proxy := envLookup(strings.Split(env, "\n"), "HTTPS_PROXY")
+	if !strings.HasSuffix(proxy, strings.TrimPrefix(run.proxyURL, "http://"+localproxy.Username)) || !strings.Contains(env, runSessionVar+"="+run.handle+"\n") {
 		t.Fatalf("the command's environment changed:\n%s", env)
 	}
 	if strings.Contains(env, testKey) || strings.Contains(env, testToken) || strings.Contains(env, testRunToken) {
@@ -421,16 +449,132 @@ func TestExecInsideARun(t *testing.T) {
 		t.Fatal("a session was started with the sign-in")
 	}
 
-	// --service-id names the service in the user name the forwarder gets.
-	h.ok("exec", "--service-id", "svc_2", "--", "env")
-	want := strings.Replace(run.proxyURL, "//onecli:", "//service-svc_2:", 1)
-	if env := h.stdout.String(); !strings.Contains(env, "HTTPS_PROXY="+want+"\n") || (runtime.GOOS != "windows" && !strings.Contains(env, "http_proxy="+want+"\n")) {
-		t.Fatalf("proxy does not name the service:\n%s", env)
+	// What the command says of its calls changes only the user name the
+	// forwarder gets: the run and the command, and the service of
+	// --service-id.
+	said := func(args ...string) sessionenv.ProxyName {
+		t.Helper()
+		h.ok(append([]string{"exec"}, args...)...)
+		env := strings.Split(h.stdout.String(), "\n")
+		first := envLookup(env, "HTTPS_PROXY")
+		name, password := saidBy(t, first)
+		if _, runs := saidBy(t, run.proxyURL); password != runs {
+			t.Fatalf("%v: the proxy is not the run's", args)
+		}
+		for _, k := range proxyVarNames() {
+			if !slices.Contains(env, k+"="+first) {
+				t.Errorf("%v: child env lacks %s as HTTPS_PROXY has it", args, k)
+			}
+		}
+		return name
+	}
+	if name := said("--", "env"); name.Command != "env" || len(name.Run) != 22 || name.ServiceID != "" {
+		t.Fatalf("the command says %+v", name)
+	}
+	if name := said("--service-id", "svc_2", "--", "env"); name.Command != "env" || name.ServiceID != "svc_2" {
+		t.Fatalf("the command says %+v", name)
+	}
+	if name := said("--service-id", "svc_2", "--", "env", "A="+strings.Repeat("a", sessionenv.MaxCommandBytes)); name != (sessionenv.ProxyName{ServiceID: "svc_2"}) {
+		t.Fatalf("a command line over 512 bytes says %+v", name)
 	}
 	h.fails(exitcode.CodeNotFound, exitcode.NotFound, "exec", "--service-id", "svc_none", "--", "env")
+
+	// A command line over 512 bytes with no service says nothing, so the
+	// proxy settings stay as they were: the forwarder takes its own user
+	// name, and refuses the plain one a name that says nothing would be.
+	t.Run("a command line over 512 bytes", func(t *testing.T) {
+		long := "A=" + strings.Repeat("a", sessionenv.MaxCommandBytes)
+		accepted := func(proxy string) bool {
+			t.Helper()
+			u, err := url.Parse(proxy)
+			if err != nil || u.User == nil {
+				t.Fatalf("the proxy is %q", proxy)
+			}
+			password, _ := u.User.Password()
+			conn, err := net.Dial("tcp", u.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			// A port nothing listens on: an accepted user gets past the
+			// forwarder and fails beyond it, never with a 407.
+			_, _ = fmt.Fprintf(conn, "GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: %s\r\nConnection: close\r\n\r\n",
+				localproxy.BasicAuth(u.User.Username(), password))
+			_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			line, err := bufio.NewReader(conn).ReadString('\n')
+			if err != nil {
+				t.Fatalf("the forwarder gave no answer: %v", err)
+			}
+			return !strings.Contains(line, " 407 ")
+		}
+		if name := said("--", "env", long); name != (sessionenv.ProxyName{}) {
+			t.Fatalf("a command line over 512 bytes says %+v", name)
+		}
+		env := strings.Split(h.stdout.String(), "\n")
+		for _, k := range proxyVarNames() {
+			if got := envLookup(env, k); got != run.proxyURL {
+				t.Errorf("%s changed for a command that says nothing", k)
+			}
+		}
+		if !accepted(envLookup(env, "HTTPS_PROXY")) {
+			t.Fatal("the run's forwarder refuses the user name of a command line over 512 bytes")
+		}
+		// Inside a command that says something, that name stays too.
+		outer := sessionenv.ProxyName{ServiceID: "svc_1", Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+		outerURL := strings.Replace(run.proxyURL, "//onecli:", "//"+outer.String()+":", 1)
+		for _, kv := range sessionenv.ProxyPairs(outerURL, "localhost,127.0.0.1") {
+			t.Setenv(kv[0], kv[1])
+		}
+		if name := said("--", "env", long); name != outer {
+			t.Fatalf("inside %+v a command line over 512 bytes says %+v", outer, name)
+		}
+		if got := envLookup(strings.Split(h.stdout.String(), "\n"), "HTTPS_PROXY"); got != outerURL || !accepted(got) {
+			t.Fatal("the proxy of a command line over 512 bytes changed inside a command that says something, or is refused")
+		}
+	})
+
+	t.Run("inside a command that already says something", func(t *testing.T) {
+		outerRun := sessionenv.ProxyName{Run: "AAAAAAAAAAAAAAAAAAAAAA", Command: "make deploy"}
+		withService := sessionenv.ProxyName{ServiceID: "svc_1", Run: outerRun.Run, Command: outerRun.Command}
+		for _, tc := range []struct {
+			outer sessionenv.ProxyName
+			flags []string
+			want  sessionenv.ProxyName
+		}{
+			{outer: outerRun, want: outerRun},
+			{outer: outerRun, flags: []string{"--service-id", "svc_2"},
+				want: sessionenv.ProxyName{ServiceID: "svc_2", Run: outerRun.Run, Command: outerRun.Command}},
+			{outer: withService, want: withService},
+			{outer: withService, flags: []string{"--service-id", "svc_2"},
+				want: sessionenv.ProxyName{ServiceID: "svc_2", Run: outerRun.Run, Command: outerRun.Command}},
+		} {
+			for _, kv := range sessionenv.ProxyPairs(strings.Replace(run.proxyURL, "//onecli:", "//"+tc.outer.String()+":", 1), "localhost,127.0.0.1") {
+				t.Setenv(kv[0], kv[1])
+			}
+			if got := said(append(tc.flags, "--", "env")...); got != tc.want {
+				t.Errorf("inside %+v with %v the command says %+v, want %+v", tc.outer, tc.flags, got, tc.want)
+			}
+		}
+		// An outer service alone: the run and the command are this exec's.
+		for _, kv := range sessionenv.ProxyPairs(strings.Replace(run.proxyURL, "//onecli:", "//service-svc_1:", 1), "localhost,127.0.0.1") {
+			t.Setenv(kv[0], kv[1])
+		}
+		if got := said("--", "env"); got.ServiceID != "svc_1" || got.Command != "env" || len(got.Run) != 22 {
+			t.Errorf("inside a service the command says %+v", got)
+		}
+	})
 	t.Run("a proxy that is not the run's", func(t *testing.T) {
 		t.Setenv("HTTPS_PROXY", "http://corp-proxy:3128")
-		h.fails(exitcode.CodeValidation, exitcode.Error, "exec", "--service-id", "svc_2", "--", "env")
+		e := h.fails(exitcode.CodeValidation, exitcode.Error, "exec", "--service-id", "svc_2", "--", "env")
+		if want := "--service-id needs the proxy settings onecli run made, and HTTPS_PROXY is not one of them"; e.Error != want {
+			t.Errorf("error %q, want %q", e.Error, want)
+		}
+		// With no service to name the command runs as it is: nothing is
+		// said, and nothing is refused.
+		h.ok("exec", "--", "env")
+		if env := strings.Split(h.stdout.String(), "\n"); envLookup(env, "HTTPS_PROXY") != "http://corp-proxy:3128" {
+			t.Errorf("the proxy of the command changed: %q", envLookup(env, "HTTPS_PROXY"))
+		}
 	})
 
 	h.ok("exec", "--dry-run", "--", "env")
@@ -580,8 +724,9 @@ func TestTheAgentsOwnCommandsInsideAnEnforcedRun(t *testing.T) {
 	}
 }
 
-// The run's forwarder passes on its own user name and a service's, and
-// no other: a command cannot make up a user name for the gateway.
+// The run's forwarder passes on its own user name and one that names a
+// service, a run with its command, or all three, and no other: a command cannot make up a user
+// name for the gateway.
 func TestTheRunsForwarderTakesOnlyItsOwnUsersNames(t *testing.T) {
 	_, run := startTestRun(t, nil)
 	u, err := url.Parse(run.proxyURL)
@@ -590,11 +735,18 @@ func TestTheRunsForwarderTakesOnlyItsOwnUsersNames(t *testing.T) {
 	}
 	password, _ := u.User.Password()
 	for user, refused := range map[string]bool{
-		localproxy.Username:                  false,
-		sessionenv.ServiceProxyUser("svc_1"): false,
-		"someone":                            true,
-		"service-":                           true,
-		"service-svc 1":                      true,
+		localproxy.Username: false,
+		"service-svc_1":     false,
+		"run-AAAAAAAAAAAAAAAAAAAAAA.cmd-Z2ggcHIgbGlzdA":               false,
+		"service-svc_1.run-AAAAAAAAAAAAAAAAAAAAAA.cmd-Z2ggcHIgbGlzdA": false,
+		"run-AAAAAAAAAAAAAAAAAAAAAA":                                  true,
+		"cmd-Z2ggcHIgbGlzdA":                                          true,
+		"someone":                                                     true,
+		"service-":                                                    true,
+		"service-svc 1":                                               true,
+		"service-svc_1.someone":                                       true,
+		"open":                                                        true,
+		sessionenv.ProxyUser:                                          true,
 	} {
 		conn, err := net.Dial("tcp", u.Host)
 		if err != nil {

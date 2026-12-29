@@ -66,7 +66,7 @@ func TestAnAppsSignInLeavesTheDefaultVaultAlone(t *testing.T) {
 		t.Errorf("action = %q", e.Action)
 	}
 	h.ok("vaults", "use", "Team", "--here")
-	h.ok("config", "set", "browser", "off")
+	h.ok("config", "set", "skill", "off")
 
 	t.Setenv(config.CredentialsDirVar, "")
 	if got := config.DefaultVault(); got != "production" {

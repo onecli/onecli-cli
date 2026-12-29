@@ -23,7 +23,7 @@ func TestSessionsListAndGet(t *testing.T) {
 	}
 	// One a device started names it, with the device's person.
 	if got := string(mustJSON(t, l[1]["started_by"])); l[1]["id"] != "ses_4" ||
-		got != `{"by":"ada-mbp","identity":{"deleted":false,"id":"dev_1","kind":"device","name":"ada-mbp","paused":false},"key_name":null,"person":"ada@example.com","via":"identity"}` {
+		got != `{"by":"ada-mbp","identity":{"deleted":false,"id":"dev_1","kind":"device","name":"ada-mbp","paused":false},"key_name":null,"mcp_app":null,"person":"ada@example.com","via":"identity"}` {
 		t.Fatalf("started_by = %s", got)
 	}
 	if q := h.api.callsTo("GET /v2/agent-sessions")[0].Query; !strings.Contains(q, "status=live") || strings.Contains(q, "vault=") {
@@ -102,6 +102,31 @@ func TestAPausedSessionIsListedAndSaysWhy(t *testing.T) {
 	h.ok("sessions", "get", "ses_3")
 	if want := "Paused: Grace Hopper can no longer use this vault. It works again when they can."; !strings.Contains(h.stdout.String(), want) {
 		t.Fatalf("the detail lacks %q:\n%s", want, h.stdout)
+	}
+}
+
+// A session a chat app started over MCP names the app, with the person
+// who connected it.
+func TestASessionAChatAppStartedNamesTheApp(t *testing.T) {
+	h := ownerHarness(t)
+	session := api.AgentSession{ID: "ses_5", Name: "Claude", VaultID: "vlt_1", Vault: &api.SessionVault{ID: "vlt_1", Name: "Team"},
+		Status: "live", CreatedAt: "2026-12-02T08:00:00Z",
+		StartedBy: &api.SessionStarter{Via: "mcp", Person: new("ada@example.com"), McpApp: &api.StarterMcpApp{ID: "claude", Name: "Claude"}}}
+	h.api.on("GET /v2/agent-sessions", func(w http.ResponseWriter, _ *http.Request) { page(w, []api.AgentSession{session}) })
+	h.api.on("GET /v2/agent-sessions/ses_5", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, session) })
+
+	const want = `{"by":"ada@example.com from Claude","identity":null,"key_name":null,"mcp_app":{"id":"claude","name":"Claude"},"person":"ada@example.com","via":"mcp"}`
+	h.ok("sessions", "list")
+	if got := string(mustJSON(t, h.list()[0]["started_by"])); got != want {
+		t.Fatalf("list: started_by = %s", got)
+	}
+	h.ok("sessions", "get", "ses_5")
+	if got := string(mustJSON(t, h.object()["started_by"])); got != want {
+		t.Fatalf("get: started_by = %s", got)
+	}
+	h.terminal().ok("sessions", "list")
+	if !strings.Contains(h.stdout.String(), "ada@example.com from Claude") {
+		t.Fatalf("the table:\n%s", h.stdout)
 	}
 }
 

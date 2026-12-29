@@ -129,12 +129,42 @@ func TestRunLeavesTheCommandsFlags(t *testing.T) {
 	}
 }
 
+// Each tool finds the gateway's certificate under a name of its own, so one
+// name left out is one tool that cannot reach the gateway: the AWS CLI's S3
+// transfer commands (s3 cp, s3 rm) read AWS_CA_BUNDLE alone and, without it,
+// try again for minutes. A command onecli starts must get every name
+// agent.env points at a certificate.
+func TestChildEnvSetsEveryTrustNameOfAgentEnv(t *testing.T) {
+	const bundle = "/tmp/bundle.pem"
+	agentEnv := sessionenv.Settings{
+		Token: testToken, Scheme: "http", Address: "gw.example.com:10255",
+		CAFile: "/session/ca.pem", BundleFile: "/session/bundle.pem",
+	}
+	cfg := &api.GatewayConfig{Env: map[string]string{"HTTPS_PROXY": "http://x:t@gw.example.com:10255"}}
+	env := NewFactory("test").childEnv(cfg, bundle, true)
+
+	var names []string
+	for _, kv := range agentEnv.Pairs() {
+		if kv[1] == agentEnv.CAFile || kv[1] == agentEnv.BundleFile {
+			names = append(names, kv[0])
+		}
+	}
+	if !slices.Contains(names, "AWS_CA_BUNDLE") || len(names) < 8 {
+		t.Fatalf("agent.env's certificate names = %v", names)
+	}
+	for _, name := range names {
+		if got := envLookup(env, name); got != bundle {
+			t.Errorf("%s = %q, want the bundle the command trusts", name, got)
+		}
+	}
+}
+
 func TestHeldRunConfigMatchesAgentEnv(t *testing.T) {
 	_, dir := sessionHome(t)
 	writeEnvFile(t, dir)
 	h := newHarness(t)
 	f := h.factory()
-	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), true, sessionenv.ProxyUser)
+	cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), true, sessionenv.ProxyName{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +395,7 @@ func TestChildEnvSetsGitAndGHOnce(t *testing.T) {
 		env  func(t *testing.T, f *Factory) []string
 	}{
 		{"held session for run and exec", func(t *testing.T, f *Factory) []string {
-			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyUser)
+			cfg, err := f.heldRunConfig(t.Context(), f.SessionAPI(), false, sessionenv.ProxyName{})
 			if err != nil {
 				t.Fatal(err)
 			}

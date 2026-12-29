@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
 
 // AddressForm makes the forwarder send each request in the gateway's
@@ -28,15 +30,13 @@ type AddressForm struct {
 	// Proxy is how the gateway is reached: the platform's own proxy
 	// settings (http.ProxyFromEnvironment), nil for none.
 	Proxy func(*http.Request) (*url.URL, error)
-	// ServiceID, when set, names the service every request is for, where
-	// more than one could serve it. The address form has no proxy user
-	// name to carry it, so it goes in ServiceIDHeader.
-	ServiceID string
-	// UserService, when set, is the service id a user name Server.Users
-	// accepted names: a command that asks the proxy for one service (a
-	// nested onecli exec --service-id) gets it on each of its requests,
-	// in place of ServiceID.
-	UserService func(user string) string
+	// Says is what every request tells the gateway: the service it is
+	// for, and the run and the command it comes from. The address form
+	// has no proxy user name to carry them, so they go in ServiceIDHeader,
+	// RunHeader and CommandHeader. A request that came with a user name
+	// Server.Users accepted (a nested onecli exec) says what that name
+	// says inside Says (sessionenv.ProxyName.Inside).
+	Says sessionenv.ProxyName
 
 	once      sync.Once
 	transport *http.Transport
@@ -45,6 +45,13 @@ type AddressForm struct {
 // ServiceIDHeader names the service one request is for, where more than
 // one could serve it.
 const ServiceIDHeader = "X-Onecli-Service-Id"
+
+// RunHeader names the run of the command one request comes from, and
+// CommandHeader carries that command's line (sessionenv.EncodeCommand).
+const (
+	RunHeader     = "X-Onecli-Run"
+	CommandHeader = "X-Onecli-Command"
+)
 
 // addressPrefix starts the path of the address form.
 const addressPrefix = "/r/"
@@ -115,16 +122,16 @@ func authority(hostport, defaultPort string) string {
 // form: a CONNECT becomes a TLS session the forwarder ends, with any
 // number of requests; a plain-HTTP proxy request is one request.
 func (s *Server) serveAddress(conn net.Conn, br *bufio.Reader, req *http.Request, user string) {
-	service := s.Address.ServiceID
-	if user != "" && s.Address.UserService != nil {
-		service = s.Address.UserService(user)
+	says := s.Address.Says
+	if name, ok := sessionenv.ParseProxyName(user); ok {
+		says = name.Inside(says)
 	}
 	if req.Method != http.MethodConnect {
 		port := req.URL.Port()
 		if port == "" {
 			port = "80"
 		}
-		s.forwardAddress(conn, req, authority(net.JoinHostPort(req.URL.Hostname(), port), "80"), service, false)
+		s.forwardAddress(conn, req, authority(net.JoinHostPort(req.URL.Hostname(), port), "80"), says, false)
 		return
 	}
 	host, _, err := net.SplitHostPort(req.Host)
@@ -159,7 +166,7 @@ func (s *Server) serveAddress(conn net.Conn, br *bufio.Reader, req *http.Request
 			return
 		}
 		_ = tc.SetDeadline(time.Time{})
-		if !s.forwardAddress(tc, r, target, service, true) {
+		if !s.forwardAddress(tc, r, target, says, true) {
 			return
 		}
 	}
@@ -174,10 +181,10 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// forwardAddress sends r to the gateway in the address form for target
-// for service ("" for none named) and writes the answer to w. It reports whether the connection may carry
-// another request.
-func (s *Server) forwardAddress(w io.Writer, r *http.Request, target, service string, keepAlive bool) bool {
+// forwardAddress sends r to the gateway in the address form for target,
+// with what says adds, and writes the answer to w. It reports whether the
+// connection may carry another request.
+func (s *Server) forwardAddress(w io.Writer, r *http.Request, target string, says sessionenv.ProxyName, keepAlive bool) bool {
 	if upgrade(r.Header) {
 		writeRefusal(w, noUpgrade)
 		return false
@@ -190,10 +197,10 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target, service st
 		}
 	}
 	retryable := r.ContentLength == 0
-	resp, u, err := s.sendAddress(r, target, service)
+	resp, u, err := s.sendAddress(r, target, says)
 	if err == nil && gatewayRefused(resp) && s.Refused != nil && s.Refused(u) && retryable {
 		_ = resp.Body.Close()
-		resp, u, err = s.sendAddress(r, target, service)
+		resp, u, err = s.sendAddress(r, target, says)
 	}
 	if err != nil {
 		writeRefusal(w, "onecli: the gateway could not be reached at its address: "+oneLine(err)+"\n")
@@ -203,6 +210,7 @@ func (s *Server) forwardAddress(w io.Writer, r *http.Request, target, service st
 	if s.Accepted != nil && !gatewayRefused(resp) {
 		s.Accepted(u)
 	}
+	s.hear(resp.Header.Get(decisionHeader))
 	answerHeaders(resp.Header, base(u)+addressPrefix)
 	resp.Proto, resp.ProtoMajor, resp.ProtoMinor = "HTTP/1.1", 1, 1
 	keepAlive = keepAlive && !r.Close && !resp.Close
@@ -232,9 +240,9 @@ func gatewayRefused(resp *http.Response) bool {
 	return resp.StatusCode == http.StatusUnauthorized && slices.Contains(resp.Header.Values("WWW-Authenticate"), gatewayChallenge)
 }
 
-// sendAddress sends r to the current upstream's address form, for
-// service when one is named.
-func (s *Server) sendAddress(r *http.Request, target, service string) (*http.Response, Upstream, error) {
+// sendAddress sends r to the current upstream's address form, with what
+// says adds.
+func (s *Server) sendAddress(r *http.Request, target string, says sessionenv.ProxyName) (*http.Response, Upstream, error) {
 	u, err := s.Upstream(r.Context())
 	if err != nil {
 		return nil, u, err
@@ -257,8 +265,12 @@ func (s *Server) sendAddress(r *http.Request, target, service string) (*http.Res
 	}
 	out.Header = requestHeaders(r.Header)
 	out.Header.Set("Authorization", "Bearer "+u.password)
-	if service != "" {
-		out.Header.Set(ServiceIDHeader, service)
+	if says.ServiceID != "" {
+		out.Header.Set(ServiceIDHeader, says.ServiceID)
+	}
+	if says.Run != "" {
+		out.Header.Set(RunHeader, says.Run)
+		out.Header.Set(CommandHeader, sessionenv.EncodeCommand(says.Command))
 	}
 	resp, err := s.Address.client(u).RoundTrip(out)
 	return resp, u, err

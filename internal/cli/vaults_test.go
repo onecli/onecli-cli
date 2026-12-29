@@ -23,6 +23,8 @@ func TestOwnerCommandsNeedASignIn(t *testing.T) {
 		{"sessions", "create", "--vault", "Team", "--services", "all"},
 		{"keys", "list"},
 		{"keys", "revoke", "key_1", "--yes"},
+		{"mcp", "apps", "list"},
+		{"mcp", "apps", "block", "chatgpt", "--yes"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			h := ownerHarness(t)
@@ -90,6 +92,30 @@ func TestVaultsGetFindsAVaultByIDNameOrSlug(t *testing.T) {
 		t.Fatalf("action = %q", e.Action)
 	}
 	h.fails(exitcode.CodeValidation, exitcode.Error, "vaults", "get", "")
+}
+
+// A vault carries its own MCP address. An older API sends none: then
+// there is no key in the JSON and no line for a person.
+func TestVaultsShowTheirMcpAddress(t *testing.T) {
+	const address = "https://mcp.example.com/mcp/vlt_1"
+	h := ownerHarness(t)
+	h.ok("vaults", "list")
+	l := h.list()
+	if _, has := l[1]["mcp_url"]; l[0]["mcp_url"] != address || has {
+		t.Fatalf("vaults = %v", l)
+	}
+	h.ok("vaults", "get", "Team")
+	if got := h.object(); got["mcp_url"] != address {
+		t.Fatalf("get = %v", got)
+	}
+	h.terminal().ok("vaults", "get", "Team")
+	if out := h.stdout.String(); !strings.Contains(out, "MCP address  "+address) {
+		t.Fatalf("detail:\n%s", out)
+	}
+	h.ok("vaults", "get", "Production")
+	if out := h.stdout.String(); strings.Contains(out, "MCP") {
+		t.Fatalf("an older API's vault shows an address:\n%s", out)
+	}
 }
 
 func TestVaultsWrites(t *testing.T) {
