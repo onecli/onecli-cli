@@ -292,7 +292,7 @@ func TestRequestAnother(t *testing.T) {
 	const line = "Tap to add another Gmail account: " + testAnotherLink
 	const text = "Nothing was sent. Only your person can add another Gmail account.\n" +
 		"Send them this line, and nothing else: " + line + "\n" +
-		"Then stop. Run 'onecli services' when they say it's done: it lists the new account and its id."
+		"Then stop. When they say it's done, see the new account and its id with: onecli services"
 	const tail = `,"app":{"id":"gmail","name":"Gmail"},"anotherUrl":"` + testAnotherLink + `"`
 	for _, tt := range []struct {
 		name, body, decision string
@@ -380,5 +380,25 @@ func TestRequestAnotherDryRun(t *testing.T) {
 	}
 	if n := len(h.api.callsTo(routeCheck)); n != 0 {
 		t.Fatalf("a dry run asked the gateway %d times", n)
+	}
+}
+
+// With --vault the next commands name that vault, quoted for a shell:
+// without it they would ask another session.
+func TestRequestNextCommandsKeepTheVault(t *testing.T) {
+	c := sessionapi.Check{Decision: "allowed", App: &sessionapi.App{ID: "gmail", Name: "Gmail"}, AnotherURL: new(testAnotherLink),
+		Accounts: []sessionapi.Account{{ID: "svc_work", Name: "sam@acme.com"}, {ID: "svc_home", Name: "sam@example.org"}}}
+	r := requestAnswer("gmail", "My Vault", c)
+	for _, want := range []string{
+		"onecli exec --vault 'My Vault' --service-id <id> -- <command>",
+		"onecli request gmail --another --vault 'My Vault'",
+	} {
+		if !strings.Contains(r.Message, want) {
+			t.Errorf("message = %q, want %q in it", r.Message, want)
+		}
+	}
+	r, err := anotherAnswer(r, "My Vault", c)
+	if err != nil || !strings.HasSuffix(r.Message, "onecli services --vault 'My Vault'") {
+		t.Errorf("message = %q, %v", r.Message, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
+	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
@@ -87,8 +88,9 @@ func (f *Factory) printRequest(r requestResult) error {
 // readyWords is the text of an app the session can call: which account
 // that is, and how to pick one of several. canAdd says the server has a
 // link for one more, so --another gives a line. A server that names no
-// account gets the first line alone.
-func readyWords(r requestResult, canAdd bool) string {
+// account gets the first line alone. vault is the one --vault named: the commands
+// name it too, or they would ask another session.
+func readyWords(r requestResult, vault string, canAdd bool) string {
 	var b strings.Builder
 	switch len(r.Accounts) {
 	case 0:
@@ -100,10 +102,10 @@ func readyWords(r requestResult, canAdd bool) string {
 		for _, a := range r.Accounts {
 			b.WriteString("\n  " + a.label() + ", id " + a.ID)
 		}
-		b.WriteString("\nName the one to use: onecli exec --service-id <id> -- <command>")
+		b.WriteString("\nName the one to use: onecli exec" + vaultFlagWords(vault) + " --service-id <id> -- <command>")
 	}
 	if canAdd {
-		b.WriteString("\nFor a different account: onecli request " + output.Clean(r.Service) + " --another")
+		b.WriteString("\nFor a different account: onecli request " + output.Clean(r.Service) + " --another" + vaultFlagWords(vault))
 	}
 	return b.String()
 }
@@ -117,11 +119,22 @@ func askWords(name, line, then string) string {
 		"Then stop. " + then
 }
 
-const (
-	thenAskAgain = "Run this again when they say it's done."
-	// The app may be ready already, so asking again says nothing new.
-	thenListServices = "Run 'onecli services' when they say it's done: it lists the new account and its id."
-)
+const thenAskAgain = "Run this again when they say it's done."
+
+// thenListServices is the step after another account: the app may be
+// ready already, so asking again says nothing new.
+func thenListServices(vault string) string {
+	return "When they say it's done, see the new account and its id with: onecli services" + vaultFlagWords(vault)
+}
+
+// vaultFlagWords is the --vault to print in a next command, quoted for a
+// shell, or nothing when none was given.
+func vaultFlagWords(vault string) string {
+	if vault == "" {
+		return ""
+	}
+	return " --vault " + sessionenv.ShellWord(output.Clean(vault))
+}
 
 func newRequestCmd(f *Factory) *cobra.Command {
 	var vault string
@@ -160,7 +173,7 @@ ready, or the first line, to know which. It fails only when nothing is
 known: no session, a server that did not answer, a name it refused. With
 --another it also fails when the server has no link for another account.
 
-If you give --vault here, give it to the commands that follow too.
+With --vault, the commands it prints name that vault too: keep it.
 
 The session is found as for 'onecli check': ONECLI_AGENT_TOKEN, the
 'onecli run' it is inside, agent.env, then your sign-in.
@@ -247,9 +260,9 @@ func requestOfSession(ctx context.Context, f *Factory, name, vault string, anoth
 		}
 		return sessionFail(err)
 	}
-	r := requestAnswer(name, got)
+	r := requestAnswer(name, vault, got)
 	if another {
-		if r, err = anotherAnswer(r, got); err != nil {
+		if r, err = anotherAnswer(r, vault, got); err != nil {
 			return err
 		}
 	}
@@ -259,7 +272,7 @@ func requestOfSession(ctx context.Context, f *Factory, name, vault string, anoth
 // anotherAnswer is r with the line to add one more account of the app,
 // whatever the decision is on the ones the session has. The link is the
 // server's: with none there is no line, and none is made up.
-func anotherAnswer(r requestResult, c sessionapi.Check) (requestResult, error) {
+func anotherAnswer(r requestResult, vault string, c sessionapi.Check) (requestResult, error) {
 	if c.AnotherURL == nil || *c.AnotherURL == "" {
 		if c.Accounts == nil {
 			return r, &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error,
@@ -273,12 +286,12 @@ func anotherAnswer(r requestResult, c sessionapi.Check) (requestResult, error) {
 	link := output.Clean(*c.AnotherURL)
 	what := "another " + r.Name + " account"
 	r.Ready, r.URL, r.Line = false, &link, new(tapLine(what, link))
-	r.Message = askWords(what, *r.Line, thenListServices)
+	r.Message = askWords(what, *r.Line, thenListServices(vault))
 	return r, nil
 }
 
 // requestAnswer is the check's answer as `request` prints it.
-func requestAnswer(name string, c sessionapi.Check) requestResult {
+func requestAnswer(name, vault string, c sessionapi.Check) requestResult {
 	r := requestResult{Service: name, Name: output.Clean(name), App: c.App, Decision: c.Decision, Reason: output.Clean(c.Reason), Code: c.Code, URL: c.URL}
 	if c.App != nil && c.App.Name != "" {
 		r.Name = output.Clean(c.App.Name)
@@ -289,7 +302,7 @@ func requestAnswer(name string, c sessionapi.Check) requestResult {
 	switch {
 	case c.Decision == "allowed" || c.Decision == "needs_approval":
 		r.Ready = true
-		r.Message = readyWords(r, c.AnotherURL != nil && *c.AnotherURL != "")
+		r.Message = readyWords(r, vault, c.AnotherURL != nil && *c.AnotherURL != "")
 	case c.URL != nil:
 		r.Line = new(tapLine(r.Name, output.Clean(*c.URL)))
 		r.Message = askWords(r.Name, *r.Line, thenAskAgain)

@@ -29,7 +29,7 @@ ready, or the first line, to know which. It fails only when nothing is
 known: no session, a server that did not answer, a name it refused. With
 --another it also fails when the server has no link for another account.
 
-If you give --vault here, give it to the commands that follow too.
+With --vault, the commands it prints name that vault too: keep it.
 
 The session is found as for 'onecli check': ONECLI_AGENT_TOKEN, the
 'onecli run' it is inside, agent.env, then your sign-in.
