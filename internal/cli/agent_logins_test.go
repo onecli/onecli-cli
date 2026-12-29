@@ -7,12 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 )
+
+// sessionServicesRoute is where a session reads which services it holds.
+const sessionServicesRoute = "GET /v2/agent-sessions/me/services"
 
 // modelServices makes the held session's services the model keys of the
 // providers named, beside an app.
@@ -27,9 +31,9 @@ func modelServices(h *harness, providers ...string) {
 		case "openai-key":
 			app, host = "openai", "api.openai.com"
 		}
-		data = append(data, map[string]any{"id": "svc_" + p, "kind": "llm_key", "name": p, "app": app, "hosts": []string{host}})
+		data = append(data, map[string]any{"id": "svc_" + p, "kind": "llm_key", "name": p, "app": app, "hosts": []string{host}, "allows": []string{"read", "write"}})
 	}
-	h.api.on("GET /v2/agent-sessions/me/services", session(func(w http.ResponseWriter, _ *http.Request) {
+	h.api.on(sessionServicesRoute, session(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, 200, map[string]any{"data": data, "nextCursor": nil})
 	}))
 }
@@ -52,8 +56,10 @@ func agentHome(t *testing.T, agents ...string) (home string) {
 		}
 	}
 	t.Setenv(sessionenv.TokenVar, testToken)
-	// Never the jcode folder of whoever runs the tests.
-	t.Setenv("JCODE_HOME", "")
+	// Each agent in its folder under home, and no login in the shell.
+	for _, name := range []string{"JCODE_HOME", "CODEX_HOME", "ANTHROPIC_CONFIG_DIR", "OPENAI_API_KEY"} {
+		t.Setenv(name, "")
+	}
 	managed := claudeManagedSettings
 	claudeManagedSettings = func() []string { return nil }
 	t.Cleanup(func() { claudeManagedSettings = managed })
@@ -108,14 +114,9 @@ func TestConnectGivesAgentsAStandInLoginAndDisconnectTakesItOut(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &res); err != nil {
 		t.Fatal(err)
 	}
-	want := []agentLogin{{"Claude Code", settings}, {"jcode", jcode}, {"Codex", codex}}
-	if len(res.AgentLogins) != len(want) {
+	want := []agentLogin{{"Claude Code", settings, "anthropic"}, {"jcode", jcode, "anthropic"}, {"Codex", codex, "openai"}}
+	if !slices.Equal(res.AgentLogins, want) {
 		t.Fatalf("agent_logins = %+v, want %+v", res.AgentLogins, want)
-	}
-	for i, w := range want {
-		if res.AgentLogins[i] != w {
-			t.Errorf("agent_logins[%d] = %+v, want %+v", i, res.AgentLogins[i], w)
-		}
 	}
 	if got := claudeEnv(t, home)[claudeTokenVar]; got != claudeTokenPlaceholder {
 		t.Errorf("%s = %v", claudeTokenVar, got)
@@ -127,12 +128,13 @@ func TestConnectGivesAgentsAStandInLoginAndDisconnectTakesItOut(t *testing.T) {
 	if !holdsCodexStandIn(codex) {
 		t.Error("Codex's auth.json is not the stand-in login")
 	}
-	config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml"))
-	if !strings.Contains(string(config), `proxy_url = "http://x:`+testToken+`@gw.example.com:10255"`) {
-		t.Errorf("Codex's config.toml does not send it through the gateway: %q", config)
+	// Codex reads its proxy from the environment, so the session's token
+	// goes into none of its files.
+	if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); !os.IsNotExist(err) {
+		t.Errorf("connect wrote Codex's config.toml (%v)", err)
 	}
 	if runtime.GOOS != "windows" {
-		for _, path := range []string{jcode, codex, filepath.Join(home, ".codex", "config.toml"), settings} {
+		for _, path := range []string{jcode, codex, settings} {
 			if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
 				t.Errorf("%s: mode %v, %v; want 0600", path, fi.Mode().Perm(), err)
 			}
@@ -155,7 +157,7 @@ func TestConnectGivesAgentsAStandInLoginAndDisconnectTakesItOut(t *testing.T) {
 	if err := json.Unmarshal(h.stdout.Bytes(), &gone); err != nil {
 		t.Fatal(err)
 	}
-	if len(gone.LoginsRemoved) != 2 || gone.LoginsRemoved[0] != jcode || gone.LoginsRemoved[1] != codex {
+	if !slices.Equal(gone.LoginsRemoved, []string{settings, jcode, codex}) {
 		t.Errorf("agent_logins_removed = %v", gone.LoginsRemoved)
 	}
 	if _, ok := claudeEnv(t, home)[claudeTokenVar]; ok {
@@ -166,13 +168,10 @@ func TestConnectGivesAgentsAStandInLoginAndDisconnectTakesItOut(t *testing.T) {
 			t.Errorf("%s stays after disconnect (%v)", path, err)
 		}
 	}
-	if config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); strings.Contains(string(config), testToken) {
-		t.Errorf("the token stays in Codex's config.toml after disconnect: %q", config)
-	}
 }
 
 // A login of the agent's own is never replaced, by connect or by
-// disconnect, and Codex with its own login is not sent through the gateway.
+// disconnect.
 func TestConnectAndDisconnectLeaveAnAgentsOwnLogin(t *testing.T) {
 	const mine = `{"mine":true}`
 	for name, own := range map[string]func(t *testing.T, home string){
@@ -200,8 +199,15 @@ func TestConnectAndDisconnectLeaveAnAgentsOwnLogin(t *testing.T) {
 			put(t, path, `{"apiKeyHelper":"/bin/key"}`)
 			claudeManagedSettings = func() []string { return []string{path} }
 		},
-		"another config folder":    func(t *testing.T, home string) { t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "other")) },
-		"a cloud provider's login": func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1") },
+		"a rule on which login to use": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".claude", "settings.json"), `{"forceLoginMethod":"claudeai"}`)
+		},
+		"an Anthropic profile": func(t *testing.T, home string) {
+			put(t, filepath.Join(home, ".config", "anthropic", "configs", "default.json"), `{}`)
+		},
+		"a profile named in the environment": func(t *testing.T, _ string) { t.Setenv("ANTHROPIC_PROFILE", "work") },
+		"another config folder":              func(t *testing.T, home string) { t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "other")) },
+		"a cloud provider's login":           func(t *testing.T, _ string) { t.Setenv("CLAUDE_CODE_USE_BEDROCK", "1") },
 	} {
 		t.Run("Claude Code with "+name, func(t *testing.T) {
 			home := agentHome(t, ".claude")
@@ -229,9 +235,6 @@ func TestConnectAndDisconnectLeaveAnAgentsOwnLogin(t *testing.T) {
 		h.ok("connect", "--from-env")
 		if _, ok := h.object()["agent_logins"]; ok {
 			t.Errorf("agent_logins = %v", h.object()["agent_logins"])
-		}
-		if _, err := os.Stat(filepath.Join(home, ".codex", "config.toml")); !os.IsNotExist(err) {
-			t.Errorf("Codex with a login of its own was sent through the gateway (%v)", err)
 		}
 		h.ok("disconnect", "--local-only")
 		if _, ok := h.object()["agent_logins_removed"]; ok {
@@ -343,12 +346,67 @@ func TestConnectGivesNoStandInWithoutAModelKeyOrAnAgent(t *testing.T) {
 	})
 }
 
+// A model key the vault's permissions keep from the session gets no
+// stand-in: the gateway puts nothing on its calls, so the stand-in itself
+// would reach the provider.
+func TestConnectGivesNoStandInForAKeyTheSessionMayNotUse(t *testing.T) {
+	agentHome(t, ".claude", ".codex", ".jcode")
+	h := newHarness(t)
+	h.api.on(sessionServicesRoute, session(func(w http.ResponseWriter, _ *http.Request) {
+		key := func(app, host string) map[string]any {
+			return map[string]any{"id": app, "kind": "llm_key", "name": app, "app": app, "hosts": []string{host}, "allows": []string{}}
+		}
+		writeJSON(w, 200, map[string]any{"data": []any{key("anthropic", "api.anthropic.com"), key("openai", "api.openai.com")}, "nextCursor": nil})
+	}))
+	h.ok("connect", "--from-env")
+	if given, ok := h.object()["agent_logins"]; ok {
+		t.Errorf("agent_logins = %v", given)
+	}
+}
+
+// Every agent here has a login: nothing is asked for them.
+func TestConnectAsksForNoServicesWhenNoAgentNeedsALogin(t *testing.T) {
+	home := agentHome(t, ".codex")
+	put(t, filepath.Join(home, ".codex", "auth.json"), `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
+	h := newHarness(t)
+	h.ok("connect", "--from-env")
+	if n := len(h.api.callsTo(sessionServicesRoute)); n != 0 {
+		t.Errorf("%d calls for the services, want 0", n)
+	}
+}
+
+// A dry run of connect lists the agents it would give a stand-in, each
+// with the provider the key must be of, and writes none.
+func TestConnectDryRunListsTheAgentsWithNoLogin(t *testing.T) {
+	home := agentHome(t, ".claude", ".codex", ".jcode")
+	codex := filepath.Join(home, ".codex", "auth.json")
+	put(t, codex, `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
+	h := newHarness(t)
+	h.ok("connect", "--from-env", "--dry-run")
+	var res struct {
+		Payload struct {
+			AgentLogins []agentLogin `json:"agent_logins"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(h.stdout.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	jcode := filepath.Join(home, ".jcode", "auth.json")
+	want := []agentLogin{{"Claude Code", filepath.Join(home, ".claude", "settings.json"), "anthropic"}, {"jcode", jcode, "anthropic"}}
+	if !slices.Equal(res.Payload.AgentLogins, want) {
+		t.Errorf("agent_logins = %+v, want %+v", res.Payload.AgentLogins, want)
+	}
+	if _, err := os.Stat(jcode); !os.IsNotExist(err) {
+		t.Errorf("a dry run wrote %s (%v)", jcode, err)
+	}
+}
+
 // The services could not be read: the session is connected all the same,
 // and the answer says what was not done.
 func TestConnectStaysConnectedWhenTheServicesCannotBeRead(t *testing.T) {
 	home := agentHome(t, ".claude")
 	h := newHarness(t)
-	h.api.on("GET /v2/agent-sessions/me/services", session(func(w http.ResponseWriter, _ *http.Request) {
+	h.api.on(sessionServicesRoute, session(func(w http.ResponseWriter, _ *http.Request) {
 		writeV2Error(w, 500, "internal", "boom")
 	}))
 	h.ok("connect", "--from-env")
@@ -366,14 +424,17 @@ func TestConnectStaysConnectedWhenTheServicesCannotBeRead(t *testing.T) {
 }
 
 // Under run, Claude Code with no login of its own gets the stand-in token
-// in its environment and nowhere else. With a login of its own it gets none.
+// in its environment and nowhere else, when the session holds an Anthropic
+// key. With a login of its own it gets none, and nothing is asked.
 func TestRunGivesClaudeCodeAStandInTokenOnlyWithNoLoginOfItsOwn(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in agent is a shell script")
 	}
 	t.Run("no login", func(t *testing.T) {
 		home := agentHome(t, ".claude")
-		env := runAs(t, newHarness(t), "claude")
+		h := newHarness(t)
+		modelServices(h, "anthropic")
+		env := runAs(t, h, "claude")
 		if v, ok := envValue(env, claudeTokenVar); !ok || v != claudeTokenPlaceholder {
 			t.Errorf("%s = %q, %v", claudeTokenVar, v, ok)
 		}
@@ -384,8 +445,31 @@ func TestRunGivesClaudeCodeAStandInTokenOnlyWithNoLoginOfItsOwn(t *testing.T) {
 	t.Run("its own login", func(t *testing.T) {
 		home := agentHome(t, ".claude")
 		put(t, filepath.Join(home, ".claude", ".credentials.json"), `{}`)
-		if v, ok := envValue(runAs(t, newHarness(t), "claude"), claudeTokenVar); ok {
+		h := newHarness(t)
+		modelServices(h, "anthropic")
+		if v, ok := envValue(runAs(t, h, "claude"), claudeTokenVar); ok {
 			t.Errorf("%s = %q: Claude Code has a login of its own", claudeTokenVar, v)
+		}
+		if n := len(h.api.callsTo(sessionServicesRoute)); n != 0 {
+			t.Errorf("%d calls for the services, want 0", n)
+		}
+	})
+	t.Run("no Anthropic key", func(t *testing.T) {
+		agentHome(t, ".claude")
+		h := newHarness(t)
+		modelServices(h, "openai")
+		if v, ok := envValue(runAs(t, h, "claude"), claudeTokenVar); ok {
+			t.Errorf("%s = %q with no key to replace it", claudeTokenVar, v)
+		}
+	})
+	t.Run("a dry run", func(t *testing.T) {
+		agentHome(t, ".claude")
+		standIn(t, "claude")
+		h := newHarness(t)
+		h.ok("run", "--dry-run", "--", "claude")
+		payload, _ := h.object()["payload"].(map[string]any)
+		if names, _ := payload["env_with_anthropic_key"].([]any); len(names) != 1 || names[0] != claudeTokenVar {
+			t.Errorf("env_with_anthropic_key = %v, want %s", names, claudeTokenVar)
 		}
 	})
 	t.Run("another agent", func(t *testing.T) {
@@ -409,11 +493,8 @@ func TestCodexGetsAStandInKeyForAnOpenAIKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := codexAuthIn(data); got.AuthMode != codexAPIKeyMode || got.OpenAIKey == nil || *got.OpenAIKey != gatewayManagedToken {
+	if got := codexAuthIn(data); got.AuthMode != "apikey" || got.OpenAIKey == nil || *got.OpenAIKey != gatewayManagedToken {
 		t.Errorf("auth.json = %s", data)
-	}
-	if config, _ := os.ReadFile(filepath.Join(home, ".codex", "config.toml")); !strings.Contains(string(config), "proxy_url") {
-		t.Errorf("Codex with a stand-in key is not sent through the gateway: %q", config)
 	}
 	h.ok("disconnect", "--local-only")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -438,31 +519,6 @@ func TestCodexsStandInFollowsTheKindOfKeyTheSessionHolds(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if got := codexAuthIn(data); got.AuthMode != "chatgpt" || got.Tokens.AccessToken != gatewayManagedToken {
 		t.Errorf("auth.json = %s", data)
-	}
-}
-
-// Codex with a proxy of its own would send the stand-in somewhere else
-// than the gateway: it gets none, and the answer says why.
-func TestCodexWithAProxyOfItsOwnGetsNoStandIn(t *testing.T) {
-	home := agentHome(t, ".codex")
-	config := filepath.Join(home, ".codex", "config.toml")
-	const mine = "[network]\nproxy_url = \"http://proxy.example.com:3128\"\n"
-	put(t, config, mine)
-	h := newHarness(t)
-	modelServices(h, "openai")
-	h.ok("connect", "--from-env")
-	res := h.object()
-	if _, ok := res["agent_logins"]; ok {
-		t.Errorf("agent_logins = %v", res["agent_logins"])
-	}
-	if warning, _ := res["agent_logins_warning"].(string); !strings.Contains(warning, "Codex") || !strings.Contains(warning, "proxy_url of its own") {
-		t.Errorf("warning = %q", warning)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".codex", "auth.json")); !os.IsNotExist(err) {
-		t.Errorf("Codex got a stand-in it would send past the gateway (%v)", err)
-	}
-	if data, _ := os.ReadFile(config); string(data) != mine {
-		t.Errorf("config.toml = %q", data)
 	}
 }
 
@@ -531,60 +587,6 @@ func TestDisconnectSaysAStandInItCouldNotRemoveAndTriesAgainWithNoSession(t *tes
 	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "disconnect")
 }
 
-// A [network] table that is there takes the proxy line: a second header
-// of the same name would stop Codex from loading its config.
-func TestTheProxyGoesUnderANetworkTableThatIsThere(t *testing.T) {
-	const proxy = "http://x:" + testToken + "@gw.example.com:10255"
-	got, status := upsertGatewayProxyURL("model = \"x\"\n\n[network] # mine\nallowed = true\n\n[other]\na = 1\n", proxy)
-	want := "model = \"x\"\n\n[network] # mine\nproxy_url = \"" + proxy + "\"\nallowed = true\n\n[other]\na = 1\n"
-	if status != proxyURLAdded || got != want {
-		t.Errorf("status %v, config:\n%s", status, got)
-	}
-	if strings.Count(got, "[network]") != 1 {
-		t.Errorf("more than one [network] table:\n%s", got)
-	}
-	// And it comes out again, the table and what was in it left.
-	if back, ok := removeOwnProxyURL(got); !ok || strings.Contains(back, "proxy_url") || !strings.Contains(back, "[network] # mine\nallowed = true") {
-		t.Errorf("removed = %v:\n%s", ok, back)
-	}
-	// A blank line under the header is not the table's end: what follows
-	// it stays in its table.
-	spaced, _ := upsertGatewayProxyURL("[network]\n\nallowed = true\n", proxy)
-	if back, ok := removeOwnProxyURL(spaced); !ok || back != "[network]\n\nallowed = true\n" {
-		t.Errorf("removed = %v from\n%s\ngives\n%s", ok, spaced, back)
-	}
-	// A table that held only the proxy line goes with it.
-	alone, _ := upsertGatewayProxyURL("[network]\n\n[other]\na = 1\n", proxy)
-	if back, ok := removeOwnProxyURL(alone); !ok || strings.Contains(back, "[network]") || !strings.Contains(back, "[other]\na = 1") {
-		t.Errorf("removed = %v from\n%s\ngives\n%s", ok, alone, back)
-	}
-}
-
-// A login Codex wrote for the person after connect looked is theirs: its
-// proxy setting is left, so that login is not sent through the gateway.
-func TestCodexsOwnLoginIsNotSentThroughTheGateway(t *testing.T) {
-	home := agentHome(t, ".codex")
-	auth, config := filepath.Join(home, ".codex", "auth.json"), filepath.Join(home, ".codex", "config.toml")
-	const mine, withProxy = "model = \"x\"\n", "model = \"x\"\n\n[network]\nproxy_url = \"http://gw.example.com\"\n"
-	put(t, config, mine)
-	// The step after the first read, with a login that appeared since.
-	put(t, auth, `{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`)
-	if set, err := setCodexProxy(auth, config, withProxy); set || err != nil {
-		t.Errorf("set = %v, err = %v", set, err)
-	}
-	if data, err := os.ReadFile(config); err != nil || string(data) != mine {
-		t.Errorf("config.toml changed beside a login of the person's own (%v):\n%s", err, data)
-	}
-	// With the stand-in still there, the proxy is written.
-	put(t, auth, codexAPIKeyStandIn)
-	if set, err := setCodexProxy(auth, config, withProxy); !set || err != nil {
-		t.Errorf("set = %v, err = %v", set, err)
-	}
-	if data, err := os.ReadFile(config); err != nil || string(data) != withProxy {
-		t.Errorf("config.toml (%v):\n%s", err, data)
-	}
-}
-
 // standInsWithNoSession is a home whose agents hold stand-in logins and
 // that holds no session: what a signed-in 'onecli run' leaves.
 func standInsWithNoSession(t *testing.T) (home string, h *harness) {
@@ -639,7 +641,7 @@ func TestDisconnectDryRunShowsTheStandInsItWouldRemove(t *testing.T) {
 	}
 	// And the disconnect then takes out what the dry run showed.
 	h.ok("disconnect")
-	if left := heldStandIns(home, ""); len(left) != 0 {
+	if left, _ := undoAgentLogins(home, os.Getenv, true); len(left) != 0 {
 		t.Errorf("stand-ins stay: %v", left)
 	}
 	h.fails(exitcode.CodeAuthRequired, exitcode.AuthRequired, "disconnect", "--dry-run")
@@ -709,6 +711,11 @@ func TestDisconnectSaysALoginFileItCouldNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHarness(t)
+	h.ok("disconnect", "--local-only", "--dry-run")
+	payload, _ := h.object()["payload"].(map[string]any)
+	if left, _ := payload["agent_logins_left"].([]any); len(left) != 1 || !strings.Contains(left[0].(string), path) {
+		t.Errorf("dry run = %v", h.object())
+	}
 	h.ok("disconnect", "--local-only")
 	left, _ := h.object()["agent_logins_left"].([]any)
 	if len(left) != 1 || !strings.Contains(left[0].(string), path) {
@@ -716,35 +723,31 @@ func TestDisconnectSaysALoginFileItCouldNotRead(t *testing.T) {
 	}
 }
 
-// A run with a login of the agent's own leaves only onecli's proxy line.
-// With no session held, a dry run shows it and a disconnect takes it out.
+// An older version's run left its proxy line in Codex's config. With no
+// session held, a dry run shows it and a disconnect takes it out.
 func TestDisconnectTakesOutAProxyLineLeftWithNoSession(t *testing.T) {
-	home, h := standInsWithNoSession(t)
-	config := filepath.Join(home, ".codex", "config.toml")
-	if owned := ownedRunConfig(home); len(owned) != 1 || owned[0] != config {
-		t.Fatalf("connect wrote no proxy line: %v", owned)
-	}
-	// The logins are the person's own now: only the proxy line is onecli's.
-	for _, f := range heldStandIns(home, "") {
-		if err := os.Remove(f); err != nil {
-			t.Fatal(err)
-		}
-	}
-	before, err := os.ReadFile(config)
-	if err != nil {
+	home := agentHome(t)
+	h := newHarness(t)
+	if err := os.Remove(filepath.Join(os.Getenv(sessionenv.HomeVar), sessionenv.FileName)); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Unsetenv(sessionenv.TokenVar); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, ".codex", "config.toml")
+	const left = "model = \"x\"\n\n[network]\nproxy_url = \"http://x:" + testToken + "@gw.example.com:10255\"\n"
+	put(t, config, left)
+
 	h.ok("disconnect", "--dry-run")
 	payload, _ := h.object()["payload"].(map[string]any)
-	shown, _ := payload["proxy_settings"].([]any)
-	if len(shown) != 1 || shown[0] != config {
+	if shown, _ := payload["proxy_settings"].([]any); len(shown) != 1 || shown[0] != config {
 		t.Errorf("dry run = %v", h.object())
 	}
-	if after, err := os.ReadFile(config); err != nil || string(after) != string(before) {
+	if data, err := os.ReadFile(config); err != nil || string(data) != left {
 		t.Errorf("the dry run changed %s (%v)", config, err)
 	}
 	h.ok("disconnect")
-	if owned := ownedRunConfig(home); len(owned) != 0 {
-		t.Errorf("the proxy line stays in %v", owned)
+	if data, err := os.ReadFile(config); err != nil || string(data) != "model = \"x\"\n" {
+		t.Errorf("config.toml = %q, %v", data, err)
 	}
 }

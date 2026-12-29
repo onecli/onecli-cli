@@ -136,13 +136,24 @@ func claudeSettingsPath() string {
 }
 
 // addConnectSettingsFile names the settings connect would write, for a
-// dry run's list of files. It makes no folder or file.
-func addConnectSettingsFile(files map[string]any) {
+// dry run's list of files, and the agents it would give a stand-in login:
+// each only when the session holds a model key of its provider. It makes no
+// folder or file.
+func addConnectSettingsFile(files map[string]any, getenv func(string) string) {
 	if path := claudeSettingsPath(); path != "" {
 		files["settings"] = path
 	}
-	files["agent_logins_given"] = "for each model key the session holds, a stand-in login for Claude Code, Codex or jcode, " +
-		"where it is set up here and has no login of its own"
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	var logins []agentLogin
+	for _, a := range agentsWithNoLogin(home, getenv) {
+		logins = append(logins, a.agentLogin)
+	}
+	if len(logins) > 0 {
+		files["agent_logins"] = logins
+	}
 }
 
 // undoAgentSettings takes this session's values out of Claude Code's
@@ -157,5 +168,5 @@ func undoAgentSettings(home string, pairs [][2]string) []string {
 			changed = append(changed, settings)
 		}
 	}
-	return append(changed, undoRunConfig(home)...)
+	return append(changed, undoRunConfig(home, false)...)
 }

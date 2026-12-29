@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -68,7 +69,7 @@ func TestRunJcodeGetsPlaceholderLoginAndNoAccountFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"anthropic_accounts":[{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000}],"active_anthropic_account":"onecli"}`
+	const want = `{"anthropic_accounts":[{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000,"subscription_type":"max"}],"active_anthropic_account":"onecli"}`
 	if string(data) != want {
 		t.Errorf("auth.json = %s\nwant       %s", data, want)
 	}
@@ -104,6 +105,67 @@ func TestRunJcodeKeepsWhatIsThere(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != string(mine) {
 		t.Errorf("auth.json = %s, %v; want it untouched", data, err)
+	}
+}
+
+// A placeholder of an older version names no plan, so jcode puts GitHub
+// Copilot before it: a run replaces it. One with the person's own login
+// beside it stays as it is.
+func TestRunJcodeReplacesAnOlderPlaceholder(t *testing.T) {
+	const older = `{"label":"onecli","access":"sk-ant-oat01-onecli-managed","refresh":"","expires":4102444800000}`
+	const both = `{"anthropic_accounts":[` + older + `,{"label":"me","access":"a","refresh":"r","expires":1}]}`
+	stub, err := jcodeAuthStub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct{ held, want string }{
+		"alone":              {`{"anthropic_accounts":[` + older + `],"active_anthropic_account":"onecli"}`, string(stub)},
+		"beside a login":     {both, both},
+		"of this version":    {string(stub), string(stub)},
+		"with jcode's words": {strings.Replace(string(stub), `"label"`, `"email":"ada@example.com","label"`, 1), strings.Replace(string(stub), `"label"`, `"email":"ada@example.com","label"`, 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(jcodeSession(t), ".jcode", "auth.json")
+			put(t, path, c.held)
+			runAs(t, newHarness(t), "jcode")
+			if got := readFile(t, path); got != c.want {
+				t.Errorf("auth.json = %s\nwant       %s", got, c.want)
+			}
+		})
+	}
+}
+
+// jcode takes a Claude login before one of another provider: with a login
+// of the person's own of any kind it gets no placeholder.
+func TestJcodeWithAnotherProvidersLoginGetsNoPlaceholder(t *testing.T) {
+	for name, own := range map[string]func(t *testing.T, home string){
+		"an OpenAI login": func(t *testing.T, home string) { put(t, filepath.Join(home, ".jcode", "openai-auth.json"), `{}`) },
+		"a Gemini login":  func(t *testing.T, home string) { put(t, filepath.Join(home, ".jcode", "gemini_oauth.json"), `{}`) },
+		"a stored key": func(t *testing.T, _ string) {
+			dir, err := os.UserConfigDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(dir, "jcode", "openrouter.env"), "OPENROUTER_API_KEY=mine\n")
+		},
+		"a key in the environment": func(t *testing.T, _ string) { t.Setenv("OPENAI_API_KEY", "mine") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := agentHome(t, ".jcode")
+			own(t, home)
+			h := newHarness(t)
+			modelServices(h, "anthropic")
+			h.ok("connect", "--from-env")
+			if _, given := h.object()["agent_logins"]; given {
+				t.Errorf("agent_logins = %v", h.object()["agent_logins"])
+			}
+			if runtime.GOOS != "windows" {
+				runAs(t, newHarness(t), "jcode")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".jcode", "auth.json")); !os.IsNotExist(err) {
+				t.Errorf("jcode got a placeholder Claude login (%v)", err)
+			}
+		})
 	}
 }
 

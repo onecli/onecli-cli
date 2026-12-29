@@ -11,9 +11,7 @@ import (
 	"testing"
 
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
-	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
-	"github.com/onecli/onecli-cli/v3/internal/testhome"
 	"github.com/onecli/onecli-cli/v3/internal/testnet"
 
 	"gopkg.in/yaml.v3"
@@ -115,7 +113,7 @@ func TestAgentSkillDir(t *testing.T) {
 		{"cursor", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
 		{"agent", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
 		{"cursor-agent", agentSpec{agentName: "Cursor", baseDir: ".cursor", configDir: "Cursor"}, true},
-		{"codex", agentSpec{agentName: "Codex", baseDir: ".agents", nativeProxyConfig: ".codex", ownDir: ".codex"}, true},
+		{"codex", agentSpec{agentName: "Codex", baseDir: ".agents", ownDir: ".codex"}, true},
 		{"hermes", agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}, true},
 		{"jcode", agentSpec{agentName: "jcode", baseDir: ".jcode", defaultEnv: envVar{"JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false"}}, true},
 		{"opencode", agentSpec{agentName: "OpenCode", baseDir: ".opencode", skillsDir: ".config/opencode", ownDir: ".opencode"}, true},
@@ -720,120 +718,6 @@ func TestMergeVSCodeProxySettings_RejectsJSONC(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "comments or invalid JSON") {
 		t.Errorf("error = %q, want mention of comments", err.Error())
-	}
-}
-
-func TestUpsertGatewayProxyURL(t *testing.T) {
-	gw := "http://oc_agent_new:x@127.0.0.1:10255"
-	tests := []struct {
-		name    string
-		content string
-		want    string
-		status  proxyURLStatus
-	}{
-		{
-			name:    "empty file gets network section",
-			content: "",
-			want:    "\n[network]\nproxy_url = \"" + gw + "\"\n",
-			status:  proxyURLAdded,
-		},
-		{
-			name:    "existing config gets section appended",
-			content: "model = \"o4\"\n",
-			want:    "model = \"o4\"\n\n[network]\nproxy_url = \"" + gw + "\"\n",
-			status:  proxyURLAdded,
-		},
-		{
-			name:    "stale gateway url refreshed in place",
-			content: "# codex config\nmodel = \"o4\"\n\n[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\"\nkeep = true\n",
-			want:    "# codex config\nmodel = \"o4\"\n\n[network]\nproxy_url = \"" + gw + "\"\nkeep = true\n",
-			status:  proxyURLRefreshed,
-		},
-		{
-			name:    "current gateway url untouched",
-			content: "[network]\nproxy_url = \"" + gw + "\"\n",
-			want:    "[network]\nproxy_url = \"" + gw + "\"\n",
-			status:  proxyURLCurrent,
-		},
-		{
-			name:    "user-managed proxy untouched",
-			content: "[network]\nproxy_url = \"http://corp-proxy:8080\"\n",
-			want:    "[network]\nproxy_url = \"http://corp-proxy:8080\"\n",
-			status:  proxyURLForeign,
-		},
-		{
-			name:    "unparseable proxy_url line untouched",
-			content: "[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\" # pinned\n",
-			want:    "[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\" # pinned\n",
-			status:  proxyURLForeign,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, status := upsertGatewayProxyURL(tt.content, gw)
-			if got != tt.want {
-				t.Errorf("content = %q, want %q", got, tt.want)
-			}
-			if status != tt.status {
-				t.Errorf("status = %d, want %d", status, tt.status)
-			}
-		})
-	}
-}
-
-func TestMaybeInjectNativeProxyConfig_RefreshesStaleToken(t *testing.T) {
-	home := t.TempDir()
-	testhome.Set(t, home)
-
-	configPath := filepath.Join(home, ".codex", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	stale := "model = \"o4\"\n\n[network]\nproxy_url = \"http://oc_agent_old:x@127.0.0.1:10255\"\n"
-	if err := os.WriteFile(configPath, []byte(stale), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	streams, _, stderr := bufferStreams("")
-	out := output.NewPrinter(streams, output.ModeJSON, nil)
-	env := []string{"HTTPS_PROXY=http://oc_agent_new:x@127.0.0.1:10255"}
-	maybeInjectNativeProxyConfig(out, "Codex", ".codex", env)
-
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(data)
-	if !strings.Contains(content, "oc_agent_new") {
-		t.Errorf("stale token was not refreshed: %s", content)
-	}
-	if strings.Contains(content, "oc_agent_old") {
-		t.Errorf("stale token still present: %s", content)
-	}
-	if !strings.Contains(content, "model = \"o4\"") {
-		t.Errorf("unrelated config was dropped: %s", content)
-	}
-	if !strings.Contains(stderr.String(), "updated native proxy for Codex") {
-		t.Errorf("stderr = %q, want update notice", stderr.String())
-	}
-
-	// A user-managed proxy_url must survive and produce a warning.
-	custom := "[network]\nproxy_url = \"http://corp-proxy:8080\"\n"
-	if err := os.WriteFile(configPath, []byte(custom), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stderr.Reset()
-	maybeInjectNativeProxyConfig(out, "Codex", ".codex", env)
-	data, err = os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(data) != custom {
-		t.Errorf("user-managed config was modified: %s", data)
-	}
-	if !strings.Contains(stderr.String(), "custom proxy_url") {
-		t.Errorf("stderr = %q, want custom proxy warning", stderr.String())
 	}
 }
 

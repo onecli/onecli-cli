@@ -77,7 +77,8 @@ Claude Code, Codex and jcode send no model call before they have a login.
 Where one of them is set up here with none of its own, and the session
 holds a model key for it, connect gives it a stand-in login: a fixed value
 that is no credential, which the gateway replaces with the vault's on each
-call. A login of the agent's own is left as it is.
+call. A login of the agent's own is left as it is. --dry-run lists the
+agents that would be given one, each with the provider the key must be of.
 
 The gateway's address is written as the server gives it. One the server
 names by a Docker-internal host (host.docker.internal) is written with the
@@ -227,7 +228,7 @@ func (o *connectOptions) run(ctx context.Context) error {
 		"ca_file":   dir + "/" + sessionenv.CAFileName,
 	}
 
-	addConnectSettingsFile(files)
+	addConnectSettingsFile(files, f.Getenv)
 
 	// What each way sends, and the call that makes the session.
 	var start func(context.Context) (sessionapi.Session, error)
@@ -330,14 +331,12 @@ func (o *connectOptions) run(ctx context.Context) error {
 		f.Printer().Warn(res.SettingsWarning)
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		proxy := ""
-		if vals, err := sessionenv.Read(res.AgentEnv); err == nil {
-			proxy = vals["HTTPS_PROXY"]
+		// A failure never loses the session: it is said, with how to retry.
+		if res.AgentLogins, err = giveAgentLogins(ctx, client, session.Token, home, f.Getenv); err != nil {
+			res.AgentLoginsWarning = "the session is connected, but not every agent here has a stand-in login for its model: " + err.Error() +
+				". To try again, run 'onecli disconnect' and then 'onecli connect'"
+			f.Printer().Warn(res.AgentLoginsWarning)
 		}
-		res.AgentLogins, res.AgentLoginsWarning = giveAgentLogins(ctx, client, session.Token, proxy, home, f.Getenv)
-	}
-	if res.AgentLoginsWarning != "" {
-		f.Printer().Warn(res.AgentLoginsWarning)
 	}
 	return f.Printer().Print(res, connectedView)
 }

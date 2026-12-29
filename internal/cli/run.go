@@ -201,8 +201,9 @@ func (c *runOptions) run(ctx context.Context) error {
 		return validationErr("--services goes with your sign-in: this place holds an agent session, whose services are already picked")
 	}
 	var cfg *api.GatewayConfig
-	// The API the agent's session belongs to: the skill is read from it.
-	skillAPI := ""
+	// The agent's session: the skill is read from its API, and its services
+	// say which model keys it holds. A dry run that starts none has none.
+	var session sessionAccess
 	dryRunVault := ""
 	switch {
 	case signedIn && c.DryRun:
@@ -215,18 +216,16 @@ func (c *runOptions) run(ctx context.Context) error {
 	case signedIn:
 		// The agent's proxy points at a detached forwarder that adds the
 		// session's token: the agent never holds it.
-		if cfg, skillAPI, err = c.sessionConfig(ctx); err != nil {
+		if cfg, session, err = c.sessionConfig(ctx); err != nil {
 			return err
 		}
 	default:
-		held, err := f.heldSession()
-		if err != nil {
+		if session, err = f.heldSession(); err != nil {
 			return err
 		}
-		if cfg, err = f.heldRunConfig(ctx, held.client, true, sessionenv.ProxyName{}); err != nil {
+		if cfg, err = f.heldRunConfig(ctx, session.client, true, sessionenv.ProxyName{}); err != nil {
 			return err
 		}
-		skillAPI = held.client.BaseURL()
 	}
 
 	containerProxyURL := ""
@@ -268,9 +267,6 @@ func (c *runOptions) run(ctx context.Context) error {
 				injected = append(injected, v.key)
 			}
 		}
-		if claudeNeedsLogin(strings.ToLower(filepath.Base(c.Args[0])), os.Environ()) {
-			injected = append(injected, claudeTokenVar)
-		}
 		slices.Sort(injected)
 		injected = slices.Compact(injected)
 		payload := map[string]any{
@@ -278,6 +274,9 @@ func (c *runOptions) run(ctx context.Context) error {
 			"args":         c.Args,
 			"env_injected": injected,
 			"config":       string(source),
+		}
+		if claudeNeedsLogin(strings.ToLower(filepath.Base(c.Args[0])), os.Environ()) {
+			payload["env_with_anthropic_key"] = []string{claudeTokenVar}
 		}
 		if dryRunVault != "" {
 			payload["vault"] = dryRunVault
@@ -348,7 +347,7 @@ func (c *runOptions) run(ctx context.Context) error {
 	// does not always make an agent load it.
 	agentFramework := strings.ToLower(filepath.Base(c.Args[0]))
 	launched, known := agentSkillDir(c.Args[0])
-	skillPath := f.ensureSkill(ctx, out, skillAPI, launched, known)
+	skillPath := f.ensureSkill(ctx, out, session.client.BaseURL(), launched, known)
 	removeOldGatewaySetup(out)
 	if a := launched; known {
 		if a.promptHook {
@@ -362,7 +361,7 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = ensureEnv(env, v.key, v.value)
 		}
 		if claudeNeedsLogin(agentFramework, env) {
-			env = ensureEnv(env, claudeTokenVar, claudeTokenPlaceholder)
+			env = withClaudeStandIn(ctx, out, session, env)
 		}
 
 		// Electron-based agents (e.g. Cursor) ignore embedded user:pass in
@@ -372,20 +371,10 @@ func (c *runOptions) run(ctx context.Context) error {
 			env = injectElectronProxySettings(out, env, a.configDir, caPath)
 		}
 
-		// Agents with a native proxy config (e.g. Codex) need proxy_url
-		// written to their TOML config and CODEX_CA_CERTIFICATE set.
-		if a.nativeProxyConfig != "" {
-			maybeInjectNativeProxyConfig(out, a.agentName, a.nativeProxyConfig, env)
-			env = withCodexCA(env, caPath)
-		}
 		if agentFramework == "codex" {
-			// The stub is read with a person's API key. A run that holds
-			// none uses the built-in one, and sends no call.
-			var stubs *api.Client
-			if f.SignIn().APIKey != "" {
-				stubs, _ = f.ownerClient()
-			}
-			ensureCodexAuthStub(ctx, out, stubs)
+			env = withCodexCA(env, caPath)
+			dropCodexProxyLine(out)
+			ensureCodexAuthStub(ctx, out, session, env)
 		}
 		if agentFramework == "jcode" {
 			maybeCreateJcodeAuthStub(out, env)
@@ -730,7 +719,6 @@ type agentSpec struct {
 	pluginGateway     bool   // true for agents that load the transform_tool_result recovery plugin (e.g. Hermes).
 	dockerSandbox     bool   // true for agents that run tools in a Docker sandbox needing TERMINAL_DOCKER_* injection.
 	needsAnthropicKey bool   // true for agents that refuse to start without a provider key in the env (e.g. OpenClaw); a placeholder is ensured, the gateway swaps in the real key per request.
-	nativeProxyConfig string // home-relative dir with a TOML config needing proxy_url injection (e.g. ".codex").
 	skillsDir         string // home-relative dir the skill sync writes the agent's skills under; empty means baseDir.
 	ownDir            string // home-relative config dir that shows the agent is installed, when its skills are elsewhere (e.g. ".codex").
 	defaultEnv        envVar // a variable set in the agent's env unless already there (e.g. jcode's account failover off).
@@ -771,7 +759,7 @@ var supportedAgents = []struct {
 	// Codex keeps its config in ~/.codex and reads skills from ~/.agents.
 	// It takes no hook: it echoes injected hook context into the transcript
 	// (Claude injects it silently), so the hook is noise there.
-	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", nativeProxyConfig: ".codex", ownDir: ".codex"}},
+	{[]string{"codex"}, agentSpec{agentName: "Codex", baseDir: ".agents", ownDir: ".codex"}},
 	{[]string{"hermes"}, agentSpec{agentName: "Hermes", baseDir: ".hermes", pluginGateway: true, dockerSandbox: true}},
 	// jcode loads skills from ~/.jcode/skills. Its hooks are its own (the
 	// [hooks] table of ~/.jcode/config.toml, not a Claude-style
@@ -828,42 +816,6 @@ func agentSkillDir(cmd string) (agentSpec, bool) {
 	return agentSpec{}, false
 }
 
-// maybeInjectNativeProxyConfig writes proxy_url into a TOML config file for
-// agents that have their own managed proxy (e.g. Codex), refreshing a stale
-// gateway-owned value from a previous run.
-func maybeInjectNativeProxyConfig(out *output.Printer, agentName, configRelDir string, env []string) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
-
-	proxyURL := findProxyURL(env)
-	if proxyURL == "" {
-		return
-	}
-
-	configPath := filepath.Join(home, configRelDir, "config.toml")
-	data, _ := os.ReadFile(configPath)
-
-	updated, status := upsertGatewayProxyURL(string(data), proxyURL)
-	switch status {
-	case proxyURLCurrent:
-		// Already pointing at this gateway URL; nothing to write.
-	case proxyURLForeign:
-		out.Stderr(fmt.Sprintf("onecli: warning: %s has a custom proxy_url in config.toml; leaving it unchanged, so native %s traffic will bypass the gateway.", agentName, agentName))
-	default:
-		if err := writePrivateInPlace(configPath, []byte(updated)); err != nil {
-			out.Stderr(fmt.Sprintf("onecli: warning: could not write proxy config for %s: %v", agentName, err))
-			return
-		}
-		if status == proxyURLAdded {
-			out.Stderr(fmt.Sprintf("onecli: configured native proxy for %s.", agentName))
-		} else {
-			out.Stderr(fmt.Sprintf("onecli: updated native proxy for %s.", agentName))
-		}
-	}
-}
-
 // codexCAVar is the variable Codex's Rust TLS client reads its CA file
 // from, beside SSL_CERT_FILE.
 const codexCAVar = "CODEX_CA_CERTIFICATE"
@@ -877,15 +829,6 @@ func withCodexCA(env []string, caPath string) []string {
 	return setVar(env, codexCAVar, caPath)
 }
 
-type proxyURLStatus int
-
-const (
-	proxyURLAdded proxyURLStatus = iota
-	proxyURLRefreshed
-	proxyURLCurrent
-	proxyURLForeign
-)
-
 // ownProxyURL reports whether a proxy URL is one onecli wrote: it carries
 // an agent session token, or it is the local forwarder of a run.
 func ownProxyURL(raw string) bool {
@@ -893,48 +836,8 @@ func ownProxyURL(raw string) bool {
 		strings.Contains(raw, "://"+localproxy.Username+":") && strings.Contains(raw, "@127.0.0.1:")
 }
 
+// proxyURLLineRE is a proxy_url line of a TOML config.
 var proxyURLLineRE = regexp.MustCompile(`^([ \t]*proxy_url[ \t]*=[ \t]*)"([^"]*)"[ \t]*$`)
-
-// networkTableRE is the header of a TOML [network] table, with or without
-// a comment after it.
-var networkTableRE = regexp.MustCompile(`^[ \t]*\[network\][ \t]*(#.*)?$`)
-
-// upsertGatewayProxyURL ensures content carries proxy_url = "<proxyURL>",
-// under the [network] table, which is appended when the file has none. A value an
-// earlier run wrote goes stale (a new session token, or a new local
-// forwarder), so only values onecli wrote are rewritten (see ownProxyURL),
-// in place, preserving the rest of the file. A user-managed proxy_url:
-// or one on a line we cannot parse, e.g. with a trailing comment: is left
-// untouched.
-func upsertGatewayProxyURL(content, proxyURL string) (string, proxyURLStatus) {
-	lines := strings.Split(content, "\n")
-	if !strings.Contains(content, "proxy_url") {
-		// A [network] table that is there takes the line: a second
-		// header of the same name is not valid TOML, and Codex would
-		// load none of the file.
-		for i, line := range lines {
-			if networkTableRE.MatchString(line) {
-				return strings.Join(slices.Insert(lines, i+1, `proxy_url = "`+proxyURL+`"`), "\n"), proxyURLAdded
-			}
-		}
-		return content + "\n[network]\nproxy_url = \"" + proxyURL + "\"\n", proxyURLAdded
-	}
-	for i, line := range lines {
-		m := proxyURLLineRE.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		if m[2] == proxyURL {
-			return content, proxyURLCurrent
-		}
-		if !ownProxyURL(m[2]) {
-			return content, proxyURLForeign
-		}
-		lines[i] = m[1] + `"` + proxyURL + `"`
-		return strings.Join(lines, "\n"), proxyURLRefreshed
-	}
-	return content, proxyURLForeign
-}
 
 // maybeInstallGatewayPlugin installs the Hermes transform_tool_result recovery
 // plugin and enables it in ~/.hermes/config.yaml. The plugin runs in the agent

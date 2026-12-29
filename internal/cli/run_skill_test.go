@@ -58,11 +58,6 @@ func write(t *testing.T, path, text string) {
 	}
 }
 
-func exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
 // A run puts the one skill, with its files, where the agent it starts
 // reads skills, before the agent starts, even on the agent's first run.
 func TestARunPutsTheSkillInPlaceBeforeTheAgentStarts(t *testing.T) {

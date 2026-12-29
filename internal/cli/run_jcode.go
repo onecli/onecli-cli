@@ -23,41 +23,48 @@ type jcodeAnthropicAccount struct {
 	Access  string `json:"access"`
 	Refresh string `json:"refresh"` // required by jcode, even when empty
 	Expires int64  `json:"expires"` // Unix milliseconds
+	Plan    string `json:"subscription_type"`
 }
+
+// jcodeStandInToken is the token of jcode's placeholder login. jcode takes
+// a login for an OAuth one by the start of its token.
+const jcodeStandInToken = "sk-ant-oat01-" + gatewayManagedToken
 
 // jcodeAuthStub is a single placeholder Anthropic OAuth login, so jcode
 // starts with no login of its own. It expires in 2100 and has no refresh
 // token, so jcode never refreshes it and never calls Anthropic's token
-// endpoint; the gateway puts the vault's credential on every call.
+// endpoint; the gateway puts the vault's credential on every call. It names
+// the plan jcode puts first. With none, jcode ranks it level with GitHub
+// Copilot, takes the GH_TOKEN placeholder for a Copilot login, starts with
+// that one and stops when GitHub refuses it.
 func jcodeAuthStub() ([]byte, error) {
 	const label = "onecli"
 	return json.Marshal(jcodeAuthFile{
 		AnthropicAccounts: []jcodeAnthropicAccount{{
 			Label:   label,
-			Access:  "sk-ant-oat01-" + gatewayManagedToken,
+			Access:  jcodeStandInToken,
 			Expires: 4102444800000, // 2100-01-01T00:00:00Z
+			Plan:    "max",
 		}},
 		ActiveAnthropicAccount: label,
 	})
 }
 
 // maybeCreateJcodeAuthStub writes jcode's auth.json with the placeholder
-// login when there is none: in $JCODE_HOME when the agent's env sets it
-// (jcode uses it as its whole directory), else in ~/.jcode. A file that is
-// there is left as it is: the gateway replaces its tokens on the wire.
-// A failure is a warning: the run goes on.
+// login when jcode has no login (see jcodeHasLogin), in the folder jcode
+// reads with env. A failure is a warning: the run goes on.
 func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
-	jcodeHome, shown := envLookup(env, "JCODE_HOME"), "$JCODE_HOME/auth.json"
-	home := ""
-	if jcodeHome == "" {
-		var err error
-		if home, err = os.UserHomeDir(); err != nil {
-			return
-		}
-		shown = "~/.jcode/auth.json"
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
 	}
-	dir := jcodeDir(jcodeHome, home)
-	err := os.MkdirAll(dir, 0o700)
+	getenv := func(name string) string { return envLookup(env, name) }
+	dir := jcodeDir(home, getenv)
+	path := filepath.Join(dir, "auth.json")
+	if jcodeHasLogin(path, getenv) {
+		return
+	}
+	err = os.MkdirAll(dir, 0o700)
 	created := false
 	if err == nil {
 		created, err = createJcodeAuthStub(dir)
@@ -67,23 +74,36 @@ func maybeCreateJcodeAuthStub(out *output.Printer, env []string) {
 		return
 	}
 	if created {
-		out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", shown))
+		out.Stderr(fmt.Sprintf("onecli: created %s stub for gateway auth.", path))
 	}
 }
 
 // createJcodeAuthStub writes the placeholder login as auth.json in dir,
-// jcode's folder, when there is none, and reports whether it wrote it. A
-// file that is there is left as it is.
+// jcode's folder, and reports whether it wrote it. A file that is there is
+// left as it is, but one that holds only the placeholder of an older
+// version, which names no plan: that one is replaced.
 func createJcodeAuthStub(dir string) (bool, error) {
 	content, err := jcodeAuthStub()
 	if err != nil {
 		return false, err
 	}
-	err = writeNewFile(filepath.Join(dir, "auth.json"), content)
-	if errors.Is(err, fs.ErrExist) {
-		return false, nil
+	path := filepath.Join(dir, "auth.json")
+	if err := writeNewFile(path, content); !errors.Is(err, fs.ErrExist) {
+		return err == nil, err
 	}
-	return err == nil, err
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	rest, found, err := jcodeWithoutStandIn(data)
+	if err != nil || !found || rest != nil {
+		return false, err
+	}
+	var held jcodeAuthFile
+	if err := json.Unmarshal(data, &held); err != nil || held.AnthropicAccounts[0].Plan != "" {
+		return false, err
+	}
+	return true, replaceLogin(path, content)
 }
 
 // writeNewFile publishes data at path with mode 0600, and fails with

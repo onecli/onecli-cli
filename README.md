@@ -665,20 +665,25 @@ are set up here, and have no login of their own, a stand-in:
 | --- | --- | --- |
 | Claude Code | Anthropic | `ANTHROPIC_AUTH_TOKEN` in the `env` of `~/.claude/settings.json` |
 | jcode | Anthropic | a login in `~/.jcode/auth.json`, or in the folder `JCODE_HOME` names |
-| Codex | OpenAI | a login in `~/.codex/auth.json`, and the proxy in `~/.codex/config.toml` |
+| Codex | OpenAI | a login in `~/.codex/auth.json`, or in the folder `CODEX_HOME` names |
 
 Codex's stand-in is a ChatGPT login when the session holds a ChatGPT
-sign-in, and a key when it holds OpenAI keys only. Codex with a `proxy_url`
-of its own in `config.toml` gets none, and the answer says so: its calls
-would not reach the gateway.
+sign-in, and a key when it holds OpenAI keys only. A model key the vault's
+permissions keep from the session gets no stand-in.
 
 A stand-in is a fixed value and no credential: the gateway replaces it with
 the vault's on each call. An agent that has a login of its own keeps it,
-and `connect` makes no agent's folder. `onecli run -- claude` gives Claude
-Code the same token in its environment. `disconnect` takes the stand-ins
-out, and leaves a login that is not one. It does so in a place that holds
-no session too, where `onecli run` gave one. One it could not take out is
-named in its answer, and `onecli disconnect` again tries it again.
+and `connect` makes no agent's folder. A login counts also where onecli
+cannot read it: in the system's keychain, in an environment variable, in
+settings an organization manages for Claude Code, or as an Anthropic
+profile. `onecli connect --dry-run` lists the agents that would get one.
+
+`onecli run` gives the agent it starts a stand-in too. For Claude Code it is
+the same token, in the agent's environment only. `disconnect` takes the
+stand-ins out, and leaves a login that is not one. It does so in a place
+that holds no session too, where `onecli run` gave one. One it could not
+take out is named in its answer, and `onecli disconnect` again tries it
+again.
 
 While Claude Code's stand-in is in its settings, it is used in place of a
 login you make there later. To use your own login, run `onecli disconnect`

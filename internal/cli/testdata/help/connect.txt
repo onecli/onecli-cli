@@ -35,7 +35,8 @@ Claude Code, Codex and jcode send no model call before they have a login.
 Where one of them is set up here with none of its own, and the session
 holds a model key for it, connect gives it a stand-in login: a fixed value
 that is no credential, which the gateway replaces with the vault's on each
-call. A login of the agent's own is left as it is.
+call. A login of the agent's own is left as it is. --dry-run lists the
+agents that would be given one, each with the provider the key must be of.
 
 The gateway's address is written as the server gives it. One the server
 names by a Docker-internal host (host.docker.internal) is written with the

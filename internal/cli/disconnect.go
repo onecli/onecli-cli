@@ -32,12 +32,13 @@ func newDisconnectCmd(f *Factory) *cobra.Command {
 		Use:   "disconnect",
 		Short: "End this agent session",
 		Long: `End this agent session: its token stops working for good. It also takes
-the proxy settings out of Claude Code's settings.json, and the proxy lines
-'onecli run' wrote out of Codex's config.toml and Cursor's settings.json.
-It deletes agent.env and the profile line that reads it, and the stand-in
-logins 'onecli connect' and 'onecli run' gave Claude Code, Codex and
-jcode, also where no session is held any more. A login of an agent's own
-is left. The OneCLI skill stays installed.
+the proxy settings out of Claude Code's settings.json, the proxy lines
+'onecli run' wrote out of Cursor's settings.json, and the one older
+versions wrote out of Codex's config.toml. It deletes agent.env and the
+profile line that reads it, and the stand-in logins 'onecli connect' and
+'onecli run' gave Claude Code, Codex and jcode, also where no session is
+held any more. A login of an agent's own is left. The OneCLI skill stays
+installed.
 
 The session ended is the one agent.env holds. When ONECLI_AGENT_TOKEN in
 this shell is another session's token, that session is ended too, and the
@@ -87,7 +88,7 @@ var disconnectView = output.Message(func(r disconnectResult, st output.Style) st
 		b.WriteString(st.Success("Removed proxy settings from "+d) + "\n")
 	}
 	for _, d := range r.LoginsRemoved {
-		b.WriteString(st.Success("Removed the stand-in login "+d) + "\n")
+		b.WriteString(st.Success("Took the stand-in login out of "+d) + "\n")
 	}
 	if r.Next != "" {
 		b.WriteString("\n" + r.Next + "\n")
@@ -102,51 +103,6 @@ func loginsLeftWarning(left []string) string {
 	return "could not remove the stand-in login " + strings.Join(left, ", ") +
 		". An agent that reads it will not be signed in. Run 'onecli disconnect' again, or take only the stand-in out of the file: " +
 		"what else is in it is yours"
-}
-
-// leftAlone is what connect or run left in a place that holds no session:
-// the files that hold a stand-in login, and the agent config files that
-// hold a proxy line of onecli's.
-type leftAlone struct {
-	home   string
-	logins []string
-	proxy  []string
-}
-
-// leftAlonePreview is what a dry run shows of it.
-type leftAlonePreview struct {
-	Logins []string `json:"agent_logins,omitempty"`
-	Proxy  []string `json:"proxy_settings,omitempty"`
-}
-
-// undoLeftAlone takes out the stand-in logins and proxy lines of a place
-// that holds no session. ok is false when there are none (see leftAlone).
-func (o *disconnectOptions) undoLeftAlone() (disconnectResult, bool) {
-	left := o.leftAlone()
-	if len(left.logins)+len(left.proxy) == 0 {
-		return disconnectResult{}, false
-	}
-	home := left.home
-	res := disconnectResult{Reason: "this place holds none"}
-	res.Detached = undoAgentSettings(home, [][2]string{{claudeTokenVar, claudeTokenPlaceholder}})
-	res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, o.f.Getenv("JCODE_HOME"))
-	return res, true
-}
-
-// leftAlone reads what connect or run left in a place that holds no
-// session. It changes nothing, so a dry run shows the same files a
-// disconnect would change.
-func (o *disconnectOptions) leftAlone() leftAlone {
-	// Not inside a run: its agent is using the stand-in it was given, and
-	// the run's session is not this command's to end either.
-	if insideRun() {
-		return leftAlone{}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return leftAlone{}
-	}
-	return leftAlone{home: home, logins: heldStandIns(home, o.f.Getenv("JCODE_HOME")), proxy: ownedRunConfig(home)}
 }
 
 type disconnectResult struct {
@@ -233,6 +189,43 @@ func (o *disconnectOptions) endShellSession(ctx context.Context, token string) *
 	return out
 }
 
+// runWithNoSession is a disconnect where no session is held. A stand-in
+// login or a proxy line may be here all the same: one 'onecli run' left, or
+// one an earlier disconnect could not take out. It is taken out, and that is
+// this command's answer. With none there is nothing to disconnect.
+func (o *disconnectOptions) runWithNoSession() error {
+	f := o.f
+	res := disconnectResult{Reason: "this place holds none"}
+	// Not inside a run: its agent is using the stand-in it was given, and
+	// the run's session is not this command's to end either.
+	if home, err := os.UserHomeDir(); err == nil && !insideRun() {
+		res.Detached = undoRunConfig(home, o.DryRun)
+		res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, f.Getenv, o.DryRun)
+	}
+	if len(res.Detached)+len(res.LoginsRemoved)+len(res.LoginsLeft) == 0 {
+		return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
+	}
+	if o.DryRun {
+		return f.Printer().DryRun("Would remove the stand-in logins and proxy settings. No agent session is held here",
+			addAgentFiles(map[string]any{}, res.Detached, res.LoginsRemoved, res.LoginsLeft))
+	}
+	if len(res.LoginsLeft) > 0 {
+		f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
+	}
+	return f.Printer().Print(res, disconnectView)
+}
+
+// addAgentFiles adds to a dry run's payload the agents' files a disconnect
+// would change, and the ones it could not read.
+func addAgentFiles(payload map[string]any, proxy, logins, left []string) map[string]any {
+	for key, files := range map[string][]string{"proxy_settings": proxy, "agent_logins": logins, "agent_logins_left": left} {
+		if len(files) > 0 {
+			payload[key] = files
+		}
+	}
+	return payload
+}
+
 func (o *disconnectOptions) run(ctx context.Context) error {
 	f := o.f
 	dir, err := sessionenv.Dir()
@@ -259,25 +252,7 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		token, client, shellToken = shellToken, f.SessionAPI(), ""
 	}
 	if readErr != nil && token == "" {
-		// No session here, but a stand-in login may be: one 'onecli run'
-		// gave an agent, or one an earlier disconnect could not take out.
-		// It is taken out, and that is this command's answer.
-		// A dry run reads only, and never reaches the removal below.
-		if o.DryRun {
-			left := o.leftAlone()
-			if len(left.logins)+len(left.proxy) == 0 {
-				return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
-			}
-			return f.Printer().DryRun("Would remove the stand-in logins and proxy settings. No agent session is held here",
-				leftAlonePreview{Logins: left.logins, Proxy: left.proxy})
-		}
-		if res, ok := o.undoLeftAlone(); ok {
-			if len(res.LoginsLeft) > 0 {
-				f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))
-			}
-			return f.Printer().Print(res, disconnectView)
-		}
-		return notConnected("nothing to disconnect: no agent.env and no ONECLI_AGENT_TOKEN")
+		return o.runWithNoSession()
 	}
 	sessionID := vals[sessionenv.SessionIDVar]
 	if sessionID != "" && validate.ResourceID(sessionID) != nil {
@@ -293,12 +268,8 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 			}
 		}
 		if home, err := os.UserHomeDir(); err == nil {
-			if held := heldStandIns(home, f.Getenv("JCODE_HOME")); len(held) > 0 {
-				payload["agent_logins"] = held
-			}
-			if owned := ownedRunConfig(home); len(owned) > 0 {
-				payload["proxy_settings"] = owned
-			}
+			logins, left := undoAgentLogins(home, f.Getenv, true)
+			addAgentFiles(payload, undoRunConfig(home, true), logins, left)
 		}
 		return f.Printer().DryRun("Would end this agent session and delete agent.env", payload)
 	}
@@ -330,10 +301,8 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 		for k, v := range vals {
 			pairs = append(pairs, [2]string{k, v})
 		}
-		// The stand-in token connect gave Claude Code is not in agent.env.
-		pairs = append(pairs, [2]string{claudeTokenVar, claudeTokenPlaceholder})
 		res.Detached = undoAgentSettings(home, pairs)
-		res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, f.Getenv("JCODE_HOME"))
+		res.LoginsRemoved, res.LoginsLeft = undoAgentLogins(home, f.Getenv, false)
 	}
 	if len(res.LoginsLeft) > 0 {
 		f.Printer().Warn(loginsLeftWarning(res.LoginsLeft))

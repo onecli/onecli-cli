@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-const codexStubRoute = "GET /v1/credential-stubs/codex"
-
 // oldCodexAuth is the placeholder login versions up to 3.24 wrote.
 const oldCodexAuth = `{
   "auth_mode": "chatgpt",
@@ -34,19 +32,8 @@ func codexSession(t *testing.T) (authPath string) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the stand-in agent is a shell script")
 	}
-	home, dir := sessionHome(t)
-	writeEnvFile(t, dir)
+	home := agentHome(t)
 	return filepath.Join(home, ".codex", "auth.json")
-}
-
-func holdCodexAuth(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func readFile(t *testing.T, path string) string {
@@ -58,19 +45,10 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
-// apiCodexAuth is the auth.json the API gives for a vault with a ChatGPT
-// sign-in, and apiKeyCodexAuth the one for a vault with API keys only.
-const (
-	apiCodexAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"h.p.s","access_token":"onecli-managed",` +
-		`"refresh_token":"onecli-managed","account_id":"acc_a"},"last_refresh":"2026-12-22T00:00:00Z"}`
-	apiKeyCodexAuth = `{"auth_mode":"apikey","OPENAI_API_KEY":"onecli-managed"}`
-)
-
-func answersCodexAuth(content string) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, 200, map[string]string{"content": content})
-	}
-}
+// apiCodexAuth is a placeholder ChatGPT login that names an account, as the
+// API gives it.
+const apiCodexAuth = `{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"h.p.s","access_token":"onecli-managed",` +
+	`"refresh_token":"onecli-managed","account_id":"acc_a"},"last_refresh":"2026-12-22T00:00:00Z"}`
 
 // wantBuiltIn checks that path holds the built-in login.
 func wantBuiltIn(t *testing.T, path string) {
@@ -130,9 +108,6 @@ func TestRunCodexGetsALoginThatNamesNoAccountAndNoPlan(t *testing.T) {
 	if mode := fi.Mode().Perm(); mode != 0o600 {
 		t.Errorf("mode = %v, want 0600", mode)
 	}
-	if n := len(h.api.callsTo(codexStubRoute)); n != 0 {
-		t.Errorf("%d calls for the stub with no API key, want 0", n)
-	}
 }
 
 // A placeholder login that names an account is replaced once: the one an
@@ -142,22 +117,18 @@ func TestRunCodexReplacesAPlaceholderThatNamesAnAccountOnce(t *testing.T) {
 	for name, held := range map[string]string{"an older version's": oldCodexAuth, "the API's": apiCodexAuth} {
 		t.Run(name, func(t *testing.T) {
 			path := codexSession(t)
-			holdCodexAuth(t, path, held)
+			put(t, path, held)
 			h := newHarness(t)
-			h.key = testKey
 			runAs(t, h, "codex")
 
 			wantBuiltIn(t, path)
-			if !strings.Contains(h.stderr.String(), "updated ~/.codex/auth.json") {
+			if !strings.Contains(h.stderr.String(), "wrote "+path) {
 				t.Errorf("stderr does not say so: %s", h.stderr)
-			}
-			if n := len(h.api.callsTo(codexStubRoute)); n != 0 {
-				t.Errorf("%d calls for the stub, want 0", n)
 			}
 
 			// Codex writes its own last_refresh: that alone is no reason to write.
 			aged := strings.Replace(readFile(t, path), `"last_refresh": "2`, `"last_refresh": "1`, 1)
-			holdCodexAuth(t, path, aged)
+			put(t, path, aged)
 			runAs(t, newHarness(t), "codex")
 			if got := readFile(t, path); got != aged {
 				t.Errorf("written again: %s", got)
@@ -166,60 +137,80 @@ func TestRunCodexReplacesAPlaceholderThatNamesAnAccountOnce(t *testing.T) {
 	}
 }
 
-// A person's own login, an API key and a file that is not JSON stay byte
-// for byte, and nothing is asked of the API.
+// A person's own login, a setting that keeps logins in the system's keychain
+// and a file that is not JSON stay as they are, and nothing is asked of the
+// API.
 func TestRunCodexKeepsWhatIsThere(t *testing.T) {
-	for name, mine := range map[string]string{
-		"a ChatGPT login": `{"auth_mode":"chatgpt","tokens":{"id_token":"a.b.c","access_token":"mine","refresh_token":"r","account_id":"acc"}}`,
-		"an API key":      apiKeyCodexAuth,
-		"not JSON":        `onecli-managed`,
+	for name, mine := range map[string]struct{ auth, config string }{
+		"a ChatGPT login":           {`{"auth_mode":"chatgpt","tokens":{"id_token":"a.b.c","access_token":"mine","refresh_token":"r","account_id":"acc"}}`, ""},
+		"an API key":                {`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-mine"}`, ""},
+		"a key beside a stand-in":   {`{"OPENAI_API_KEY":"sk-mine","tokens":{"access_token":"onecli-managed"}}`, ""},
+		"not JSON":                  {`onecli-managed`, ""},
+		"a login in the keychain":   {"", "cli_auth_credentials_store = \"keyring\"\n"},
+		"a login in either of both": {"", "model = \"x\"\ncli_auth_credentials_store = 'auto' # mine\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := codexSession(t)
-			holdCodexAuth(t, path, mine)
+			if mine.auth != "" {
+				put(t, path, mine.auth)
+			}
+			if mine.config != "" {
+				put(t, filepath.Join(filepath.Dir(path), "config.toml"), mine.config)
+			}
 			h := newHarness(t)
-			h.key = testKey
 			runAs(t, h, "codex")
 
-			if got := readFile(t, path); got != mine {
-				t.Errorf("auth.json = %s, want it untouched", got)
+			if data, err := os.ReadFile(path); mine.auth == "" && !os.IsNotExist(err) || string(data) != mine.auth {
+				t.Errorf("auth.json = %s (%v), want it untouched", data, err)
 			}
-			if n := len(h.api.callsTo(codexStubRoute)); n != 0 {
-				t.Errorf("%d calls for the stub, want 0", n)
+			if n := len(h.api.callsTo(sessionServicesRoute)); n != 0 {
+				t.Errorf("%d calls for the services, want 0", n)
 			}
 		})
 	}
 }
 
-// With an API key and no file, the API says when the vault holds only API
-// keys. Any other answer gives the built-in login, and so does a ChatGPT
-// login: its account can be another vault's than the run's.
-func TestRunCodexTakesOnlyAnAPIKeyLoginFromTheAPI(t *testing.T) {
-	for name, tc := range map[string]struct {
-		answer http.HandlerFunc
-		taken  bool
+// The login follows the kind of OpenAI key the run's session holds, also
+// where a stand-in of the other kind is there: with a ChatGPT login Codex
+// calls a host an API key is not for, and the other way round. Without an
+// answer, or an OpenAI key, it is a ChatGPT login.
+func TestRunCodexsLoginFollowsTheKindOfKeyTheSessionHolds(t *testing.T) {
+	builtIn, err := builtInCodexAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		services []string
+		held     string
+		mode     string
 	}{
-		"API keys only":   {answersCodexAuth(apiKeyCodexAuth), true},
-		"a ChatGPT login": {answersCodexAuth(apiCodexAuth), false},
-		"an empty stub":   {answersCodexAuth(""), false},
-		"no vault named": {func(w http.ResponseWriter, _ *http.Request) {
-			writeV2Error(w, 401, "unauthorized", "no vault")
-		}, false},
+		"an API key":                      {[]string{"openai-key"}, "", "apikey"},
+		"an API key and the other login":  {[]string{"openai-key"}, string(builtIn), "apikey"},
+		"a ChatGPT sign-in":               {[]string{"openai"}, "", "chatgpt"},
+		"a sign-in and the other login":   {[]string{"openai"}, codexAPIKeyStandIn, "chatgpt"},
+		"both":                            {[]string{"openai", "openai-key"}, "", "chatgpt"},
+		"no OpenAI key":                   {[]string{"anthropic"}, "", "chatgpt"},
+		"services that could not be read": {nil, "", "chatgpt"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := codexSession(t)
-			h := newHarness(t)
-			h.key = testKey
-			h.api.on(codexStubRoute, tc.answer)
-			runAs(t, h, "codex")
-
-			if !tc.taken {
-				wantBuiltIn(t, path)
-			} else if got := readFile(t, path); got != apiKeyCodexAuth {
-				t.Errorf("auth.json = %s, want the API's", got)
+			if c.held != "" {
+				put(t, path, c.held)
 			}
-			if n := len(h.api.callsTo(codexStubRoute)); n != 1 {
-				t.Errorf("%d calls for the stub, want 1", n)
+			h := newHarness(t)
+			modelServices(h, c.services...)
+			if c.services == nil {
+				h.api.on(sessionServicesRoute, session(func(w http.ResponseWriter, _ *http.Request) {
+					writeV2Error(w, 500, "internal", "boom")
+				}))
+			}
+			runAs(t, h, "codex")
+			data := []byte(readFile(t, path))
+			if got := codexAuthIn(data); got.AuthMode != c.mode || !codexStandIn(data) {
+				t.Errorf("auth.json = %s, want a stand-in of the %s kind", data, c.mode)
+			}
+			if c.services == nil && !strings.Contains(h.stderr.String(), "could not read the session's services") {
+				t.Errorf("stderr does not say the services were not read: %s", h.stderr)
 			}
 		})
 	}
@@ -230,21 +221,33 @@ func TestRunCodexKeepsALoginMadeMeanwhile(t *testing.T) {
 	const mine = `{"auth_mode":"chatgpt","tokens":{"access_token":"mine"}}`
 	path := codexSession(t)
 	h := newHarness(t)
-	h.key = testKey
-	h.api.on(codexStubRoute, func(w http.ResponseWriter, r *http.Request) {
-		holdCodexAuth(t, path, mine)
-		answersCodexAuth(apiKeyCodexAuth)(w, r)
-	})
+	h.api.on(sessionServicesRoute, session(func(w http.ResponseWriter, _ *http.Request) {
+		put(t, path, mine)
+		writeJSON(w, 200, map[string]any{"data": []any{}, "nextCursor": nil})
+	}))
 	runAs(t, h, "codex")
 	if got := readFile(t, path); got != mine {
 		t.Errorf("auth.json = %s, want the person's", got)
 	}
 }
 
+// Codex reads its login in the folder CODEX_HOME names: the stand-in goes
+// there.
+func TestRunCodexsLoginIsInTheFolderCodexReads(t *testing.T) {
+	path := codexSession(t)
+	custom := filepath.Join(t.TempDir(), "codex")
+	t.Setenv("CODEX_HOME", custom)
+	runAs(t, newHarness(t), "codex")
+	wantBuiltIn(t, filepath.Join(custom, "auth.json"))
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("a login in a folder Codex does not read (%v)", err)
+	}
+}
+
 // A dry run writes no login, and leaves the old placeholder.
 func TestRunCodexDryRunWritesNoLogin(t *testing.T) {
 	path := codexSession(t)
-	holdCodexAuth(t, path, oldCodexAuth)
+	put(t, path, oldCodexAuth)
 	standIn(t, "codex")
 	newHarness(t).ok("run", "--dry-run", "--", "codex")
 	if got := readFile(t, path); got != oldCodexAuth {

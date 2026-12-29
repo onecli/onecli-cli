@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
-	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 )
 
@@ -66,68 +64,34 @@ func builtInCodexAuth() ([]byte, error) {
 	}, "", "  ")
 }
 
-// newCodexAuth is the auth.json for a home that has none: builtIn, or the
-// API's when it says the vault holds only API keys. A ChatGPT login the API
-// gives is not used: it can name the account of another vault than the
-// run's, and Codex refuses that.
-func newCodexAuth(ctx context.Context, client *api.Client, builtIn []byte) []byte {
-	if client != nil {
-		stub, err := client.GetCredentialStub(ctx, "codex")
-		if err == nil && codexAuthIn([]byte(stub.Content)).AuthMode == "apikey" {
-			return []byte(stub.Content)
-		}
-	}
-	return builtIn
-}
-
-// ensureCodexAuthStub makes sure ~/.codex/auth.json holds a login Codex can
-// start with, and says when it wrote one. A failure is a warning: the run
-// goes on.
-func ensureCodexAuthStub(ctx context.Context, out *output.Printer, client *api.Client) {
+// ensureCodexAuthStub gives Codex a stand-in login for a run when it has
+// none of its own, in the folder Codex reads with env, and says when it
+// wrote one. It is a key when the session holds OpenAI keys only. Else it
+// is a ChatGPT login, also when the services could not be read. A failure
+// is a warning: the run goes on.
+func ensureCodexAuthStub(ctx context.Context, out *output.Printer, session sessionAccess, env []string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	done, err := writeCodexAuth(ctx, client, filepath.Join(home, ".codex", "auth.json"))
-	if err != nil {
-		out.Stderr(fmt.Sprintf("onecli: warning: could not write codex auth stub: %v", err))
+	path := filepath.Join(codexDir(home, func(name string) string { return envLookup(env, name) }), "auth.json")
+	if codexHasLogin(path) {
 		return
 	}
-	if done != "" {
-		out.Stderr(fmt.Sprintf("onecli: %s ~/.codex/auth.json stub for gateway auth.", done))
-	}
-}
-
-// writeCodexAuth creates the auth.json at path when there is none, and
-// replaces a placeholder login that is not the built-in one: older versions
-// named an account in it that Codex now refuses. A login of the person's own
-// is left as it is, also one they make while the API is asked: a new file
-// never lands on another, and a replacement asks nothing and follows its
-// read at once. It returns what it did, or "" when it wrote nothing.
-func writeCodexAuth(ctx context.Context, client *api.Client, path string) (string, error) {
-	builtIn, err := builtInCodexAuth()
+	services, err := session.client.Services(ctx, session.token)
 	if err != nil {
-		return "", err
+		out.Warn("could not read the session's services, so Codex gets a stand-in ChatGPT login: " + err.Error())
 	}
-	held, err := os.ReadFile(path)
-	if err == nil {
-		login := codexAuthIn(held).Tokens
-		if login.AccessToken != gatewayManagedToken || login == codexAuthIn(builtIn).Tokens {
-			return "", nil
-		}
-		return "updated", writePrivateInPlace(path, builtIn)
+	hosts, held := modelKeyHosts(services)[openAIProvider]
+	wrote := false
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
+		wrote, err = giveCodexLogin(path, !held || slices.Contains(hosts, chatGPTHost))
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+	if err != nil {
+		out.Warn("could not write Codex's stand-in login: " + err.Error())
+		return
 	}
-
-	content := newCodexAuth(ctx, client, builtIn)
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return "", err
+	if wrote {
+		out.Stderr(fmt.Sprintf("onecli: wrote %s stub for gateway auth.", path))
 	}
-	err = writeNewFile(path, content)
-	if errors.Is(err, fs.ErrExist) {
-		return "", nil
-	}
-	return "created", err
 }
