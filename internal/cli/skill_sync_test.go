@@ -237,32 +237,30 @@ func TestSkillNoticeOnlyForAPersonWatching(t *testing.T) {
 	}
 }
 
-// skillLeftAfterSync is skillNoticeAfterSync with its notice told, then
-// Claude Code's skill changed by hand and the page read again: the sync
-// leaves that file, and it returns the file's path.
-func skillLeftAfterSync(t *testing.T) (*harness, string) {
+// skillChangedByHand is skillNoticeAfterSync with its notice told, then
+// Claude Code's skill changed by hand, and no sync since. It returns the
+// file's path.
+func skillChangedByHand(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := skillNoticeAfterSync(t)
 	h.syncer.Noticed()
 	path := skill.Path(h.syncer.Home, ".claude")
 	write(t, path, "my own skill")
-	if err := h.syncer.Sync(t.Context()); err != nil {
-		t.Fatal(err)
-	}
 	return h, path
 }
 
 // A skill file that is not the one onecli wrote is never brought up to
 // date, and nothing in it says so: an agent follows it as it stands. A
-// person is told which agents have one and how to hand the file back.
+// person is told which agents have one and how to hand the file back, at
+// the first command after the change.
 func TestAPersonIsToldOfASkillOnecliDoesNotUpdate(t *testing.T) {
-	h, path := skillLeftAfterSync(t)
+	h, path := skillChangedByHand(t)
 	h.ok("version")
 	got := h.stderr.String()
 	for _, want := range []string{
-		"onecli does not update the OneCLI skill of Claude Code: the file is not the one onecli wrote",
-		"so the agent may follow an old skill",
-		"To get the current one, delete " + path,
+		"onecli does not update the OneCLI skill of Claude Code: onecli did not write what is there now",
+		"so an agent may follow an old skill",
+		"Delete it, and onecli writes the current one within the hour: " + path,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("stderr %q, want %q", got, want)
@@ -288,13 +286,13 @@ func TestAPersonIsToldOfASkillOnecliDoesNotUpdate(t *testing.T) {
 func TestASkillOnecliDoesNotUpdateIsToldOnlyToAPersonWatching(t *testing.T) {
 	for _, tc := range notWatched {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := skillLeftAfterSync(t)
+			h, _ := skillChangedByHand(t)
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
 			h.inTTY, h.outTTY, h.errTTY = tc.tty, tc.tty, tc.tty
 			h.run(tc.args...)
-			if strings.Contains(h.stderr.String(), "does not update") || len(h.syncer.SkippedNotice()) == 0 {
+			if strings.Contains(h.stderr.String(), "does not update") || len(h.syncer.SkippedNotice(t.Context())) == 0 {
 				t.Fatalf("a notice not meant for this run was shown or lost: %q", h.stderr)
 			}
 		})

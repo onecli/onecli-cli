@@ -650,10 +650,11 @@ load the `onecli` skill.
 The CLI overwrites a skill file only while it is byte for byte what the CLI
 last wrote there. A file someone else put there stays, also a OneCLI skill
 installed by hand, and so does one you changed. Such a file is never brought
-up to date, so at a terminal, and when `onecli run` starts an agent, you are
-told which agents have one: the first time, and again when the skill changed
-and the file lacks that too, at most once a day. To get the CLI's again,
-delete the file.
+up to date, so a person at a terminal is told which agents have one, after a
+command or before `onecli run` starts an agent: the first time, and again
+when the skill changed and the file lacks that too, at most once a day. To
+get the CLI's again, delete the file. The next sync writes it, and
+`onecli run` does so before its agent starts.
 
 `connect` writes the session's proxy settings into Claude Code's
 `~/.claude/settings.json` too, when `~/.claude` exists, for its next start.

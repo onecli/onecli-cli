@@ -107,7 +107,7 @@ func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 		return
 	}
 	if tell {
-		f.noticeSkill(s)
+		f.noticeSkill(cmd.Context(), s)
 	}
 	if s.ClaimSync() && f.StartDetached(skillSyncArg, s.APIHost) != nil {
 		s.ReleaseSync()
@@ -118,7 +118,7 @@ func (f *Factory) syncSkill(cmd *cobra.Command, tell bool) {
 // which agents the background sync wrote the skill for, once (see
 // skill.Syncer.Notice), and which it left with a skill of their own (see
 // noticeSkippedSkill).
-func (f *Factory) noticeSkill(s *skill.Syncer) {
+func (f *Factory) noticeSkill(ctx context.Context, s *skill.Syncer) {
 	if !f.personWatches() {
 		return
 	}
@@ -127,7 +127,7 @@ func (f *Factory) noticeSkill(s *skill.Syncer) {
 			", so the agent knows how to use onecli: to stop that, run 'onecli config set skill off'")
 		s.Noticed()
 	}
-	noticeSkippedSkill(f.Printer(), s)
+	noticeSkippedSkill(ctx, f.Printer(), s)
 }
 
 // noticeSkippedSkill tells a person, who the caller knows is watching,
@@ -135,8 +135,8 @@ func (f *Factory) noticeSkill(s *skill.Syncer) {
 // hand it back (see skill.Syncer.SkippedNotice). Such a file is never
 // brought up to date, and nothing in it says so: an agent follows it as
 // it stands, however old.
-func noticeSkippedSkill(out *output.Printer, s *skill.Syncer) {
-	agents := s.SkippedNotice()
+func noticeSkippedSkill(ctx context.Context, out *output.Printer, s *skill.Syncer) {
+	agents := s.SkippedNotice(ctx)
 	if len(agents) == 0 {
 		return
 	}
@@ -145,9 +145,9 @@ func noticeSkippedSkill(out *output.Printer, s *skill.Syncer) {
 		names[i], paths[i] = a.Name, skill.Path(s.Home, a.Dir)
 	}
 	out.Warn("onecli does not update the OneCLI skill of " + strings.Join(names, ", ") +
-		": the file is not the one onecli wrote, so the agent may follow an old skill. To get the current one, delete " +
+		": onecli did not write what is there now, so an agent may follow an old skill. Delete it, and onecli writes the current one within the hour: " +
 		strings.Join(paths, ", "))
-	s.SkippedNoticed()
+	s.SkippedNoticed(agents)
 }
 
 // runSkillSync is the background sync this binary runs as

@@ -53,7 +53,7 @@ func (f *Factory) ensureSkill(ctx context.Context, out *output.Printer, apiHost 
 		out.Stderr("onecli: could not bring the OneCLI skill up to date, so the agent starts with the one it has: " + output.Clean(err.Error()))
 	}
 	if s != nil && f.personWatches() {
-		noticeSkippedSkill(out, s)
+		noticeSkippedSkill(ctx, out, s)
 	}
 	return path
 }

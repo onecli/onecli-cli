@@ -162,27 +162,24 @@ func TestHelpEnvironmentNamesTheCredentialsFolder(t *testing.T) {
 
 // A word close to no command may be a command of a newer onecli, named by
 // a page or an answer that is newer than this binary. The error says how
-// to get it. A typo gets its suggestion, and no such hint.
+// to get it. A typo gets its suggestion, and a value that is no command's
+// name (a vault's, a key pasted in the wrong place) gets no such hint.
 func TestAnUnknownCommandNamesTheUpdate(t *testing.T) {
 	for _, tc := range []struct {
-		name, help string
-		args       []string
+		name, action string
+		args         []string
 	}{
-		{"of onecli", "onecli --help", []string{"frobnicate", "wait", "abc"}},
-		{"of a group", "onecli vaults --help", []string{"vaults", "frobnicate"}},
+		{"of onecli", "see 'onecli --help'. A newer onecli may have this command: 'onecli update'", []string{"frobnicate", "wait", "abc"}},
+		{"of a group", "see 'onecli vaults --help'. A newer onecli may have this command: 'onecli update'", []string{"vaults", "frobnicate"}},
+		{"a typo", "did you mean 'onecli vaults'? see 'onecli --help'", []string{"vault"}},
+		{"a value", "see 'onecli vaults --help'", []string{"vaults", canary}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newHarness(t).fails(exitcode.CodeUsage, exitcode.Error, tc.args...)
-			if want := "see '" + tc.help + "'. A newer onecli may have this command: 'onecli update'"; e.Action != want {
-				t.Fatalf("action %q, want %q", e.Action, want)
+			if e := newHarness(t).fails(exitcode.CodeUsage, exitcode.Error, tc.args...); e.Action != tc.action {
+				t.Fatalf("action %q, want %q", e.Action, tc.action)
 			}
 		})
 	}
-	t.Run("a typo", func(t *testing.T) {
-		if e := newHarness(t).fails(exitcode.CodeUsage, exitcode.Error, "vault"); strings.Contains(e.Action, "onecli update") {
-			t.Fatalf("a typo was sent to update: %+v", e)
-		}
-	})
 }
 
 func TestUsageErrors(t *testing.T) {
