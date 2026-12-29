@@ -18,7 +18,8 @@ When more than one service could serve a call (two accounts of one app,
 or two keys for one host), the gateway refuses it with multiple_services
 and lists their ids. --service-id names the one to use for every call the
 command makes, for a tool that cannot send the x-onecli-service-id
-header. Its id comes from 'onecli services' or that answer.
+header. Its id comes from 'onecli services', where the name says which
+account it is, or from that answer.
 
 Where the gateway cannot be used as a proxy (a platform's own proxy
 refuses it), exec sends each call to the gateway's address instead, by

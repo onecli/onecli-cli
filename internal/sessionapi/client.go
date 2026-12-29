@@ -542,6 +542,25 @@ type Check struct {
 	// when the decision is needs_approval. It is nil for any other
 	// decision, and from an older API.
 	ApproveURL *string `json:"approveUrl,omitempty"`
+	// Accounts is the accounts of the app this session has. Empty for a
+	// host, or an app it has none of. nil means unknown: an older API
+	// sends none.
+	Accounts []Account `json:"accounts,omitzero"`
+	// AnotherURL is the link where a person adds one more account of the
+	// app. nil for a host, and from an older API.
+	AnotherURL *string `json:"anotherUrl,omitempty"`
+}
+
+// AccountNeedsReconnecting is the Account.State of one its person has to
+// connect again. The other state is "working".
+const AccountNeedsReconnecting = "needs_reconnecting"
+
+// Account is one account of an app the session has. ID is the service id
+// a call names it with.
+type Account struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	State string `json:"state"`
 }
 
 // App is an app of the catalogue: its id (gmail) and its name (Gmail).

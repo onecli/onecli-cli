@@ -4,18 +4,32 @@ one line to send your person. Nothing is sent to the app.
 <app|host> is an app id of the catalogue (gmail, github) or a host
 (api.stripe.com).
 
-Ready, it prints "Gmail is ready." Otherwise it prints three lines: that
-nothing was sent, the line to send your person ("Tap to add Gmail:
-<link>"), and to stop until they say it's done. Send that line as it
-is, and nothing else: only your person can add an app, and the link
-takes them to the one page where they do.
+Ready, it prints which account that is: "Gmail is ready: sam@acme.com."
+Ready is about the accounts it names and no other. With two or more it
+lists each with its id: name the one to use with
+'onecli exec --service-id <id> -- <command>'.
+
+To add a different account of an app that is ready (a personal Gmail next
+to the work one), use --another. It always gives the line to send, "Tap
+to add another Gmail account: <link>", and ready is then false. When your
+person says it's done, 'onecli services' lists the new account and its id.
+It takes an app, not a host, and works once your person claimed the
+account. Never build or change a link yourself.
+
+Not ready, it prints three lines: that nothing was sent, the line to send
+your person ("Tap to add Gmail: <link>"), and to stop until they say it's
+done. Send that line as it is, and nothing else: only your person can add
+an app, and the link takes them to the one page where they do.
 
 Before your person claimed the account 'onecli signup' made, it adds the
 app to what the sign-up asks for, and the line is the claim link.
 
 It succeeds (exit 0) either way: getting the line is what it is for. Read
 ready, or the first line, to know which. It fails only when nothing is
-known: no session, a server that did not answer, a name it refused.
+known: no session, a server that did not answer, a name it refused. With
+--another it also fails when the server has no link for another account.
+
+If you give --vault here, give it to the commands that follow too.
 
 The session is found as for 'onecli check': ONECLI_AGENT_TOKEN, the
 'onecli run' it is inside, agent.env, then your sign-in.
@@ -31,11 +45,14 @@ Usage:
 
 Examples:
   onecli request gmail
+  onecli request gmail --another
   onecli request api.stripe.com
   onecli request github --fields ready,line
   onecli request linear --dry-run
 
 Flags:
+      --another       Get the line to add one more account of the app,
+                      also when it is ready
       --dry-run       Show the request that would be sent, without sending it
       --vault vault   Use this vault with your sign-in, not the session
                       connected here (id, name or slug)

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -157,6 +158,34 @@ func TestApproveURLIsDecoded(t *testing.T) {
 			}
 			if (got.ApproveURL == nil) != (tt.held == nil) || (tt.held != nil && *got.ApproveURL != *tt.held) {
 				t.Errorf("Check.ApproveURL = %v, want %v", got.ApproveURL, tt.held)
+			}
+		})
+	}
+}
+
+// The accounts of the app and the link to add one more are read. An older
+// API sends neither: that is nil, which an empty list is not.
+func TestCheckAccountsAreDecoded(t *testing.T) {
+	const link = "https://app.example.com/v/vlt_1?add=gmail&another=1&session=ses_1"
+	const check = "POST /v2/agent-sessions/me/check"
+	for _, tt := range []struct {
+		name, body string
+		accounts   []Account
+		another    *string
+	}{
+		{name: "sent", body: `{"decision":"allowed","accounts":[{"id":"svc_1","name":"sam@acme.com","state":"needs_reconnecting"}],"anotherUrl":"` + link + `"}`,
+			accounts: []Account{{ID: "svc_1", Name: "sam@acme.com", State: AccountNeedsReconnecting}}, another: new(link)},
+		{name: "a host has none", body: `{"decision":"allowed","accounts":[],"anotherUrl":null}`, accounts: []Account{}},
+		{name: "an older API sends neither", body: `{"decision":"allowed"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := recorder(t, map[string]string{check: tt.body})
+			got, err := c.CheckCall(t.Context(), token, CheckRequest{Service: "gmail"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Accounts, tt.accounts) || !reflect.DeepEqual(got.AnotherURL, tt.another) {
+				t.Errorf("accounts = %#v, another = %v", got.Accounts, got.AnotherURL)
 			}
 		})
 	}
