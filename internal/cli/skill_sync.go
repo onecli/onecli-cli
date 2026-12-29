@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -53,8 +54,10 @@ func newSkillSyncer(version, apiHost string) (*skill.Syncer, error) {
 		agents = append(agents, skill.Agent{Name: a.spec.agentName, Dir: a.spec.syncedSkillsDir(), Found: a.spec.ownDir})
 	}
 	// ~/.onecli is there for every person who runs onecli, so the skill of
-	// other agents is kept only once a run made it.
-	if _, err := os.Stat(skill.Path(home, otherAgents.Dir)); err == nil {
+	// other agents is kept only once a run made its folder. The folder
+	// decides, not the skill file: a person who deletes the file to hand it
+	// back (see noticeSkippedSkill) gets it again, as for any agent.
+	if _, err := os.Stat(filepath.Dir(skill.Path(home, otherAgents.Dir))); err == nil {
 		agents = append(agents, otherAgents)
 	}
 	api := sessionapi.New(apiHost)

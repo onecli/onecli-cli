@@ -385,7 +385,8 @@ func TestARunSyncsTheSkillItselfBeforeItBecomesTheAgent(t *testing.T) {
 }
 
 // The skill a run put under ~/.onecli for an agent this CLI does not know
-// is kept new by the sync too. ~/.onecli alone, which every person who
+// is kept new by the sync too, and written again once it is deleted, as
+// the notice of a changed one says. ~/.onecli alone, which every person who
 // runs onecli has, gets none.
 func TestTheSkillOfOtherAgentsIsKeptOnceARunMadeIt(t *testing.T) {
 	home, _ := sessionHome(t)
@@ -401,17 +402,23 @@ func TestTheSkillOfOtherAgentsIsKeptOnceARunMadeIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s = h.skills()
-	if !slices.Contains(s.Agents, otherAgents) {
-		t.Fatalf("the sync does not keep the skill a run made: %v", s.Agents)
+	path := skill.Path(home, otherAgents.Dir)
+	syncs := func(page string) {
+		t.Helper()
+		s := h.skills()
+		s.Fetch = func(context.Context) (string, error) { return page, nil }
+		if err := s.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != skill.Document(page) {
+			t.Fatalf("the sync did not write the skill a run made: %q", data)
+		}
 	}
-	s.Fetch = func(context.Context) (string, error) { return "# a newer page\n", nil }
-	if err := s.Sync(t.Context()); err != nil {
+	syncs("# a newer page\n")
+	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(skill.Path(home, otherAgents.Dir)); string(data) != skill.Document("# a newer page\n") {
-		t.Fatalf("the sync did not keep it new: %q", data)
-	}
+	syncs("# a newer page\n")
 }
 
 func TestSkillSyncRefusesAnAPIURLThatCouldCarryACredential(t *testing.T) {
