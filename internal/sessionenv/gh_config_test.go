@@ -37,23 +37,19 @@ func TestWriteGHConfigReplacesWhatIsThereAndIsForItsOwnerAlone(t *testing.T) {
 			t.Errorf("%s: mode %v, %v; want 0600", path, fi.Mode().Perm(), err)
 		}
 	}
-	if err := RemoveGHConfig(dir); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(folder); !os.IsNotExist(err) {
-		t.Errorf("the folder is still there: %v", err)
-	}
-	if err := RemoveGHConfig(dir); err != nil {
-		t.Errorf("removing a folder that is not there: %v", err)
-	}
 }
 
-// A shell that reads agent.env never keeps a GH_TOKEN of its own. gh's
-// placeholder is in its folder, so no other tool finds one in GH_TOKEN,
-// unless gh would then use a GITHUB_TOKEN of the shell or has no folder.
-func TestAgentEnvMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
+// A shell that reads agent.env never keeps a GH_TOKEN of its own: it is the
+// placeholder. Only where jcode is set up is it empty, with the placeholder
+// in gh's folder, unless gh would then use a GITHUB_TOKEN of the shell or has
+// no folder.
+func TestAgentEnvMovesGHsPlaceholderOutOfGHTokenForJcodeAlone(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("agent.env is read by a POSIX shell")
+	}
+	withJcode, without, jcodeHome := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(withJcode, ".jcode"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -61,11 +57,15 @@ func TestAgentEnvMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
 		noFolder bool
 		inFolder bool
 	}{
-		{name: "nothing of the shell's own", inFolder: true},
-		{name: "a GH_TOKEN of the shell", env: []string{"GH_TOKEN=ghp_shell"}, inFolder: true},
-		{name: "an empty GITHUB_TOKEN", env: []string{"GITHUB_TOKEN="}, inFolder: true},
-		{name: "a GITHUB_TOKEN of the shell", env: []string{"GITHUB_TOKEN=ghp_shell"}},
-		{name: "no folder", noFolder: true},
+		{name: "jcode", env: []string{"HOME=" + withJcode}, inFolder: true},
+		{name: "jcode in JCODE_HOME", env: []string{"HOME=" + without, "JCODE_HOME=" + jcodeHome}, inFolder: true},
+		{name: "jcode and a GH_TOKEN of the shell", env: []string{"HOME=" + withJcode, "GH_TOKEN=ghp_shell"}, inFolder: true},
+		{name: "jcode and an empty GITHUB_TOKEN", env: []string{"HOME=" + withJcode, "GITHUB_TOKEN="}, inFolder: true},
+		{name: "jcode and a GITHUB_TOKEN of the shell", env: []string{"HOME=" + withJcode, "GITHUB_TOKEN=ghp_shell"}},
+		{name: "jcode and no folder", env: []string{"HOME=" + withJcode}, noFolder: true},
+		{name: "no jcode", env: []string{"HOME=" + without, "GH_TOKEN=ghp_shell"}},
+		{name: "JCODE_HOME names no folder", env: []string{"HOME=" + withJcode, "JCODE_HOME=" + filepath.Join(without, "none")}},
+		{name: "no HOME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -74,7 +74,7 @@ func TestAgentEnvMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.noFolder {
-				if err := RemoveGHConfig(dir); err != nil {
+				if err := os.RemoveAll(folder); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -95,7 +95,7 @@ func TestAgentEnvMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
 				t.Errorf("GH_TOKEN|GH_CONFIG_DIR = %q, %v; want %q", got, err, want)
 			}
 
-			// What disconnect reads back is the plain lines, as before.
+			// What disconnect reads back is the plain lines alone.
 			vals, err := Read(path)
 			if err != nil || len(vals) != len(s.Pairs()) || vals[GHTokenVar] != GHTokenPlaceholder {
 				t.Errorf("Read = %d values, GH_TOKEN %q, %v", len(vals), vals[GHTokenVar], err)

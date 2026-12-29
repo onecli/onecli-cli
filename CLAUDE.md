@@ -57,7 +57,7 @@ internal/cli/        # the command tree, one file per command family
 internal/output/     # Printer: text at a terminal, JSON otherwise; errors; prompts; Clean
 internal/api/        # client for the person's calls (/v2, API key), one file per resource
 internal/sessionapi/ # client for a session's own calls (its token)
-internal/sessionenv/ # agent.env, the CA bundle, the shell profile line
+internal/sessionenv/ # agent.env, the CA bundle, gh's login folder, the shell profile line
 internal/auth/       # the stored sign-in (~/.onecli/credentials, or the folder ONECLI_CREDENTIALS_DIR names:
                      #   device-key, device, api-key, auth-key, api-host, 0600)
 internal/filelock/   # the lock both stores of the credentials folder take around a read-then-write

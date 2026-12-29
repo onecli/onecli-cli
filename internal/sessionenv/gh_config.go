@@ -2,7 +2,6 @@ package sessionenv
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 )
 
@@ -40,6 +39,10 @@ const ghConfig = "version: \"1\"\n"
 // WriteGHConfig writes gh's login folder in dir and returns its path. It
 // holds no secret: its token is GHTokenPlaceholder. What an earlier session
 // left in the two files is replaced.
+//
+// Nothing removes the folder again, as with the certificate files: a shell
+// still open after a disconnect names it, and with no login there gh would
+// go on to the person's own in the system's keyring.
 func WriteGHConfig(dir string) (string, error) {
 	folder := filepath.Join(dir, GHConfigDirName)
 	if err := EnsurePrivateDir(folder); err != nil {
@@ -53,23 +56,25 @@ func WriteGHConfig(dir string) (string, error) {
 	return folder, nil
 }
 
-// RemoveGHConfig removes the folder WriteGHConfig made in dir. None there is
-// no error.
-func RemoveGHConfig(dir string) error {
-	return os.RemoveAll(filepath.Join(dir, GHConfigDirName))
-}
-
 // ghConfigText is the end of agent.env that moves gh's placeholder out of
-// GH_TOKEN and into gh's login folder. Other tools read GH_TOKEN too, and
-// some take any value there for a GitHub Copilot login. GH_TOKEN is left
-// empty, not unset, so a token of the shell still never reaches the agent.
-// It keeps the placeholder when the shell has a GITHUB_TOKEN, which gh would
-// use in its place, and when the folder is not there.
+// GH_TOKEN and into gh's login folder, where jcode is set up: jcode takes any
+// GH_TOKEN for a GitHub Copilot login. GH_TOKEN is left empty, not unset, so
+// a token of the shell still never reaches the agent.
+//
+// Everywhere else GH_TOKEN keeps the placeholder, which guards more: over it
+// gh reads no GITHUB_TOKEN set later and no keyring, and refuses to log in or
+// out. It also stays when the shell has a GITHUB_TOKEN, which gh would use in
+// its place, and when the folder is not there.
+//
+// Both names are set on one line, which Read does not take for a value: it
+// still finds the placeholder that disconnect takes out of an agent's
+// settings.
 func ghConfigText(folder string) string {
-	return `# gh: its placeholder is in a folder of its own. Other tools take a GH_TOKEN
-# for a GitHub Copilot login. With a GITHUB_TOKEN here gh would use that one,
-# so GH_TOKEN stays.
-if [ -z "${GITHUB_TOKEN-}" ] && [ -r '` + folder + `/` + ghHostsFile + `' ]; then
+	return `# gh: jcode takes any GH_TOKEN for a GitHub Copilot login. Where jcode is set
+# up, gh's placeholder is in a folder of its own. With a GITHUB_TOKEN here gh
+# would use that one, so GH_TOKEN stays.
+if [ -z "${GITHUB_TOKEN-}" ] && [ -d "${JCODE_HOME:-${HOME-}/.jcode}" ] &&
+  [ -r '` + folder + `/` + ghHostsFile + `' ]; then
   export GH_TOKEN= GH_CONFIG_DIR='` + folder + `'
 fi
 `

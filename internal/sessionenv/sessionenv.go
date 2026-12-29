@@ -288,8 +288,8 @@ type Settings struct {
 	Address    string
 	CAFile     string
 	BundleFile string
-	// GHConfigDir is gh's login folder (see WriteGHConfig). Empty leaves
-	// gh's placeholder in GH_TOKEN alone.
+	// GHConfigDir is gh's login folder (see WriteGHConfig). Empty keeps gh's
+	// placeholder in GH_TOKEN everywhere, also for jcode (see ghConfigText).
 	GHConfigDir string
 }
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,10 +30,12 @@ func personsGH(t *testing.T, folder string) (unchanged func()) {
 	}
 }
 
-// connect gives gh a login folder of its own and disconnect takes it out.
-// The person's own is never touched, also with agent.env in ~/.config,
-// where a folder named gh would be theirs.
-func TestConnectGivesGHAFolderOfItsOwnAndDisconnectRemovesIt(t *testing.T) {
+// connect gives gh a login folder of its own. disconnect leaves it, as it
+// leaves the certificates: a shell still open names it, and without it gh
+// would go on to the person's own login in the system's keyring. The person's
+// own folder is never touched, also with agent.env in ~/.config, where a
+// folder named gh would be theirs.
+func TestConnectGivesGHAFolderOfItsOwnAndDisconnectLeavesIt(t *testing.T) {
 	for _, inConfig := range []bool{false, true} {
 		home, dir := sessionHome(t)
 		if inConfig {
@@ -46,30 +49,31 @@ func TestConnectGivesGHAFolderOfItsOwnAndDisconnectRemovesIt(t *testing.T) {
 		h := newHarness(t)
 		t.Setenv(sessionenv.TokenVar, testToken)
 		folder := filepath.Join(dir, sessionenv.GHConfigDirName)
+		holdsPlaceholder := func(after string) {
+			t.Helper()
+			hosts, err := os.ReadFile(filepath.Join(folder, "hosts.yml"))
+			if err != nil || !strings.Contains(string(hosts), sessionenv.GHTokenPlaceholder) {
+				t.Fatalf("gh's login after %s = %q, %v", after, hosts, err)
+			}
+			unchanged()
+		}
 
 		h.ok("connect", "--from-env", "--dry-run")
 		if _, err := os.Stat(folder); !os.IsNotExist(err) {
 			t.Fatalf("a dry run made the folder: %v", err)
 		}
 		h.ok("connect", "--from-env")
-		hosts, err := os.ReadFile(filepath.Join(folder, "hosts.yml"))
-		if err != nil || !strings.Contains(string(hosts), sessionenv.GHTokenPlaceholder) {
-			t.Fatalf("gh's login = %q, %v", hosts, err)
-		}
-		if env, err := os.ReadFile(filepath.Join(dir, sessionenv.FileName)); err != nil || !strings.Contains(string(env), folder) {
+		holdsPlaceholder("connect")
+		envPath := filepath.Join(dir, sessionenv.FileName)
+		if env, err := os.ReadFile(envPath); err != nil || !strings.Contains(string(env), folder) {
 			t.Errorf("agent.env does not name %s: %v", folder, err)
 		}
-		unchanged()
 
-		h.ok("disconnect", "--local-only", "--dry-run")
-		if _, err := os.Stat(folder); err != nil {
-			t.Fatalf("a dry run removed the folder: %v", err)
-		}
 		h.ok("disconnect", "--local-only")
-		if _, err := os.Stat(folder); !os.IsNotExist(err) {
-			t.Errorf("disconnect left the folder: %v", err)
+		if _, err := os.Stat(envPath); !os.IsNotExist(err) {
+			t.Errorf("disconnect left agent.env: %v", err)
 		}
-		unchanged()
+		holdsPlaceholder("disconnect")
 	}
 }
 
@@ -88,7 +92,7 @@ func TestConnectKeepsTheSessionWhenGHsFolderCannotBeWritten(t *testing.T) {
 	t.Setenv(sessionenv.TokenVar, testToken)
 	h.ok("connect", "--from-env")
 	got := h.object()
-	if warning, _ := got["gh_warning"].(string); got["connected"] != true || !strings.Contains(warning, "GH_TOKEN") {
+	if warning, _ := got["gh_warning"].(string); got["connected"] != true || !strings.HasSuffix(warning, ghConfigFallback) {
 		t.Errorf("connect = %v", got)
 	}
 	path := filepath.Join(dir, sessionenv.FileName)
@@ -101,23 +105,29 @@ func TestConnectKeepsTheSessionWhenGHsFolderCannotBeWritten(t *testing.T) {
 	}
 }
 
-// An agent run starts finds no value in GH_TOKEN to take for a GitHub
+// jcode, started by run, finds no value in GH_TOKEN to take for a GitHub
 // Copilot login, and gh its placeholder in a folder of its own. With a
-// GITHUB_TOKEN of the shell, or no folder, gh keeps it in GH_TOKEN.
-func TestRunMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
+// GITHUB_TOKEN of the shell, or no folder, gh keeps it in GH_TOKEN. So it does
+// for every other agent. A dry run names what the run would set.
+func TestRunMovesGHsPlaceholderOutOfGHTokenForJcodeAlone(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		env      []string
-		blocked  bool
-		inFolder bool
+		name        string
+		agent       string
+		githubToken string
+		blocked     bool
+		inFolder    bool
 	}{
-		{name: "as a run builds it", inFolder: true},
-		{name: "an empty GITHUB_TOKEN", env: []string{"GITHUB_TOKEN="}, inFolder: true},
-		{name: "a GITHUB_TOKEN of the shell", env: []string{"GITHUB_TOKEN=ghp_shell"}},
-		{name: "a folder that cannot be made", blocked: true},
+		{name: "jcode", agent: "jcode", inFolder: true},
+		{name: "jcode and a GITHUB_TOKEN of the shell", agent: "jcode", githubToken: "ghp_shell"},
+		{name: "jcode and a folder that cannot be made", agent: "jcode", blocked: true},
+		{name: "another agent", agent: "claude"},
+		{name: "a command run does not know", agent: "some-agent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home, _ := sessionHome(t)
+			home := jcodeSession(t)
+			t.Setenv(sessionenv.GHTokenVar, "ghp_shell")
+			t.Setenv(sessionenv.GHConfigDirVar, "")
+			t.Setenv(sessionenv.GitHubTokenVar, tc.githubToken)
 			unchanged := personsGH(t, filepath.Join(home, ".config", "gh"))
 			folder := filepath.Join(home, ".onecli", sessionenv.GHConfigDirName)
 			if tc.blocked {
@@ -129,7 +139,7 @@ func TestRunMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
 				}
 			}
 			h := newHarness(t)
-			env := withGHConfig(h.factory().Printer(), append(tc.env, "GH_TOKEN="+sessionenv.GHTokenPlaceholder))
+			env := runAs(t, h, tc.agent)
 			wantToken, wantDir := sessionenv.GHTokenPlaceholder, ""
 			if tc.inFolder {
 				wantToken, wantDir = "", folder
@@ -140,7 +150,18 @@ func TestRunMovesGHsPlaceholderOutOfGHToken(t *testing.T) {
 			if got := envLookup(env, sessionenv.GHConfigDirVar); got != wantDir {
 				t.Errorf("GH_CONFIG_DIR = %q, want %q", got, wantDir)
 			}
+			if warned := strings.Contains(h.stderr.String(), ghConfigFallback); warned != tc.blocked {
+				t.Errorf("warned = %v, want %v: %s", warned, tc.blocked, h.stderr.String())
+			}
 			unchanged()
+
+			if tc.blocked {
+				return // a dry run writes nothing, so it cannot know
+			}
+			names, _ := runDryRun(t, h, "--", tc.agent)["env_injected"].([]any)
+			if named := slices.Contains(names, any(sessionenv.GHConfigDirVar)); named != tc.inFolder {
+				t.Errorf("a dry run names GH_CONFIG_DIR = %v, want %v", named, tc.inFolder)
+			}
 		})
 	}
 }

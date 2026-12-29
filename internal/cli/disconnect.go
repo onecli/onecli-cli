@@ -201,7 +201,7 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 	}
 
 	if o.DryRun {
-		payload := map[string]any{"agent_env": envPath, "gh_config": filepath.Join(dir, sessionenv.GHConfigDirName), "session_id": sessionID}
+		payload := map[string]any{"agent_env": envPath, "session_id": sessionID}
 		if !o.KeepRemote && token != "" {
 			payload["request"] = map[string]any{"method": "DELETE", "path": "/v2/agent-sessions/me"}
 			if shellToken != "" {
@@ -245,9 +245,6 @@ func (o *disconnectOptions) run(ctx context.Context) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("deleting %s: %w", envPath, err)
 	}
-	// Nothing names the folder now and it holds no secret, so a failure to
-	// remove it changes nothing the person asked for.
-	_ = sessionenv.RemoveGHConfig(dir)
 	if profiles, err := sessionenv.EveryProfilePath(); err == nil {
 		for _, profile := range profiles {
 			if changed, err := sessionenv.RemoveProfileLine(profile, envPath); err == nil && changed {

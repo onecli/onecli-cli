@@ -163,7 +163,8 @@ type connectedResult struct {
 	Gateway   string  `json:"gateway"`
 	AgentEnv  string  `json:"agent_env"`
 	CAFile    string  `json:"ca_file"`
-	// GHWarning says why gh has no login folder of its own. gh works.
+	// GHWarning says why gh has no login folder of its own. gh works, and
+	// jcode may not (see ghConfigFallback).
 	GHWarning string `json:"gh_warning,omitempty"`
 	// Profiles are the shell login files that now read agent.env: one for
 	// each shell here that reads its own (see sessionenv.ProfilePaths).
@@ -221,7 +222,7 @@ func saveSession(ctx context.Context, dir string, pem []byte, apiHost, gateway s
 		Next:      "open a new shell, or run: . " + envPath,
 	}
 	if ghErr != nil {
-		res.GHWarning = ghErr.Error() + "; gh reads its placeholder from GH_TOKEN instead"
+		res.GHWarning = ghErr.Error() + ghConfigFallback
 	}
 	if !noProfile {
 		if profiles, err := sessionenv.ProfilePaths(); err == nil {
