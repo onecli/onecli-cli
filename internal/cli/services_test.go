@@ -58,3 +58,35 @@ func TestServicesStopsAnEndlessCursor(t *testing.T) {
 		t.Fatal("an endless list did not stop")
 	}
 }
+
+// Two accounts of one app are two rows of the same app: each row has the
+// account's name next to the id that picks it.
+func TestServicesTellsTwoAccountsOfOneAppApart(t *testing.T) {
+	sessionHome(t)
+	t.Setenv(sessionenv.TokenVar, testToken)
+	h := newHarness(t)
+	gmail := func(id, name string) map[string]any {
+		return map[string]any{"id": id, "kind": "app", "name": name, "app": "gmail", "hosts": []string{"gmail.googleapis.com"},
+			"allows": []string{"read"}, "needsApproval": false, "state": "working", "example": nil}
+	}
+	h.api.on("GET /v2/agent-sessions/me/services", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, map[string]any{"data": []any{gmail("svc_work", "sam@acme.com"), gmail("svc_home", "sam@example.org")}, "nextCursor": nil})
+	})
+	h.ok("services")
+	list := h.list()
+	if len(list) != 2 || list[0]["name"] != "sam@acme.com" || list[0]["id"] != "svc_work" || list[0]["app"] != "gmail" ||
+		list[1]["name"] != "sam@example.org" || list[1]["id"] != "svc_home" || list[1]["app"] != "gmail" {
+		t.Fatalf("services = %v", list)
+	}
+	h.terminal().ok("services")
+	for _, want := range [][]string{{"sam@acme.com", "svc_work", "gmail"}, {"sam@example.org", "svc_home", "gmail"}} {
+		found := false
+		for line := range strings.Lines(h.stdout.String()) {
+			cells := strings.Fields(line)
+			found = found || (len(cells) > 3 && cells[0] == want[0] && cells[1] == want[1] && cells[3] == want[2])
+		}
+		if !found {
+			t.Fatalf("no row %v:\n%s", want, h.stdout)
+		}
+	}
+}

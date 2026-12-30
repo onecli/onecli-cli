@@ -78,7 +78,8 @@ onecli status                            # the account, the link and the code, a
 onecli status                     # a session here? on which vault, until when? (exit 2: none)
 onecli connect                    # a session with the sign-in here
 onecli services                   # what this session can use: apps and keys, never a value
-onecli request gmail              # ready, or the one line to send your person
+onecli request gmail              # ready and with which account, or the one line to send your person
+onecli request gmail --another    # the line to add a different account, even when one is ready
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
 onecli exec -- curl https://api.github.com/user   # one command through the gateway
 onecli approvals                  # the calls that wait for your person's approval
@@ -95,8 +96,13 @@ onecli disconnect                 # end the session when you are done
 - Your session has the services it was given. You cannot add one
   yourself. When it lacks an app, run `onecli request <app>` and send your
   person the one line it prints, and nothing else. Then stop until they
-  say it's done. Never widen, lengthen or restart a session whose token
-  you hold any other way.
+  say it's done. "Ready" is about the account it names and no other: when
+  your person wants a different account of the same app (their personal
+  Gmail, and the work one is ready), run `onecli request <app> --another`
+  and send the line it prints. It gives one whether or not the app is
+  ready. When they say it's done, `onecli services` lists the new account.
+  Never widen, lengthen or restart a session whose token you hold any
+  other way.
 - A token you were given goes in through standard input or the
   environment, never as an argument:
   `ONECLI_API_HOST=<api> onecli connect --token -`, or
@@ -328,8 +334,10 @@ onecli disconnect                 # end the session when you are done
   service, and lists their ids. Send the `x-onecli-service-id` header with
   one of them, or, for a tool that cannot add a header, run it with
   `onecli exec --service-id <id> -- <command>`. `onecli services` shows
-  every id. `onecli check <method> <url> --service-id <id>` answers for
-  that one service.
+  every id: two accounts of one app have the same `app`, and the `name`
+  says which account each is. Pick the one your person means, and ask them
+  when you cannot tell. `onecli check <method> <url> --service-id <id>`
+  answers for that one service.
 - git and gh work through the gateway as they are: GitHub SSH remotes are
   rewritten to https, and `GH_TOKEN` is a placeholder the gateway
   replaces. For jcode `GH_TOKEN` is empty and gh has the placeholder in a

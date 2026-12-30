@@ -24,7 +24,11 @@ func newServicesCmd(f *Factory) *cobra.Command {
 		Long: `List the services this agent session can use, the apps and keys picked
 when it started, and the hosts each one is for. Never a value: the
 gateway adds it to the call. The id is the one 'onecli exec --service-id'
-takes. For one that is not listed, 'onecli request <app>' gives the one
+takes. Two accounts of one app are two rows with the same app: the name
+says which account each is, and its id picks it. To add a different
+account of an app listed here, use 'onecli request <app> --another'.
+
+For an app that is not listed, 'onecli request <app>' gives the one
 line to send your person to add it.
 
 Signed in with 'onecli login', it lists what your sign-in's session can use.`,
