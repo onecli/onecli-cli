@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.29.0](https://github.com/onecli/onecli-cli/compare/v3.28.0...v3.29.0) (2026-12-30)
+
+
+### Features
+
+* **request:** add --another for one more account of an app ([#226](https://github.com/onecli/onecli-cli/issues/226)) ([fa79189](https://github.com/onecli/onecli-cli/commit/fa79189803b14dbe680f5a42ab84044932bd8a49))
+
 ## [3.28.0](https://github.com/onecli/onecli-cli/compare/v3.27.0...v3.28.0) (2026-12-29)
 
 
