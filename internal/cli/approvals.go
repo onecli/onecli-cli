@@ -10,7 +10,6 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
-	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/spf13/cobra"
 )
 
@@ -55,11 +54,7 @@ func approvalCancelCommand(id, vault string) string { return approvalCommand("ca
 // approvalCommand is `onecli approvals <verb> <id>` for the session of
 // vault.
 func approvalCommand(verb, id, vault string) string {
-	command := "onecli approvals " + verb + " " + id
-	if vault != "" {
-		command += " --vault " + sessionenv.ShellWord(vault)
-	}
-	return command
+	return withVault("onecli approvals "+verb+" "+id, vault)
 }
 
 // approvalFail maps an error of the approval routes onto a CLI error. A

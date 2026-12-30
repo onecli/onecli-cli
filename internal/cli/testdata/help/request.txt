@@ -9,12 +9,12 @@ Ready is about the accounts it names and no other. With two or more it
 lists each with its id: name the one to use with
 'onecli exec --service-id <id> -- <command>'.
 
-To add a different account of an app that is ready (a personal Gmail next
-to the work one), use --another. It always gives the line to send, "Tap
-to add another Gmail account: <link>", and ready is then false. When your
-person says it's done, 'onecli services' lists the new account and its id.
-It takes an app, not a host, and works once your person claimed the
-account. Never build or change a link yourself.
+For a different account of an app (a personal Gmail next to the work one),
+use --another. It gives the line to send, "Tap to add another Gmail
+account: <link>", whether or not the app is ready, and ready is then
+false. When your person says it's done, 'onecli services' lists the new
+account and its id. It takes an app, not a host, and works once your
+person claimed the account. Never build or change a link yourself.
 
 Not ready, it prints three lines: that nothing was sent, the line to send
 your person ("Tap to add Gmail: <link>"), and to stop until they say it's
@@ -52,7 +52,7 @@ Examples:
 
 Flags:
       --another       Get the line to add one more account of the app,
-                      also when it is ready
+                      even when it is ready
       --dry-run       Show the request that would be sent, without sending it
       --vault vault   Use this vault with your sign-in, not the session
                       connected here (id, name or slug)

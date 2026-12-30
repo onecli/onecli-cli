@@ -79,6 +79,16 @@ func addSessionVaultFlag(cmd *cobra.Command, vault *string) {
 	cmd.Flags().StringVar(vault, "vault", "", "Use this `vault` with your sign-in, not the session connected here (id, name or slug)")
 }
 
+// withVault is an onecli command to run next, with the --vault this one was
+// given, quoted for a shell: without it the next would reach another
+// session. vault is "" when none was given.
+func withVault(command, vault string) string {
+	if vault == "" {
+		return command
+	}
+	return command + " --vault " + sessionenv.ShellWord(output.Clean(vault))
+}
+
 // actionSignIn is the next step when this place has no way in at all: the
 // two ways to an account, by whose computer this is.
 const actionSignIn = "run 'onecli signup --computer agent' (your own computer) or 'onecli login' (your person is here)"

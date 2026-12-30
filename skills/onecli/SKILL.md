@@ -79,7 +79,7 @@ onecli status                     # a session here? on which vault, until when? 
 onecli connect                    # a session with the sign-in here
 onecli services                   # what this session can use: apps and keys, never a value
 onecli request gmail              # ready and with which account, or the one line to send your person
-onecli request gmail --another    # the line to add a different account, also when one is ready
+onecli request gmail --another    # the line to add a different account, even when one is ready
 onecli check GET https://api.github.com/user   # what a call would do, without sending it
 onecli exec -- curl https://api.github.com/user   # one command through the gateway
 onecli approvals                  # the calls that wait for your person's approval
@@ -101,7 +101,6 @@ onecli disconnect                 # end the session when you are done
   Gmail, and the work one is ready), run `onecli request <app> --another`
   and send the line it prints. It gives one whether or not the app is
   ready. When they say it's done, `onecli services` lists the new account.
-  If it fails, do what its `action` says, and never build a link.
   Never widen, lengthen or restart a session whose token you hold any
   other way.
 - A token you were given goes in through standard input or the

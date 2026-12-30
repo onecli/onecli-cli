@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/onecli/onecli-cli/v3/internal/api"
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
 	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
@@ -286,6 +287,20 @@ func TestRequestReadyNamesTheAccounts(t *testing.T) {
 	}
 }
 
+// The server's decision is about the rules, so it allows an app whose every
+// account needs reconnecting. A call would be refused: that is not ready.
+func TestRequestIsNotReadyWithNoAccountSignedIn(t *testing.T) {
+	expired := strings.Replace(workGmail, "working", sessionapi.AccountNeedsReconnecting, 1)
+	h := checkAnswers(t, `{"decision":"allowed","reason":"ok","url":null,"app":{"id":"gmail","name":"Gmail"},"accounts":[`+
+		expired+`,`+personalGmail+`],"anotherUrl":"`+testAnotherLink+`"}`)
+	h.ok("request", "gmail")
+	const text = "Nothing was sent. Gmail is not ready: sam@acme.com (needs reconnecting), sam@example.org (needs reconnecting).\n" +
+		"There is no link for this: tell your person."
+	if res := h.object(); res["ready"] != false || res["line"] != nil || res["message"] != text {
+		t.Fatalf("result = %v", res)
+	}
+}
+
 // --another gives the server's link whatever the decision, and is never
 // ready: the other account is not added yet.
 func TestRequestAnother(t *testing.T) {
@@ -333,25 +348,33 @@ func TestRequestAnother(t *testing.T) {
 	}
 }
 
-// With no link from the server --another fails and says what to do. It
-// prints no link: neither a made-up one nor the one for another purpose.
+// An older server sends no link for another account: --another fails and
+// says what to do. It prints no link: neither a made-up one nor the one
+// for another purpose.
 func TestRequestAnotherWithoutALink(t *testing.T) {
-	for _, tt := range []struct{ name, service, body, code, msg, action string }{
-		{name: "an older server", service: "gmail", code: exitcode.CodeUnavailable, msg: "server does not give a link", action: "tell your person",
-			body: `{"decision":"no_service","reason":"None.","url":"` + testAddLink + `","app":{"id":"gmail","name":"Gmail"}}`},
-		{name: "a host", service: "api.example.org", code: exitcode.CodeValidation, msg: "not a host", action: "onecli request gmail --another",
-			body: `{"decision":"no_service","reason":"None.","url":"` + testAddHostLink + `","app":null,"accounts":[],"anotherUrl":null}`},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			h := checkAnswers(t, tt.body)
-			e := h.fails(tt.code, exitcode.Error, "request", tt.service, "--another")
-			if !strings.Contains(e.Error, tt.msg) || !strings.Contains(e.Action, tt.action) || !strings.Contains(e.Action, "Do not build a link") {
-				t.Fatalf("error = %+v", e)
-			}
-			if h.stdout.Len() != 0 || strings.Contains(h.stderr.String(), "https://") {
-				t.Fatalf("a link was printed: %s%s", h.stdout, h.stderr)
-			}
-		})
+	h := checkAnswers(t, `{"decision":"no_service","reason":"None.","url":"`+testAddLink+`","app":{"id":"gmail","name":"Gmail"}}`)
+	e := h.fails(exitcode.CodeUnavailable, exitcode.Error, "request", "gmail", "--another")
+	if !strings.Contains(e.Error, "gives no link") || !strings.Contains(e.Action, "tell your person") || !strings.Contains(e.Action, "Do not build a link") {
+		t.Fatalf("error = %+v", e)
+	}
+	if h.stdout.Len() != 0 || strings.Contains(h.stderr.String(), "https://") {
+		t.Fatalf("a link was printed: %s%s", h.stdout, h.stderr)
+	}
+}
+
+// A host has no accounts to add: --another refuses one before any call,
+// also before the claim and in a dry run.
+func TestRequestAnotherRefusesAHost(t *testing.T) {
+	h, s := signupHarness(t)
+	signUp(t, h, s, "--computer", "agent", "--no-proof", "--services", "gmail")
+	before := len(h.api.allCalls())
+	for _, args := range [][]string{{"request", "api.example.org", "--another"}, {"request", "api.example.org", "--another", "--dry-run"}} {
+		if e := h.fails(exitcode.CodeValidation, exitcode.Error, args...); !strings.Contains(e.Error, "not a host") {
+			t.Fatalf("%v: %+v", args, e)
+		}
+	}
+	if n := len(h.api.allCalls()) - before; n != 0 {
+		t.Fatalf("%d calls", n)
 	}
 }
 
@@ -371,34 +394,52 @@ func TestRequestAnotherWaitsForTheClaim(t *testing.T) {
 	}
 }
 
-// --another --dry-run says what it would ask for, and sends nothing.
+// --another --dry-run says what it would ask for, and sends nothing: with
+// a session, and when it finds that the sign-up was claimed just now.
 func TestRequestAnotherDryRun(t *testing.T) {
-	h := checkAnswers(t, `{}`)
-	h.ok("request", "gmail", "--another", "--dry-run")
-	if res := h.object(); res["dry_run"] != true || !strings.Contains(h.stdout.String(), "link to add another gmail account") {
-		t.Fatalf("dry run = %s", h.stdout)
-	}
-	if n := len(h.api.callsTo(routeCheck)); n != 0 {
-		t.Fatalf("a dry run asked the gateway %d times", n)
+	for name, setup := range map[string]func(*testing.T) *harness{
+		"a session": func(t *testing.T) *harness { return checkAnswers(t, `{}`) },
+		"claimed just now": func(t *testing.T) *harness {
+			h, s := signupHarness(t)
+			signUp(t, h, s, "--computer", "agent", "--no-proof", "--services", "gmail")
+			s.claim()
+			return h
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := setup(t)
+			h.ok("request", "gmail", "--another", "--dry-run")
+			if res := h.object(); res["dry_run"] != true || !strings.Contains(h.stdout.String(), "link to add another gmail account") {
+				t.Fatalf("dry run = %s", h.stdout)
+			}
+			if n := len(h.api.callsTo(routeCheck)); n != 0 {
+				t.Fatalf("a dry run asked the gateway %d times", n)
+			}
+		})
 	}
 }
 
 // With --vault the next commands name that vault, quoted for a shell:
 // without it they would ask another session.
 func TestRequestNextCommandsKeepTheVault(t *testing.T) {
-	c := sessionapi.Check{Decision: "allowed", App: &sessionapi.App{ID: "gmail", Name: "Gmail"}, AnotherURL: new(testAnotherLink),
-		Accounts: []sessionapi.Account{{ID: "svc_work", Name: "sam@acme.com"}, {ID: "svc_home", Name: "sam@example.org"}}}
-	r := requestAnswer("gmail", "My Vault", c)
-	for _, want := range []string{
-		"onecli exec --vault 'My Vault' --service-id <id> -- <command>",
-		"onecli request gmail --another --vault 'My Vault'",
+	h, _ := sessionHarness(t, []api.Vault{{ID: "vlt_1", Name: "My Vault"}})
+	h.api.on(routeCheck, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, 200, sessionapi.Check{Decision: "allowed", App: &sessionapi.App{ID: "gmail", Name: "Gmail"}, AnotherURL: new(testAnotherLink),
+			Accounts: []sessionapi.Account{{ID: "svc_work", Name: "sam@acme.com"}, {ID: "svc_home", Name: "sam@example.org"}}})
+	})
+	for _, tt := range []struct{ args, want []string }{
+		{args: []string{"request", "gmail", "--vault", "My Vault"}, want: []string{
+			"onecli exec --vault 'My Vault' --service-id <id> -- <command>",
+			"onecli request gmail --another --vault 'My Vault'",
+		}},
+		{args: []string{"request", "gmail", "--another", "--vault", "My Vault"}, want: []string{"onecli services --vault 'My Vault'"}},
 	} {
-		if !strings.Contains(r.Message, want) {
-			t.Errorf("message = %q, want %q in it", r.Message, want)
+		h.ok(tt.args...)
+		message, _ := h.object()["message"].(string)
+		for _, want := range tt.want {
+			if !strings.Contains(message, want) {
+				t.Errorf("%v: message = %q, want %q in it", tt.args, message, want)
+			}
 		}
-	}
-	r, err := anotherAnswer(r, "My Vault", c)
-	if err != nil || !strings.HasSuffix(r.Message, "onecli services --vault 'My Vault'") {
-		t.Errorf("message = %q, %v", r.Message, err)
 	}
 }

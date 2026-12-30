@@ -70,7 +70,7 @@ An agent, where it runs:
 onecli connect                       # starts a session with the sign-in here
 onecli services                      # what this session can use (never a value)
 onecli request gmail                 # ready and with which account, or the one line to send your person
-onecli request gmail --another       # the line to add a different account, also when one is ready
+onecli request gmail --another       # the line to add a different account, even when one is ready
 onecli exec -- curl https://api.github.com/user
 ```
 
@@ -342,7 +342,7 @@ and lists their ids. A call names the one to use with the
 for every call the command makes:
 
 ```bash
-onecli services                                # each account's name, app and id
+onecli services                                # each service's name, app and id
 onecli exec --service-id <service> -- gh pr list
 onecli check GET https://api.github.com/user --service-id <service>
 ```
@@ -354,7 +354,7 @@ service, and blocked with the code `service_not_found` for an id the
 session does not have.
 
 `onecli request gmail` says which account is ready. To add a different one,
-`onecli request gmail --another` gives the line to send your person, also
+`onecli request gmail --another` gives the line to send your person, even
 when Gmail is ready.
 
 ## When the proxy is blocked

@@ -13,7 +13,6 @@ import (
 	"github.com/onecli/onecli-cli/v3/internal/exitcode"
 	"github.com/onecli/onecli-cli/v3/internal/output"
 	"github.com/onecli/onecli-cli/v3/internal/sessionapi"
-	"github.com/onecli/onecli-cli/v3/internal/sessionenv"
 	"github.com/onecli/onecli-cli/v3/internal/validate"
 	"github.com/spf13/cobra"
 )
@@ -68,6 +67,16 @@ func (a requestAccountOut) label() string {
 	return a.Name
 }
 
+// signedIn reports whether any of the app's accounts can be called. The
+// decision is about the vault's rules only: a call with an account that
+// needs reconnecting is refused whatever they allow. No account named (an
+// older server, a host) leaves it to the decision.
+func signedIn(accounts []requestAccountOut) bool {
+	return len(accounts) == 0 || slices.ContainsFunc(accounts, func(a requestAccountOut) bool {
+		return a.State != sessionapi.AccountNeedsReconnecting
+	})
+}
+
 // requestSignupOut says the app was added to the unclaimed sign-up: the
 // person adds it when they claim.
 type requestSignupOut struct {
@@ -87,9 +96,8 @@ func (f *Factory) printRequest(r requestResult) error {
 
 // readyWords is the text of an app the session can call: which account
 // that is, and how to pick one of several. canAdd says the server has a
-// link for one more, so --another gives a line. A server that names no
-// account gets the first line alone. vault is the one --vault named: the commands
-// name it too, or they would ask another session.
+// link for one more, so --another gives a line. With no account named,
+// by an older server say, it is the first line alone.
 func readyWords(r requestResult, vault string, canAdd bool) string {
 	var b strings.Builder
 	switch len(r.Accounts) {
@@ -102,10 +110,10 @@ func readyWords(r requestResult, vault string, canAdd bool) string {
 		for _, a := range r.Accounts {
 			b.WriteString("\n  " + a.label() + ", id " + a.ID)
 		}
-		b.WriteString("\nName the one to use: onecli exec" + vaultFlagWords(vault) + " --service-id <id> -- <command>")
+		b.WriteString("\nName the one to use: " + withVault("onecli exec", vault) + " --service-id <id> -- <command>")
 	}
 	if canAdd {
-		b.WriteString("\nFor a different account: onecli request " + output.Clean(r.Service) + " --another" + vaultFlagWords(vault))
+		b.WriteString("\nFor a different account: " + withVault("onecli request "+output.Clean(r.Service)+" --another", vault))
 	}
 	return b.String()
 }
@@ -119,21 +127,17 @@ func askWords(name, line, then string) string {
 		"Then stop. " + then
 }
 
+// notReadyWords is the text when no link fixes it.
+func notReadyWords(name, why string) string {
+	return "Nothing was sent. " + name + " is not ready: " + why + ".\nThere is no link for this: tell your person."
+}
+
 const thenAskAgain = "Run this again when they say it's done."
 
 // thenListServices is the step after another account: the app may be
 // ready already, so asking again says nothing new.
 func thenListServices(vault string) string {
-	return "When they say it's done, see the new account and its id with: onecli services" + vaultFlagWords(vault)
-}
-
-// vaultFlagWords is the --vault to print in a next command, quoted for a
-// shell, or nothing when none was given.
-func vaultFlagWords(vault string) string {
-	if vault == "" {
-		return ""
-	}
-	return " --vault " + sessionenv.ShellWord(output.Clean(vault))
+	return "When they say it's done, see the new account and its id with: " + withVault("onecli services", vault)
 }
 
 func newRequestCmd(f *Factory) *cobra.Command {
@@ -153,12 +157,12 @@ Ready is about the accounts it names and no other. With two or more it
 lists each with its id: name the one to use with
 'onecli exec --service-id <id> -- <command>'.
 
-To add a different account of an app that is ready (a personal Gmail next
-to the work one), use --another. It always gives the line to send, "Tap
-to add another Gmail account: <link>", and ready is then false. When your
-person says it's done, 'onecli services' lists the new account and its id.
-It takes an app, not a host, and works once your person claimed the
-account. Never build or change a link yourself.
+For a different account of an app (a personal Gmail next to the work one),
+use --another. It gives the line to send, "Tap to add another Gmail
+account: <link>", whether or not the app is ready, and ready is then
+false. When your person says it's done, 'onecli services' lists the new
+account and its id. It takes an app, not a host, and works once your
+person claimed the account. Never build or change a link yourself.
 
 Not ready, it prints three lines: that nothing was sent, the line to send
 your person ("Tap to add Gmail: <link>"), and to stop until they say it's
@@ -199,13 +203,17 @@ use 'onecli exec -- <command>'.`,
 		},
 	}
 	addSessionVaultFlag(cmd, &vault)
-	cmd.Flags().BoolVar(&another, "another", false, "Get the line to add one more account of the app, also when it is ready")
+	cmd.Flags().BoolVar(&another, "another", false, "Get the line to add one more account of the app, even when it is ready")
 	addDryRunFlag(cmd, &dryRun)
 	return cmd
 }
 
 // errACall is the refusal of a call where an app or a host goes.
 var errACall = validationErr("'onecli request' takes an app or a host, not a call: to send a call, run 'onecli exec -- <command>'")
+
+// errAnotherOfHost is the refusal of --another with a host. A host has a
+// dot, which no app id has.
+var errAnotherOfHost = validationErr("--another takes an app id of the catalogue (gmail), not a host")
 
 // checkRequestName refuses what is no app id and no host, before any call.
 func checkRequestName(name string) error {
@@ -222,6 +230,9 @@ func runRequest(ctx context.Context, f *Factory, name, vault string, another, dr
 	if err := checkRequestName(name); err != nil {
 		return err
 	}
+	if another && strings.Contains(name, ".") {
+		return errAnotherOfHost
+	}
 	// The sign-up answers only when the session would come from the
 	// sign-in it made: a token handed to this place is another account.
 	if way, err := f.sessionWayFor(vault); err == nil && way == waySignIn && vault == "" {
@@ -230,26 +241,27 @@ func runRequest(ctx context.Context, f *Factory, name, vault string, another, dr
 			return requestBeforeClaim(ctx, f, h, name, another, dryRun)
 		}
 	}
+	return requestOfSession(ctx, f, name, vault, another, dryRun)
+}
+
+// requestOfSession asks the session what it would do with calls to name.
+// A session started with a key takes the vault's new services first, at
+// once: the agent runs this again right after its person added the app.
+func requestOfSession(ctx context.Context, f *Factory, name, vault string, another, dryRun bool) error {
+	ask := sessionapi.CheckRequest{Service: name}
 	if dryRun {
 		would := "Would ask the session whether it can use " + name
 		if another {
 			would = "Would ask the session for the link to add another " + name + " account"
 		}
 		return f.Printer().DryRun(would+". Nothing is changed",
-			map[string]any{"request": map[string]any{"method": "POST", "path": "/v2/agent-sessions/me/check", "body": sessionapi.CheckRequest{Service: name}}})
+			map[string]any{"request": map[string]any{"method": "POST", "path": "/v2/agent-sessions/me/check", "body": ask}})
 	}
-	return requestOfSession(ctx, f, name, vault, another)
-}
-
-// requestOfSession asks the session what it would do with calls to name.
-// A session started with a key takes the vault's new services first, at
-// once: the agent runs this again right after its person added the app.
-func requestOfSession(ctx context.Context, f *Factory, name, vault string, another bool) error {
 	a, err := f.sessionAccessFor(ctx, vault, true)
 	if err != nil {
 		return err
 	}
-	got, err := a.client.CheckCall(ctx, a.token, sessionapi.CheckRequest{Service: name})
+	got, err := a.client.CheckCall(ctx, a.token, ask)
 	if errors.Is(err, sessionapi.ErrUnknown) {
 		return &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error, msg: got.Reason,
 			action: "the gateway could not answer, so nothing is known: run 'onecli request' again later"}
@@ -273,15 +285,10 @@ func requestOfSession(ctx context.Context, f *Factory, name, vault string, anoth
 // whatever the decision is on the ones the session has. The link is the
 // server's: with none there is no line, and none is made up.
 func anotherAnswer(r requestResult, vault string, c sessionapi.Check) (requestResult, error) {
-	if c.AnotherURL == nil || *c.AnotherURL == "" {
-		if c.Accounts == nil {
-			return r, &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error,
-				msg:    "this OneCLI server does not give a link to add another account yet",
-				action: "tell your person: they add the account on the vault's page in the dashboard. Do not build a link yourself"}
-		}
-		return r, &cliError{code: exitcode.CodeValidation, exit: exitcode.Error,
-			msg:    "there is no link to add another account of " + r.Name + ": --another takes an app of the catalogue, not a host",
-			action: "give the app's id, for example 'onecli request gmail --another'. Do not build a link yourself"}
+	if c.AnotherURL == nil {
+		return r, &cliError{code: exitcode.CodeUnavailable, exit: exitcode.Error,
+			msg:    "this OneCLI server gives no link to add another account",
+			action: "tell your person: they add the account on the vault's page in the dashboard. Do not build a link yourself"}
 	}
 	link := output.Clean(*c.AnotherURL)
 	what := "another " + r.Name + " account"
@@ -299,17 +306,20 @@ func requestAnswer(name, vault string, c sessionapi.Check) requestResult {
 	if c.Accounts != nil {
 		r.Accounts = mapRows(c.Accounts, toRequestAccountOut)
 	}
+	usable := c.Decision == "allowed" || c.Decision == "needs_approval"
 	switch {
-	case c.Decision == "allowed" || c.Decision == "needs_approval":
+	case usable && signedIn(r.Accounts):
 		r.Ready = true
-		r.Message = readyWords(r, vault, c.AnotherURL != nil && *c.AnotherURL != "")
+		r.Message = readyWords(r, vault, c.AnotherURL != nil)
 	case c.URL != nil:
 		r.Line = new(tapLine(r.Name, output.Clean(*c.URL)))
 		r.Message = askWords(r.Name, *r.Line, thenAskAgain)
+	case usable:
+		// The rules allow it, and every account needs reconnecting.
+		r.Message = notReadyWords(r.Name, strings.Join(mapRows(r.Accounts, requestAccountOut.label), ", "))
 	default:
 		// Nothing a person can open fixes it: a rule refuses it, say.
-		r.Message = "Nothing was sent. " + r.Name + " is not ready: " + strings.TrimSuffix(r.Reason, ".") +
-			".\nThere is no link for this: tell your person."
+		r.Message = notReadyWords(r.Name, strings.TrimSuffix(r.Reason, "."))
 	}
 	return r
 }
@@ -335,10 +345,7 @@ func requestBeforeClaim(ctx context.Context, f *Factory, h *signupHere, name str
 	if look == nil || look.out.claimed() {
 		// The claim happened just now: the session answers from here on.
 		release()
-		if dryRun {
-			return f.Printer().DryRun("This machine's account was just claimed: would ask the session whether it can use "+name, nil)
-		}
-		return requestOfSession(ctx, f, name, "", another)
+		return requestOfSession(ctx, f, name, "", another, dryRun)
 	}
 	if look.out.Status == signupExpired {
 		return &cliError{code: exitcode.CodeAuthRequired, exit: exitcode.AuthRequired,
